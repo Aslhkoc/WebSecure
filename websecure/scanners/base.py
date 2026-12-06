@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import contextvars
 import threading
 import time
 import logging
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 
@@ -14,6 +13,7 @@ import requests as _requests
 from ..core.http import hardened_session
 from ..core.reporting import add_result, redact_sensitive
 from ..core.payloads import get_payloads
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 # Circuit breaker — when the global breaker is OPEN (e.g. WAF returning a
 # storm of 403s), every further request raises CircuitBreakerTripped. This is
@@ -535,14 +535,12 @@ class BaseScanner:
         hits: List[Any] = []
 
         cb_tripped = False
-        with ThreadPoolExecutor(max_workers=max_workers) as exe:
-            # Her işçi, çağıran thread'in contextvars'ını (ACTIVE_PHASE, RPS…)
-            # devralmalı: ContextVar'lar yeni thread'e GEÇMEZ → işçide faz
-            # varsayılan "discovery" görünüyor ve idempotent-first politikası
-            # TÜM POST probe'larını ("Non-idempotent method blocked … 'discovery'")
-            # sessizce engelliyordu (form-alanı NoSQLi/SQLi probe'ları hiç gitmiyordu).
+        with ContextThreadPoolExecutor(max_workers=max_workers) as exe:
+            # ContextThreadPoolExecutor: işçi, çağıranın ACTIVE_PHASE'ini devralır
+            # (aksi halde faz "discovery" görünür ve tüm POST probe'ları
+            # idempotent-first politikasınca sessizce engellenir).
             futures = {
-                exe.submit(contextvars.copy_context().run, probe_fn, p): p
+                exe.submit(probe_fn, p): p
                 for p in payloads
             }
             for fut in as_completed(futures):

@@ -22,7 +22,6 @@ from pathlib import Path
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict, Protocol, runtime_checkable
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse, urljoin, parse_qsl
 
 import requests
@@ -59,6 +58,7 @@ except ImportError:
 # WebSecure Imports
 from websecure.core.utils import normalize_url
 from websecure.core.reporting import add_result
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 _logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ def _run_with_timeout(fn, timeout_ms: Optional[int] = None):
     ms = timeout_ms if timeout_ms is not None else _current_timeout_ms
     ms = int(ms) if ms else _DEFAULT_TIMEOUT_MS
     
-    with ThreadPoolExecutor(max_workers=1) as ex:
+    with ContextThreadPoolExecutor(max_workers=1) as ex:
         fut = ex.submit(fn)
         if ms > 0:
             deadline = time.time() + (ms / 1000.0)

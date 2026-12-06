@@ -146,6 +146,7 @@ def _install_sigint_handler():
         _logger.debug(f"[core.phases.__init__] {type(_fix_e).__name__}: {_fix_e!r}")
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result, redact_sensitive
+from websecure.core.concurrency import ContextThread
 # Safe imports for optional scanners — yalnız doğrudan alias'la KULLANILAN modüller
 # eager import edilir (_fu→file_upload :1011, _wfp→waf_fingerprint :1026). Diğer
 # scanner'lar _call_if_exists/importlib.import_module ile DİNAMİK dispatch edildiğinden
@@ -2840,7 +2841,9 @@ def _runner_graphql(ctx) -> None:
                     )[-1000:]
                 })
 
-        t = threading.Thread(target=_runner, name=f"graphql::{name}", daemon=True)
+        # ContextThread: probe thread'i fazın ACTIVE_PHASE'ini devralır (GraphQL
+        # probe'ları POST'tur; düz Thread'de "discovery" görüp engelleniyordu).
+        t = ContextThread(target=_runner, name=f"graphql::{name}", daemon=True)
         t.start()
         ts.append(t)
 

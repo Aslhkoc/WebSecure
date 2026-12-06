@@ -10,13 +10,13 @@ import threading
 import time
 import uuid
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.util import find_spec
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence
 from urllib.parse import urlencode, parse_qsl, urlsplit, urlunsplit
 import requests as _req
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 # ---------------------------------------------------------------------------
 # RSA + AES-GCM yardımcıları (interactsh şifreli polling için)
@@ -642,7 +642,7 @@ class OASTClient:
                 loop.close()
 
         try:
-            with ThreadPoolExecutor(max_workers=1) as ex:
+            with ContextThreadPoolExecutor(max_workers=1) as ex:
                 ex.submit(_run).result(timeout=timeout + 10)
         except Exception as exc:
             _logger.debug("[OAST] is_oob_live yürütme hatası: %r", exc)
@@ -683,7 +683,7 @@ def poll_events_sync(client: IOSATClient, tokens: Sequence[str], timeout: Option
         finally:
             loop.close()
             
-    with ThreadPoolExecutor(max_workers=1) as ex:
+    with ContextThreadPoolExecutor(max_workers=1) as ex:
         return ex.submit(_run).result()
 
 def run_oast_on_target(
@@ -785,7 +785,7 @@ def run_oast_on_target(
             _logger.debug("[oast] CVE OOB injection skipped: %r", _e)
     
     # Run async injection sync
-    with ThreadPoolExecutor(max_workers=1) as ex:
+    with ContextThreadPoolExecutor(max_workers=1) as ex:
         def _runner():
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)

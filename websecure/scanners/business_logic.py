@@ -15,11 +15,12 @@ from __future__ import annotations
 import json
 import logging
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
 from websecure.scanners.base import BaseScanner
 from websecure.core.http import hardened_session as _hardened_session
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -840,7 +841,7 @@ class LimitBypassProber(BaseScanner):
                 logger.debug("[limit_bypass] rotated request %s idx=%d: %s", url, idx, exc)
                 return 0
 
-        with ThreadPoolExecutor(max_workers=min(n, 10)) as exe:
+        with ContextThreadPoolExecutor(max_workers=min(n, 10)) as exe:
             futs = {exe.submit(_one, i): i for i in range(n)}
             for fut in as_completed(futs):
                 try:

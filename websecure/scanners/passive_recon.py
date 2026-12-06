@@ -4,13 +4,13 @@ import json
 import math
 import ipaddress
 import logging
-import concurrent.futures
 from urllib.parse import urljoin, urlparse
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from .base import BaseScanner
 from websecure.core.reporting import add_result as _add_result
 from websecure.core.utils.net import is_junk_url, is_static_asset, registrable_domain
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -781,7 +781,7 @@ class CloudBucketScanner(BaseScanner):
 
         workers = max(1, min(20, int(self._max_workers or 8)))
         findings: List[Dict[str, Any]] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        with ContextThreadPoolExecutor(max_workers=workers) as ex:
             for f in ex.map(lambda c: self._probe(c[0], c[1], c in referenced), candidates):
                 if f:
                     findings.append(f)

@@ -13,6 +13,7 @@ from urllib.parse import urljoin
 from importlib.util import find_spec
 
 import requests
+from websecure.core.concurrency import ContextThread
 
 # =======================
 # Opsiyonel async bağımlılık (istisnasız)
@@ -363,7 +364,7 @@ class ThreadEngine(RaceEngine):
 
         threads: List[threading.Thread] = []
         for i in range(spec.conc):
-            t = threading.Thread(target=worker, args=(i, spec.repeat))
+            t = ContextThread(target=worker, args=(i, spec.repeat))
             threads.append(t)
 
         random.shuffle(threads)
@@ -463,7 +464,7 @@ class AsyncioEngine(RaceEngine):
                 finally:
                     loop2.close()
 
-            t = threading.Thread(target=_worker, daemon=True)
+            t = ContextThread(target=_worker, daemon=True)
             t.start()
             t.join()
             return result_box.get("val", ([], [], []))

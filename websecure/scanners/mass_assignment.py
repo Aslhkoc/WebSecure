@@ -1,12 +1,13 @@
 from __future__ import annotations
 import logging
 import requests
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from .base import BaseScanner
 from websecure.core.reporting import add_result
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +151,7 @@ class MassAssignmentScanner(BaseScanner):
                 logger.debug(f"[MassAssign] Flat injection request failed for key={key!r}: {exc!r}")
                 return None
 
-        with ThreadPoolExecutor(max_workers=self.MAX_WORKERS) as pool:
+        with ContextThreadPoolExecutor(max_workers=self.MAX_WORKERS) as pool:
             futures = {
                 pool.submit(test_one, k, v): (k, v)
                 for k in SENSITIVE_KEYS

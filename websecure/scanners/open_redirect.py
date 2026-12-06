@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import re
 from concurrent.futures import TimeoutError as _FuturesTimeout
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
@@ -28,6 +28,7 @@ import requests as _requests
 
 from websecure.scanners.base import BaseScanner
 from websecure.core.payloads import load_external_payloads
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -375,7 +376,7 @@ class OpenRedirectScanner(BaseScanner):
         )
 
         # Probe fazı: ThreadPoolExecutor directly (PROBE_PHASE_TIMEOUT gerektiriyor)
-        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        with ContextThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
             futures = {
                 pool.submit(self._probe_task, task): task
                 for task in probe_tasks

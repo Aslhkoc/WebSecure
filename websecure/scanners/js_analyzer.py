@@ -9,13 +9,13 @@ JavaScript file analysis scanner.
 """
 from __future__ import annotations
 
-import concurrent.futures as _cf
 import re
 import logging
 from typing import Any, Dict, List, Set, Optional
 from urllib.parse import urljoin, urlparse
 
 from websecure.core.reporting import add_result
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -393,7 +393,7 @@ class JSAnalyzer:
             return None
 
         chunk_args = [(prefix, n) for prefix in chunk_prefixes for n in range(15)]
-        with _cf.ThreadPoolExecutor(max_workers=10) as ex:
+        with ContextThreadPoolExecutor(max_workers=10) as ex:
             for result in ex.map(_probe_chunk, chunk_args):
                 if result:
                     js_urls.add(result)

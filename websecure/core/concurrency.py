@@ -10,6 +10,8 @@ Bileşenler (SOLID / OOP):
   ScanDeduplicator            : Aynı parametreyi tekrar test etmeyi önler (SHA256 + LRU)
   AdaptiveConcurrencyCtrl     : AIMD — yanıt süresine göre thread sayısını otomatik ayarlar
   ETACalculator               : Gerçek zamanlı ETA hesaplama (rolling average)
+  ContextThreadPoolExecutor   : submit anındaki contextvars'ı (ACTIVE_PHASE) işçiye taşır
+  ContextThread / bind_context: aynı garanti düz Thread / tekil çağrılabilir için
   AdaptiveThreadPool          : Adaptive concurrency kullanan ThreadPoolExecutor wrapper
   StreamingURLProcessor       : Büyük URL listelerini RAM taşmadan batch işleme
   DistributedScanCoordinator  : Redis tabanlı çok makineli tarama koordinasyonu
@@ -17,6 +19,7 @@ Bileşenler (SOLID / OOP):
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import heapq
 import logging
@@ -544,6 +547,53 @@ class AdaptiveConcurrencyCtrl:
 
 
 # ---------------------------------------------------------------------------
+# Context-propagating thread primitives
+# ---------------------------------------------------------------------------
+# ContextVar'lar (ACTIVE_PHASE, RPS profili…) yeni thread'lere GEÇMEZ: düz bir
+# ThreadPoolExecutor/Thread işçisi fazı varsayılan "discovery" görür ve
+# idempotent-first politikası işçinin TÜM POST/PUT/PATCH/DELETE isteklerini
+# sessizce engeller (gizli false-negative). HTTP isteği atan her havuz/thread
+# aşağıdaki primitifleri kullanmalı: gönderen thread'in context'inin anlık
+# görüntüsü işçide aynen geçerli olur.
+
+def bind_context(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """*fn*'i ÇAĞIRANIN şu anki contextvars anlık görüntüsüne bağlar.
+
+    Dönen çağrılabilir her çağrıda anlık görüntünün taze bir kopyasında koşar —
+    aynı bağlı fonksiyon birden çok thread'de eşzamanlı çağrılabilir (tek bir
+    Context nesnesine eşzamanlı ``run`` RuntimeError verir) ve işçinin kendi
+    ``ContextVar.set`` çağrıları ne gönderene ne kardeş işçilere sızar.
+    """
+    snapshot = contextvars.copy_context()
+
+    def _bound(*args: Any, **kwargs: Any) -> Any:
+        return snapshot.copy().run(fn, *args, **kwargs)
+
+    return _bound
+
+
+class ContextThreadPoolExecutor(ThreadPoolExecutor):
+    """``submit`` anındaki contextvars'ı işçiye taşıyan ThreadPoolExecutor.
+
+    Drop-in: ``map`` da ``submit`` üzerinden geçtiği için aynı garantiyi alır.
+    """
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:  # type: ignore[override]
+        return super().submit(bind_context(fn), *args, **kwargs)
+
+
+class ContextThread(threading.Thread):
+    """Oluşturulduğu thread'in contextvars'ını ``run`` içinde uygulayan Thread."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._ctx_snapshot = contextvars.copy_context()
+
+    def run(self) -> None:
+        self._ctx_snapshot.run(super().run)
+
+
+# ---------------------------------------------------------------------------
 # AdaptiveThreadPool — Adaptive Concurrency ThreadPoolExecutor Wrapper
 # ---------------------------------------------------------------------------
 
@@ -573,7 +623,7 @@ class AdaptiveThreadPool:
         self._dedup       = dedup
         self._eta         = eta
         self._auto_resize = auto_resize
-        self._executor    = ThreadPoolExecutor(max_workers=initial_workers)
+        self._executor    = ContextThreadPoolExecutor(max_workers=initial_workers)
         self._lock        = threading.Lock()
         self._active      = 0
         self._resize_lock = threading.Lock()
@@ -671,7 +721,7 @@ class AdaptiveThreadPool:
                 # wait=False stops new submissions to the old executor while
                 # already-running tasks finish naturally.
                 old = self._executor
-                self._executor = ThreadPoolExecutor(max_workers=target)
+                self._executor = ContextThreadPoolExecutor(max_workers=target)
                 old.shutdown(wait=False)
                 _logger.debug(f"[AdaptivePool] Workers {current_max} -> {target}")
         finally:

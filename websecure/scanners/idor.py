@@ -6,7 +6,6 @@ Dual-role comparison (high confidence) + sequential enumeration (medium confiden
 """
 from __future__ import annotations
 
-import concurrent.futures as _cf
 import hashlib as _hashlib
 import logging
 import re
@@ -17,6 +16,7 @@ from urllib.parse import urlparse, urlencode, parse_qsl, urlunparse
 import requests as _requests
 
 from websecure.scanners.base import BaseScanner
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 try:
     from websecure.core.http import hardened_session as _hardened_session
@@ -182,7 +182,7 @@ class IDORScanner(BaseScanner):
                         },
                     )
 
-            with _cf.ThreadPoolExecutor(max_workers=4) as pool:
+            with ContextThreadPoolExecutor(max_workers=4) as pool:
                 list(pool.map(_check_param_id, valid_test_ids))
 
         # --- Path-based IDs: /api/user/123 -> /api/user/124 ---

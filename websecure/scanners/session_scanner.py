@@ -21,7 +21,7 @@ import logging
 import re
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FutureTimeoutError
+from concurrent.futures import as_completed, TimeoutError as _FutureTimeoutError
 from typing import Dict, List, Optional
 
 import requests
@@ -34,6 +34,7 @@ from websecure.core.session_manager import (
     SessionLifecycleProber,
 )
 from websecure.core.reporting import add_result
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -675,7 +676,7 @@ class WeakSessionBruteForcer(BaseScanner):
             return None
 
         accepted: List[str] = []
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with ContextThreadPoolExecutor(max_workers=workers) as pool:
             futures = {
                 pool.submit(check_one, name, val): (name, val)
                 for name in _SESSION_COOKIE_NAMES[:6]
@@ -802,7 +803,7 @@ class TimestampSessionPredictor(BaseScanner):
 
         # Dedup: a predictable-session weakness is one finding per target. Emit
         # only the first confirmed seed instead of one CRITICAL per seed (was 30).
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with ContextThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(test_seed, ts): ts for ts in seeds}
             try:
                 for f in as_completed(futures, timeout=phase_timeout):

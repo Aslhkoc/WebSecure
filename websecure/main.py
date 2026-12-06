@@ -80,7 +80,7 @@ from websecure.core.startup import (
 
 
 from websecure.core.utils import ensure_wordlists as _ensure_wl
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FuturesTimeout
+from concurrent.futures import TimeoutError as _FuturesTimeout
 import sys as _sys
 import os as _os
 
@@ -210,6 +210,7 @@ if not globals().get("__package__"):
 # FAZ-EK: URL normalizasyon -> core/url_utils.py'e taşındı
 # noinspection PyProtectedMember
 from websecure.core.url_utils import _detect_final_url_and_scheme_robust
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 
 def _session_priming(session, base_url, cfg):
@@ -451,7 +452,7 @@ else:
             finally:
                 quit_driver(drv)
 
-        with ThreadPoolExecutor(max_workers=1) as ex:
+        with ContextThreadPoolExecutor(max_workers=1) as ex:
             fut = ex.submit(_job)
             hard_timeout = max(5, int((timeout_ms / 1000) * 2 + 10))
             end = None
@@ -1136,7 +1137,7 @@ def _safe_call(func, *args, call_timeout: float | None = None, **kwargs):
     if not callable(func):
         return False, "not_callable"
 
-    ex = ThreadPoolExecutor(max_workers=1)
+    ex = ContextThreadPoolExecutor(max_workers=1)
     fut = ex.submit(func, *args, **kwargs)
     try:
         if call_timeout is None or call_timeout <= 0:

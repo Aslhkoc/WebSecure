@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FutureTimeout
+from concurrent.futures import as_completed, TimeoutError as _FutureTimeout
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 
@@ -13,6 +13,7 @@ import requests as _requests
 
 from .base import BaseScanner
 from websecure.core.payloads import load_external_payloads
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -673,7 +674,7 @@ class NoSQLiJSInjectionProber:
         seen_fields: set = set()
         deadline = time.monotonic() + budget_s
 
-        with ThreadPoolExecutor(max_workers=5) as pool:
+        with ContextThreadPoolExecutor(max_workers=5) as pool:
             fut_map = {pool.submit(_test, f, p, t): f for f, p, t in tasks}
             try:
                 for fut in as_completed(fut_map, timeout=max(1, deadline - time.monotonic())):

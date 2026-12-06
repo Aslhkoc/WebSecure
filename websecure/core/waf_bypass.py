@@ -6,7 +6,7 @@ import threading
 import time
 import logging
 import string
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
@@ -14,6 +14,7 @@ from urllib.parse import urlparse, urlunparse
 import requests
 from requests.adapters import HTTPAdapter
 from requests.models import PreparedRequest
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 _logger = logger  # alias used in merged modules
@@ -1432,7 +1433,7 @@ class ResidentialProxyPool:
                 latency = int((time.monotonic() - t0) * 1000)
                 return entry.url, {"ok": False, "ip": "", "latency_ms": latency, "error": str(exc)[:80]}
 
-        with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        with ContextThreadPoolExecutor(max_workers=max_workers) as ex:
             futures = {ex.submit(_check, e): e for e in entries}
             for fut in as_completed(futures):
                 url, info = fut.result()

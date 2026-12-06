@@ -37,12 +37,13 @@ import threading
 import time
 import urllib.parse
 import asyncio
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import as_completed, wait
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from websecure.scanners.base import BaseScanner
 from websecure.core.http import hardened_session as _hardened_session
+from websecure.core.concurrency import ContextThreadPoolExecutor, ContextThread
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +192,7 @@ def _race_burst(
         except OSError as exc:
             logger.debug("[Race] sendall payload_tail error: %s", exc)
 
-    threads = [threading.Thread(target=_fire, args=(s,), daemon=True) for s in sockets]
+    threads = [ContextThread(target=_fire, args=(s,), daemon=True) for s in sockets]
     for t in threads:
         t.start()
     barrier.wait()
@@ -200,7 +201,7 @@ def _race_burst(
 
     # Collect responses in parallel
     results: List[Tuple[int, str]] = []
-    with ThreadPoolExecutor(max_workers=len(sockets)) as ex:
+    with ContextThreadPoolExecutor(max_workers=len(sockets)) as ex:
         futures = {ex.submit(_read_response, s, 5.0): s for s in sockets}
         for fut in as_completed(futures):
             try:
@@ -251,7 +252,7 @@ def _session_burst(
             logger.debug("[Race] session request error: %s", exc)
             return 0, ""
 
-    with ThreadPoolExecutor(max_workers=n) as ex:
+    with ContextThreadPoolExecutor(max_workers=n) as ex:
         results = list(ex.map(_one_req, range(n)))
     return results
 
@@ -604,7 +605,7 @@ class GateTechniqueExploiter(BaseScanner):
                 except Exception:
                     pass
 
-        threads = [threading.Thread(target=_fire, args=(s,)) for s in sockets]
+        threads = [ContextThread(target=_fire, args=(s,)) for s in sockets]
         for t in threads:
             t.start()
         time.sleep(0.05)  # Let all threads reach the gate
@@ -691,7 +692,7 @@ class RaceAuthBypassProber(BaseScanner):
             except Exception as _fix_e:
                 logger.debug(f"[scanners.race_condition] {type(_fix_e).__name__}: {_fix_e!r}")
 
-        with ThreadPoolExecutor(max_workers=n) as pool:
+        with ContextThreadPoolExecutor(max_workers=n) as pool:
             futs = [pool.submit(_attempt, c) for c in credentials]
             wait(futs, timeout=10)
 
@@ -736,7 +737,7 @@ class RaceAuthBypassProber(BaseScanner):
                 except Exception as _fix_e:
                     logger.debug(f"[scanners.race_condition] {type(_fix_e).__name__}: {_fix_e!r}")
 
-            with ThreadPoolExecutor(max_workers=n) as pool:
+            with ContextThreadPoolExecutor(max_workers=n) as pool:
                 futs = [pool.submit(_create) for _ in range(n)]
                 wait(futs, timeout=10)
 
@@ -832,7 +833,7 @@ class RaceDoubleSpendProber(BaseScanner):
             except Exception as _fix_e:
                 logger.debug(f"[scanners.race_condition] {type(_fix_e).__name__}: {_fix_e!r}")
 
-        threads = [threading.Thread(target=_attempt) for _ in range(n)]
+        threads = [ContextThread(target=_attempt) for _ in range(n)]
         for t in threads:
             t.start()
         for t in threads:
@@ -1161,7 +1162,7 @@ class TOCTOUProber(BaseScanner):
             except Exception as _fix_e:
                 logger.debug(f"[scanners.race_condition] {type(_fix_e).__name__}: {_fix_e!r}")
 
-        threads = [threading.Thread(target=_spend) for _ in range(self._N_CONCURRENT)]
+        threads = [ContextThread(target=_spend) for _ in range(self._N_CONCURRENT)]
         for t in threads:
             t.start()
         for t in threads:
@@ -1231,7 +1232,7 @@ class TOCTOUProber(BaseScanner):
             except Exception as _fix_e:
                 logger.debug(f"[scanners.race_condition] {type(_fix_e).__name__}: {_fix_e!r}")
 
-        threads = [threading.Thread(target=_upload) for _ in range(5)]
+        threads = [ContextThread(target=_upload) for _ in range(5)]
         for t in threads:
             t.start()
         for t in threads:
@@ -1335,7 +1336,7 @@ class SessionFixationRaceProber(BaseScanner):
             except Exception as _fix_e:
                 logger.debug(f"[scanners.race_condition] {type(_fix_e).__name__}: {_fix_e!r}")
 
-        threads = [threading.Thread(target=_attempt) for _ in range(n)]
+        threads = [ContextThread(target=_attempt) for _ in range(n)]
         for t in threads:
             t.start()
         for t in threads:
@@ -1547,7 +1548,7 @@ class InventoryRaceProber(BaseScanner):
             except Exception as _fix_e:
                 logger.debug(f"[scanners.race_condition] {type(_fix_e).__name__}: {_fix_e!r}")
 
-        threads = [threading.Thread(target=_attempt) for _ in range(self._N_CONCURRENT)]
+        threads = [ContextThread(target=_attempt) for _ in range(self._N_CONCURRENT)]
         for t in threads:
             t.start()
         for t in threads:

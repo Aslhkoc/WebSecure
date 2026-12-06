@@ -22,6 +22,7 @@ from websecure.scanners.base import BaseScanner
 from websecure.scanners.lfi import FILE_CONTENT_RX, param_reads_files
 from websecure.core.payloads import load_external_payloads
 from websecure.core.evidence_extractor import SSTIEvidenceExtractor as _SSTIExtractor
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 _logger = logging.getLogger(__name__)
 
@@ -604,7 +605,7 @@ class SSTIScanner(BaseScanner):
         hit_payload: Optional[str] = None
         hit_body: Optional[str]    = None
 
-        with _cf.ThreadPoolExecutor(max_workers=6) as pool:
+        with ContextThreadPoolExecutor(max_workers=6) as pool:
             futures = {pool.submit(_probe, item): item for item in _TIER1_PROBES}
             for fut in _cf.as_completed(futures):
                 result = fut.result()
@@ -690,7 +691,7 @@ class SSTIScanner(BaseScanner):
         hit_payload: Optional[str] = None
         hit_body: Optional[str] = None
 
-        with _cf.ThreadPoolExecutor(max_workers=6) as pool:
+        with ContextThreadPoolExecutor(max_workers=6) as pool:
             futures = {pool.submit(_probe_header, item): item for item in _TIER1_PROBES}
             for fut in _cf.as_completed(futures):
                 result = fut.result()

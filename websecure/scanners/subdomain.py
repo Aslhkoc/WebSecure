@@ -29,6 +29,7 @@ except ImportError:
     _requests = None  # type: ignore
 
 from websecure.scanners.base import BaseScanner
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,7 @@ class DNSBruteForce:
         # stuck lookup + the old un-timed as_completed() froze the entire scan until
         # Ctrl+C. Budget ~ words/threads × 2.5s of resolution, clamped [60s, 1800s].
         _budget = max(60.0, min(1800.0, (len(words) / max(1, self.threads)) * 2.5 + 30.0))
-        exe = concurrent.futures.ThreadPoolExecutor(max_workers=self.threads)
+        exe = ContextThreadPoolExecutor(max_workers=self.threads)
         try:
             futures = {exe.submit(check, w): w for w in words}
             try:

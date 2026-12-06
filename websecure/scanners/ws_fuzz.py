@@ -22,12 +22,13 @@ import re
 import socket
 import ssl
 import struct
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from .base import BaseScanner
 from websecure.core.reporting import add_result
+from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -444,7 +445,7 @@ class WebSocketFuzzer(BaseScanner):
                     logger.debug(f"[WSFuzz] Payload test error for payload={payload[:40]!r}: {exc!r}")
             return None
 
-        with ThreadPoolExecutor(max_workers=self.MAX_WORKERS) as pool:
+        with ContextThreadPoolExecutor(max_workers=self.MAX_WORKERS) as pool:
             futures = {
                 pool.submit(test_one, p, cat, desc): (p, cat)
                 for p, cat, desc in _WS_PAYLOADS

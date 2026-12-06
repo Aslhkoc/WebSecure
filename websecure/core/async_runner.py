@@ -26,6 +26,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
+from websecure.core.concurrency import ContextThreadPoolExecutor, bind_context
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,8 @@ class _ThreadingFallbackAdapter:
         # get_running_loop() is the correct call inside an async context (Python 3.7+)
         # and avoids the DeprecationWarning of get_event_loop() in Python 3.10+.
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._sync_request, task)
+        # Varsayılan executor contextvars'ı taşımaz → ACTIVE_PHASE'i bind_context ile aktar.
+        return await loop.run_in_executor(None, bind_context(self._sync_request), task)
 
     def _sync_request(self, task: AsyncScanTask) -> AsyncScanResult:
         import urllib.request
@@ -353,8 +355,7 @@ class AsyncScanRunner:
             # Python 3.10+: get_running_loop() raises RuntimeError if no loop is running
             asyncio.get_running_loop()
             # Already inside a running loop — run in a separate thread to avoid deadlock
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            with ContextThreadPoolExecutor(max_workers=1) as executor:
                 future = executor.submit(asyncio.run, self.run_all(tasks))
                 return future.result()
         except RuntimeError:
