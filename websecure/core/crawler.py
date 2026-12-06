@@ -123,6 +123,20 @@ _STATIC_ROUTES = frozenset({
     "en", "tr", "de", "fr", "es", "index", "main", "app", "web", "www",
 })
 
+# Kök seviye tek-kelime segment ({host}/{handle}) hem kullanıcı adı (kick.com/x)
+# hem SİTENİN KENDİ sayfaları (/pricing, /team, /login_page…) olabilir; ikisi
+# sözdizimsel olarak ayırt edilemez. Derin şablonların sıkı tavanı (3-5) burada
+# uygulanınca bir sitenin üst düzey navigasyonu 5 sayfada kesiliyordu (vulnapp'te
+# 7 form sayfasının rastgele 4'ü bulunuyordu). Kök kovası daha geniş ama SONLU.
+_ROOT_HANDLE_SAMPLE_CAP = 40
+
+
+def template_sample_cap(template: str, default: int) -> int:
+    """Bir URL şablonu için örnek tavanı — kök {handle} kovası geniş, gerisi default."""
+    if template.endswith("/{handle}") and template.count("/") == 1:
+        return max(default, _ROOT_HANDLE_SAMPLE_CAP)
+    return default
+
 
 def _url_template(url: str) -> str:
     """Normalize dynamic URL path segments to a canonical template string.
@@ -208,7 +222,7 @@ class HTTPCrawler(CrawlerBase):
             # Skip if this URL's template is already saturated
             tmpl = _url_template(url)
             count = template_counts.get(tmpl, 0)
-            if count >= self.max_samples_per_template:
+            if count >= template_sample_cap(tmpl, self.max_samples_per_template):
                 continue
             if len(template_counts) >= self.max_unique_templates and tmpl not in template_counts:
                 continue
@@ -268,7 +282,7 @@ class HTTPCrawler(CrawlerBase):
                 continue
             # Pre-check template saturation before enqueuing
             tmpl = _url_template(full)
-            if template_counts.get(tmpl, 0) >= self.max_samples_per_template:
+            if template_counts.get(tmpl, 0) >= template_sample_cap(tmpl, self.max_samples_per_template):
                 continue
             if len(template_counts) >= self.max_unique_templates and tmpl not in template_counts:
                 continue

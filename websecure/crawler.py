@@ -893,19 +893,21 @@ def make_queue_governor(start_url: str):
         # SINIRSIZ geçip her yayıncıya giriliyordu. Artık _url_template ile dinamik
         # segmentler de bucket başına _WS_PER_BUCKET_MAX (vars. 5) ile sınırlanır.
         key = None
+        cap = _WS_PER_BUCKET_MAX
         if _episode_like(u) or _looks_numeric(leaf):
             key = _bucket_key(u)
         else:
             try:
-                from websecure.core.crawler import _url_template as _t
-                tm = _t(u)
+                from websecure.core.crawler import _url_template, template_sample_cap
+                tm = _url_template(u)
                 if "{" in tm:  # dinamik placeholder içeriyor → bucketle
                     key = tm
+                    cap = template_sample_cap(tm, _WS_PER_BUCKET_MAX)
             except Exception:
                 key = None
         if key is not None:
             cur = buckets.get(key, 0)
-            if cur >= _WS_PER_BUCKET_MAX:
+            if cur >= cap:
                 return False
             buckets[key] = cur + 1
         return True

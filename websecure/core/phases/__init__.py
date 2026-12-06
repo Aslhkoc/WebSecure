@@ -1160,22 +1160,22 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     "dalfox_verify":      180,
     "nosqli":              90,   # internal JS_PHASE_BUDGET = 25s
     "idor":                90,
-    "sqli":               120,
+    "sqli":               360,   # asıl SQLi fazı: error/boolean/time/OOB/stacked/second-order + formlar
     # ── Medium active scanners ─────────────────────────────────────────────
     "csrf":               120,
-    "lfi":                120,
-    "cmdi":               120,
+    "lfi":                300,   # kök + 40'a kadar parametreli uç nokta
+    "cmdi":               360,   # param başına ~370 payload + time-based doğrulama
     "xxe":                120,
     "ssrf":               120,
     "jwt":                120,
-    "dom_xss":            120,
+    "dom_xss":            240,   # tarayıcı tabanlı; sayfa başına render
     "races":              120,
     "race_condition":     120,
     "mass_assignment":    120,
     "polyglot_probe":     120,   # values.txt polyglot surface triage
     "auth_matrix":        120,
     "prototype_pollution": 90,
-    "scanners.ssrf_xxe":  120,
+    "scanners.ssrf_xxe":  300,   # keşfedilen tüm parametreli uç noktalar
     "scanners.request_smuggling": 120,
     "scanners.graphql":    90,
     "scanners.graphql_attacks": 90,
@@ -2296,6 +2296,20 @@ def _ctx_endpoints(ctx) -> List[str]:
     return [u for u in eps if isinstance(u, str) and u]
 
 
+def _ctx_forms(results) -> List[Dict[str, Any]]:
+    """forms_meta'yı düz form listesine çevir — iki biçim: sayfa sarmalayıcı
+    {"url","forms":[...]} ve tarayıcının ürettiği düz form {"url","action",...}."""
+    forms: List[Dict[str, Any]] = []
+    for page in (results or {}).get("forms_meta") or []:
+        if not isinstance(page, dict):
+            continue
+        if isinstance(page.get("forms"), list):
+            forms.extend(f for f in page["forms"] if isinstance(f, dict))
+        elif "action" in page or "inputs" in page:
+            forms.append(page)
+    return forms
+
+
 def _runner_open_redirect(ctx) -> None:
     """Open redirect taraması."""
     try:
@@ -2434,11 +2448,7 @@ def _runner_nosqli(ctx) -> None:
     results = _ensure_results_bucket(ctx)
 
     # Extract HTML forms discovered during the discovery phase
-    forms_meta = (getattr(ctx, "results", {}) or {}).get("forms_meta", [])
-    all_forms: list = []
-    for page in forms_meta:
-        if isinstance(page, dict):
-            all_forms.extend(page.get("forms", []))
+    all_forms: list = _ctx_forms(getattr(ctx, "results", {}) or {})
 
     run = getattr(mod, "run", None)
     if callable(run):
@@ -2893,11 +2903,7 @@ def _runner_ssti(ctx) -> None:
         try:
             scanner_cls = getattr(mod, "SSTIScanner", None)
             if scanner_cls:
-                forms = results.get("forms_meta", []) if results else []
-                all_forms = []
-                for page in forms:
-                    if isinstance(page, dict):
-                        all_forms.extend(page.get("forms", []))
+                all_forms = _ctx_forms(results)
                 scanner_cls(session=sess, results=results).run(
                     url, endpoints=endpoints, forms=all_forms
                 )
@@ -3081,10 +3087,7 @@ def _runner_cmdi(ctx) -> None:
         _eps = _prioritize_urls(_eps)[:40] or [url]
     except Exception:
         _eps = list(_eps)[:40] or [url]
-    _forms = []
-    for _page in (results.get("forms_meta", []) if results else []):
-        if isinstance(_page, dict):
-            _forms.extend(_page.get("forms", []))
+    _forms = _ctx_forms(results)
     try:
         run_fn = getattr(mod, "run", None)
         if callable(run_fn):
@@ -3103,13 +3106,19 @@ def _runner_lfi(ctx) -> None:
     url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
     sess = getattr(ctx, "session", None)
     results = _ensure_results_bucket(ctx)
-    try:
-        run_fn = getattr(mod, "run", None)
-        if callable(run_fn):
-            run_fn(url, session=sess, results=results, debug=False)
-    except Exception as e:
-        _logger.warning(f"[phases] LFI runner error: {e}")
-        _report_phase_error("lfi", "phases._runner_lfi", e)
+    run_fn = getattr(mod, "run", None)
+    if not callable(run_fn):
+        return
+    # Eskiden YALNIZ kök URL geçiliyordu → keşfedilen /download?file= gibi gerçek
+    # dosya parametreleri pipeline'da hiç test edilmiyordu. Kök bir kez (tahmini
+    # file/path/page param'ları + nginx alias), ardından parametreli uç noktalar.
+    _targets = [url] + [u for u in _prioritize_urls(_ctx_endpoints(ctx)) if "?" in u][:40]
+    for _lfi_t in dict.fromkeys(_targets):
+        try:
+            run_fn(_lfi_t, session=sess, results=results, debug=False)
+        except Exception as e:
+            _logger.warning(f"[phases] LFI runner error ({_lfi_t}): {e}")
+            _report_phase_error("lfi", "phases._runner_lfi", e)
 
 
 def _runner_cors(ctx) -> None:
@@ -5448,17 +5457,11 @@ def _detect_csrf_token_name(results: dict) -> str | None:
     if not isinstance(results, dict):
         return None
     _pat = re.compile(r"csrf|xsrf|_token|authenticity_token|nonce|verif", re.I)
-    pages = results.get("forms_meta") or []
-    for page in pages:
-        if not isinstance(page, dict):
-            continue
-        for form in (page.get("forms") or []):
-            if not isinstance(form, dict):
-                continue
-            for inp in (form.get("inputs") or form.get("fields") or []):
-                name = inp.get("name") if isinstance(inp, dict) else None
-                if name and _pat.search(str(name)):
-                    return str(name)
+    for form in _ctx_forms(results):
+        for inp in (form.get("inputs") or form.get("fields") or []):
+            name = inp.get("name") if isinstance(inp, dict) else None
+            if name and _pat.search(str(name)):
+                return str(name)
     return None
 
 
@@ -5795,7 +5798,10 @@ def run_sqli_scan(ctx) -> None:
         return
     results = getattr(ctx, "results", {}) or {}
     base = getattr(ctx, "base_url", None) or getattr(ctx, "url", None) or ""
-    endpoints = _prioritize_urls(results.get("endpoints", [])) or ([base] if base else [])
+    # URL-enjeksiyonu yalnız parametreli uçlarda anlamlı (formlar forms_meta'dan
+    # ayrıca taranır); cmdi/lfi ile aynı 40 tavanı — sınırsız liste fazı aşıyordu.
+    endpoints = [u for u in _prioritize_urls(_ctx_endpoints(ctx)) if "?" in u][:40]
+    endpoints = endpoints or ([base] if base else [])
     if not endpoints:
         return
     run_local_sqli(

@@ -19,6 +19,7 @@ from urllib.parse import urlparse, urlencode, parse_qsl, urlunparse
 import requests as _requests
 
 from websecure.scanners.base import BaseScanner
+from websecure.scanners.lfi import FILE_CONTENT_RX, param_reads_files
 from websecure.core.payloads import load_external_payloads
 from websecure.core.evidence_extractor import SSTIEvidenceExtractor as _SSTIExtractor
 
@@ -342,6 +343,9 @@ class SSTIScanner(BaseScanner):
                     continue
                 for sig in ssi_body_markers:
                     if re.search(sig, text, re.IGNORECASE):
+                        # passwd içeriği, param düz dosya yolunu da okuyorsa LFI'dır.
+                        if FILE_CONTENT_RX.search(text) and param_reads_files(self.session, url, param):
+                            break
                         severity = "High" if "exec" in payload or "meta-data" in payload else "Medium"
                         self.report_finding(
                             vuln_type="SSI Injection (Server-Side Include)",
@@ -522,26 +526,10 @@ class SSTIScanner(BaseScanner):
         """
         Confirm SSTI with a random-canary math expression to eliminate pure reflections.
         Sends {{A*B}} and checks the response contains the unique product A*B.
-        Then verifies the same product does NOT appear when sent as a plain string (reflection check).
-        Returns True only if server-side evaluation is confirmed.
+        Returns True only if server-side evaluation is confirmed (see _confirm_canary_via).
         """
-        a = _random.randint(17, 97)
-        b = _random.randint(17, 97)
-        product = a * b
-        # Jinja2/Twig style
-        for tmpl in (f"{{{{{a}*{b}}}}}", f"${{{a}*{b}}}", f"#{{{a}*{b}}}"):
-            new_params = dict(params)
-            new_params[param_name] = tmpl
-            body = self._get(self._build_url(parsed, new_params))
-            if body and str(product) in body:
-                # Reflection check: send the literal number and see if it also appears
-                baseline_params = dict(params)
-                baseline_params[param_name] = str(product)
-                baseline = self._get(self._build_url(parsed, baseline_params))
-                if baseline and str(product) in baseline:
-                    continue  # pure reflection — not a real SSTI
-                return True
-        return False
+        return self._confirm_canary_via(
+            lambda v: self._get(self._build_url(parsed, {**dict(params), param_name: v})))
 
     def _confirm_form_canary(
         self,
@@ -564,21 +552,29 @@ class SSTIScanner(BaseScanner):
           4. Submit form with plain string `str(product)` to rule out pure reflection
           5. Return True only when step 3 passes AND step 4 fails
         """
+        return self._confirm_canary_via(
+            lambda v: self._submit_form(action, method, {**base_data, field_name: v}))
+
+    @staticmethod
+    def _confirm_canary_via(send: Callable[[str], Optional[str]]) -> bool:
+        """Gönderim yönteminden bağımsız canary doğrulaması (URL / header / form / JSON).
+
+        Rastgele A*B şablonu DEĞERLENDİRİLİP çarpım yanıtta görünmeli. Saf yansıma
+        çarpımı ÜRETEMEZ (şablon metni "{{23*45}}" olarak döner, "1035" değil);
+        tek yanlış-pozitif kaynağı çarpımın sayfada ZATEN bulunmasıdır → aynı alana
+        NÖTR (rakamsız) değer gönderilip çarpımın yine çıkıp çıkmadığı ölçülür.
+        Eski hâl çarpımı düz sayı olarak gönderiyordu: girdiyi yansıtan GERÇEK bir
+        SSTI (ör. "Hello, {nick}") sayıyı da geri bastığı için reddediliyordu.
+        """
         a = _random.randint(17, 97)
         b = _random.randint(17, 97)
-        product = a * b
-
+        product = str(a * b)
         for tmpl in (f"{{{{{a}*{b}}}}}", f"${{{a}*{b}}}", f"#{{{a}*{b}}}"):
-            form_data = dict(base_data)
-            form_data[field_name] = tmpl
-            body = self._submit_form(action, method, form_data)
-            if body and str(product) in body:
-                # Reflection check: plain number should NOT trigger the same content
-                reflection_data = dict(base_data)
-                reflection_data[field_name] = str(product)
-                reflection_body = self._submit_form(action, method, reflection_data)
-                if reflection_body and str(product) in reflection_body:
-                    continue  # pure reflection — not a real SSTI
+            body = send(tmpl)
+            if body and product in body:
+                neutral_body = send("wsneutral")
+                if neutral_body and product in neutral_body:
+                    continue  # çarpım sayfada zaten var — değerlendirme kanıtı değil
                 return True
         return False
 
@@ -670,18 +666,8 @@ class SSTIScanner(BaseScanner):
 
     def _confirm_header_canary(self, url: str, header_name: str) -> bool:
         """Confirm SSTI in a header via unique-canary math evaluation."""
-        a = _random.randint(17, 97)
-        b = _random.randint(17, 97)
-        product = a * b
-        for tmpl in (f"{{{{{a}*{b}}}}}", f"${{{a}*{b}}}"):
-            body = self._request_with_header(url, header_name, tmpl)
-            if body and str(product) in body:
-                # Reflection check
-                baseline = self._request_with_header(url, header_name, str(product))
-                if baseline and str(product) in baseline:
-                    continue
-                return True
-        return False
+        return self._confirm_canary_via(
+            lambda v: self._request_with_header(url, header_name, v))
 
     def _tier1_probe_header(self, url: str, header_name: str) -> Optional[Tuple[str, str]]:
         """
@@ -782,6 +768,11 @@ class SSTIScanner(BaseScanner):
                 data[key] = payload
                 body = self._post_json(url, data)
                 if body and re.search(expected_re, body):
+                    # Gevşek beklenen-desenler (\d{2,}, config…) yansımaya/sayfadaki
+                    # sayılara takılır → form yolundaki gibi canary ile doğrula.
+                    if not self._confirm_canary_via(
+                            lambda v, _d=data, _k=key: self._post_json(url, {**_d, _k: v})):
+                        continue
                     _logger.info(f"[SSTI] URL-as-JSON hit: {url} key={key}")
                     self._emit_finding(url, f"json_body:{key}", payload, body[:200], None, None)
                     break
@@ -797,6 +788,9 @@ class SSTIScanner(BaseScanner):
                 json_data[p_name] = payload
                 body = self._post_json(url, json_data)
                 if body and re.search(expected_re, body):
+                    if not self._confirm_canary_via(
+                            lambda v, _d=json_data, _k=p_name: self._post_json(url, {**_d, _k: v})):
+                        continue
                     _logger.info(f"[SSTI] JSON body hit: {url} field={p_name}")
                     self._emit_finding(url, f"json:{p_name}", payload, body[:200], None, None)
                     break

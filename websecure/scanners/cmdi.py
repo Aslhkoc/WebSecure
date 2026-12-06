@@ -13,6 +13,7 @@ Strateji:
 """
 from __future__ import annotations
 
+import html
 import logging
 import re
 import time
@@ -69,9 +70,9 @@ _CMDI_PAYLOADS: List[Tuple[str, str]] = _load_cmdi_payloads()
 _CMDI_SUCCESS_PATTERNS: List[Tuple[str, str]] = [
     (r"uid=\d+\(.*?\)\s+gid=\d+",          "Unix id output — command execution confirmed"),
     (r"root:.*:0:0:",                        "/etc/passwd read — LFI/CMDI confirmed"),
-    (r"CMDI_UNIX_",                          "Echo marker reflected — command injection confirmed"),
+    (r"CMDI_UNIX_(?!\$\()\w",                 "Echo marker expanded — command injection confirmed"),
     (r"\[extensions\].*for 16\-bit app",    "Windows win.ini read — CMDI confirmed"),
-    (r"CMDI_WIN_\S+",                        "Windows env variable reflected — CMDI confirmed"),
+    (r"CMDI_WIN_(?!%)\w",                     "Windows env variable expanded — CMDI confirmed"),
     (r"(?i)(cannot run program|execvp|/bin/sh|cmd\.exe)", "Shell execution error leak"),
 ]
 
@@ -79,7 +80,23 @@ MAX_WORKERS = 5
 REQUEST_TIMEOUT = 12
 TIME_DELTA = 3.0  # seconds above baseline to flag time-based
 
-_EXEC_OUTPUT_RX = re.compile(r"uid=\d+\(|CMDI_(?:UNIX|WIN)_")
+_EXEC_OUTPUT_RX = re.compile(r"uid=\d+\(|CMDI_UNIX_(?!\$\()\w|CMDI_WIN_(?!%)\w")
+
+
+def _unreflected(text: str, payload: str) -> str:
+    """Yanıttan payload'ın YANSIMASINI (ham / HTML-escape'li / URL-kodlu) çıkar.
+
+    Girdiyi geri yansıtan her uçta `| echo CMDI_UNIX_$(id)` veya `cmd.exe` içeren
+    payload kendi imzasıyla eşleşiyordu → komut çalışmadan sahte Critical CMDi.
+    Kanıt yalnız payload metninin DIŞINDA kalan çıktıda aranır.
+    """
+    if not text or not payload:
+        return text or ""
+    for form in {payload, html.escape(payload), html.escape(payload, quote=False),
+                 urllib.parse.quote(payload), urllib.parse.quote_plus(payload)}:
+        if form:
+            text = text.replace(form, " ")
+    return text
 
 
 def _proves_execution(session, url: str, param: str, text: str) -> bool:
@@ -277,7 +294,7 @@ class CmdiScanner(BaseScanner):
                 logger.warning(f"[CMDI] Probe request failed for {t_url}: {exc!r}")
                 return None
 
-            atk_text = resp.text or ""
+            atk_text = _unreflected(resp.text or "", payload)
             for pattern, description in _CMDI_SUCCESS_PATTERNS:
                 if re.search(pattern, atk_text, re.I | re.S):
                     if not re.search(pattern, baseline_text, re.I | re.S):
@@ -400,7 +417,7 @@ class CmdiScanner(BaseScanner):
                         if r is None:
                             continue
                         try:
-                            atk = r.text or ""
+                            atk = _unreflected(r.text or "", payload)
                         except Exception:
                             continue
                         for pattern, description in _CMDI_SUCCESS_PATTERNS:
@@ -441,7 +458,7 @@ class CmdiScanner(BaseScanner):
                     resp = self.session.post(url, data=data, timeout=REQUEST_TIMEOUT)
                 except _requests.exceptions.RequestException:
                     continue
-                text = resp.text or ""
+                text = _unreflected(resp.text or "", payload)
                 for pattern, desc in _CMDI_SUCCESS_PATTERNS:
                     if re.search(pattern, text, re.I | re.S) and not re.search(pattern, baseline_text, re.I | re.S):
                         self.report_finding(
@@ -469,7 +486,7 @@ class CmdiScanner(BaseScanner):
                     )
                 except _requests.exceptions.RequestException:
                     continue
-                text = resp.text or ""
+                text = _unreflected(resp.text or "", payload)
                 for pattern, desc in _CMDI_SUCCESS_PATTERNS:
                     if re.search(pattern, text, re.I | re.S) and not re.search(pattern, baseline_text, re.I | re.S):
                         self.report_finding(
@@ -493,7 +510,7 @@ class CmdiScanner(BaseScanner):
                     )
                 except _requests.exceptions.RequestException:
                     continue
-                text = resp.text or ""
+                text = _unreflected(resp.text or "", payload)
                 for pattern, desc in _CMDI_SUCCESS_PATTERNS:
                     if re.search(pattern, text, re.I | re.S) and not re.search(pattern, baseline_text, re.I | re.S):
                         self.report_finding(
@@ -859,7 +876,7 @@ class CMDiFilterBypassProber(BaseScanner):
                 t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
                 try:
                     resp = self.session.get(t_url, timeout=REQUEST_TIMEOUT)
-                    text = resp.text or ""
+                    text = _unreflected(resp.text or "", payload)
                 except _requests.exceptions.RequestException:
                     continue
 
@@ -936,7 +953,7 @@ class CMDiCommandSeparatorFuzzer(BaseScanner):
                 t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
                 try:
                     resp = self.session.get(t_url, timeout=REQUEST_TIMEOUT)
-                    text = resp.text or ""
+                    text = _unreflected(resp.text or "", payload)
                 except _requests.exceptions.RequestException:
                     continue
 
