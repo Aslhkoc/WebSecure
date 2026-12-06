@@ -2,16 +2,15 @@ import os
 import re
 import json
 import math
-import socket
 import ipaddress
 import logging
 import concurrent.futures
 from urllib.parse import urljoin, urlparse
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from .base import BaseScanner
 from websecure.core.reporting import add_result as _add_result
-from websecure.core.utils.net import registrable_domain
+from websecure.core.utils.net import is_junk_url, is_static_asset, registrable_domain
 
 logger = logging.getLogger(__name__)
 
@@ -629,251 +628,7 @@ class APISchemaDiscovery(BaseScanner):
 
 
 # ---------------------------------------------------------------------------
-# ShodanScanner — pasif servis/banner keşfi
-# ---------------------------------------------------------------------------
-
-class ShodanScanner(BaseScanner):
-    """
-    Shodan API ile hedef domain için açık port, banner ve CVE keşfi yapar.
-    SHODAN_API_KEY ortam değişkeni veya results['shodan_api_key'] ile çalışır.
-    Key yoksa sessizce atlar.
-    """
-    _BASE = "https://api.shodan.io"
-
-    def _key(self) -> Optional[str]:
-        return os.environ.get("SHODAN_API_KEY") or (self.results or {}).get("shodan_api_key")
-
-    def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
-        domain = kwargs.get("domain") or urlparse(target).hostname or target
-        return self.scan(domain)
-
-    def scan(self, domain: str) -> List[Dict[str, Any]]:
-        key = self._key()
-        if not key:
-            logger.debug("[Shodan] API key yok, atlanıyor.")
-            return []
-        findings: List[Dict[str, Any]] = []
-
-        # 1. DNS tabanlı subdomain keşfi
-        try:
-            r = self.session.get(f"{self._BASE}/dns/domain/{domain}?key={key}", timeout=15)
-            if r.status_code == 200:
-                data = r.json()
-                for sub in data.get("subdomains", []):
-                    fqdn = f"{sub}.{domain}"
-                    findings.append(self.create_finding(
-                        type="Shodan: Subdomain Keşfi",
-                        url=f"https://{fqdn}", severity="Info",
-                        details=f"Shodan DNS kaydında tespit: {fqdn}",
-                        evidence={"tags": data.get("tags", []), "source": "shodan_dns"},
-                    ))
-        except Exception as e:
-            logger.debug(f"[Shodan] DNS sorgu hatası: {e}")
-
-        # 2. Host bilgisi: açık portlar, banner'lar, CVE'ler
-        try:
-            ip = socket.gethostbyname(domain)
-            r2 = self.session.get(f"{self._BASE}/shodan/host/{ip}?key={key}", timeout=15)
-            if r2.status_code == 200:
-                h = r2.json()
-                ports = h.get("ports", [])
-                vulns = list(h.get("vulns", {}).keys())
-                banners = [d.get("product", "") for d in h.get("data", []) if d.get("product")]
-                os_str = h.get("os") or ""
-                risky_ports = {21, 22, 23, 25, 110, 143, 3306, 5432, 6379, 8080, 27017, 9200, 11211}
-                if ports:
-                    sev = "High" if any(p in risky_ports for p in ports) else ("Medium" if len(ports) > 5 else "Info")
-                    findings.append(self.create_finding(
-                        type="Shodan: Açık Port Tespiti",
-                        url=f"https://{domain}", severity=sev,
-                        details=f"IP {ip} — {len(ports)} açık port tespit edildi",
-                        evidence={"ports": sorted(ports), "banners": list(set(b for b in banners if b))[:10], "os": os_str, "ip": ip},
-                    ))
-                if vulns:
-                    findings.append(self.create_finding(
-                        type="Shodan: Bilinen CVE Tespiti",
-                        url=f"https://{domain}", severity="Critical",
-                        details=f"Shodan {len(vulns)} bilinen CVE tespit etti — derhal yamalayın",
-                        evidence={"cves": vulns[:20], "ip": ip},
-                    ))
-        except Exception as e:
-            logger.debug(f"[Shodan] Host sorgu hatası: {e}")
-
-        logger.info(f"[Shodan] {domain}: {len(findings)} bulgu")
-        return findings
-
-
-# ---------------------------------------------------------------------------
-# GitHubDorkScanner — GitHub Search API ile gizli bilgi sızıntısı
-# ---------------------------------------------------------------------------
-
-class GitHubDorkScanner(BaseScanner):
-    """
-    GitHub Search API kullanarak hedef domain/org'a ait açığa çıkmış
-    secret, password, API key gibi bilgileri arar.
-    GITHUB_TOKEN ile rate limit artırılır (opsiyonel).
-    """
-    _API = "https://api.github.com/search/code"
-    _DORK_TEMPLATES = [
-        '"{domain}" password',
-        '"{domain}" api_key',
-        '"{domain}" apiKey',
-        '"{domain}" secret',
-        '"{domain}" access_token',
-        '"{domain}" private_key',
-        '"{domain}" aws_access_key_id',
-        '"{domain}" db_password',
-        'org:{org} password filename:.env',
-        'org:{org} secret filename:config',
-        'org:{org} apikey',
-        'org:{org} BEGIN RSA PRIVATE KEY',
-    ]
-
-    def _headers(self) -> Dict[str, str]:
-        token = os.environ.get("GITHUB_TOKEN") or (self.results or {}).get("github_token", "")
-        h: Dict[str, str] = {"Accept": "application/vnd.github.v3+json"}
-        if token:
-            h["Authorization"] = f"token {token}"
-        return h
-
-    def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
-        domain = kwargs.get("domain") or urlparse(target).hostname or target
-        return self.scan(domain)
-
-    def scan(self, domain: str) -> List[Dict[str, Any]]:
-        findings: List[Dict[str, Any]] = []
-        # GitHub CODE SEARCH (/search/code) kimlik-doğrulama ZORUNLU kılar: token
-        # yoksa HER istek 403 döner (rate-limit değil, auth-required). Token yoksa
-        # 12 dork'u boşuna atıp 403 yemek yerine baştan, dürüstçe atla.
-        token = os.environ.get("GITHUB_TOKEN") or (self.results or {}).get("github_token", "")
-        if not token:
-            logger.info("[GitHub] GITHUB_TOKEN yok — kod-arama API'si auth zorunlu kılar, "
-                        "GitHub dork atlanıyor. Ücretsiz token: github.com/settings/tokens")
-            return findings
-
-        import time as _time
-        org = domain.split(".")[0]
-        dorks = [t.format(domain=domain, org=org) for t in self._DORK_TEMPLATES]
-
-        for _i, dork in enumerate(dorks):
-            # GitHub kod-arama ikincil rate-limit'i ~10 istek/dk → dork'lar arası
-            # kısa bekleme (ilk hariç) abuse-dedektörünü tetiklemesin.
-            if _i:
-                _time.sleep(2.0)
-            try:
-                r = self.session.get(
-                    self._API,
-                    params={"q": dork, "per_page": 5},
-                    headers=self._headers(),
-                    timeout=15,
-                )
-                if r.status_code in (403, 422, 429):
-                    logger.debug(f"[GitHub] Rate limit / hatalı dork: {dork}")
-                    continue
-                if r.status_code != 200:
-                    continue
-                items = r.json().get("items", [])
-                for item in items[:3]:
-                    html_url = item.get("html_url", "")
-                    repo = item.get("repository", {}).get("full_name", "")
-                    findings.append(self.create_finding(
-                        type="GitHub: Potansiyel Secret Sızıntısı",
-                        url=html_url,
-                        severity="High",
-                        details=f"GitHub'da gizli bilgi tespiti. Dork: '{dork}'",
-                        evidence={"dork": dork, "repository": repo, "file_url": html_url},
-                    ))
-            except Exception as e:
-                logger.debug(f"[GitHub] Dork hatası '{dork}': {e}")
-
-        logger.info(f"[GitHub] {domain}: {len(findings)} potansiyel sızıntı")
-        return findings
-
-
-# ---------------------------------------------------------------------------
-# WaybackScanner — Wayback Machine CDX API ile tarihi URL keşfi
-# ---------------------------------------------------------------------------
-
-class WaybackScanner(BaseScanner):
-    """
-    Web Archive CDX API ile hedef domain'in tüm arşivlenmiş URL'lerini keşfeder.
-    Auth gerektirmez. Keşfedilen endpoint'ler aktif tarayıcılar için
-    results['endpoints'] havuzuna eklenir.
-    """
-    _CDX = "https://web.archive.org/cdx/search/cdx"
-
-    def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
-        domain = kwargs.get("domain") or urlparse(target).hostname or target
-        return self.scan(domain)
-
-    _INTERESTING_RE = re.compile(
-        r"(?:/admin|/api|/backup|/config|/debug|/dev|/export|/hidden|/internal|"
-        r"/login|/manage|/panel|/secret|/staging|/swagger|/token|/upload|"
-        r"\.php|\.asp|\.aspx|\.jsp|\.env|\.json|\.xml|\.yaml|\.yml|"
-        r"/v\d+/|/graphql|/rest|/rpc)(?:[/?#]|$)",
-        re.IGNORECASE,
-    )
-
-    def scan(self, domain: str) -> List[Dict[str, Any]]:
-        findings: List[Dict[str, Any]] = []
-        try:
-            r = self.session.get(
-                self._CDX,
-                params={
-                    "url": f"*.{domain}/*",
-                    "output": "json",
-                    "fl": "original,statuscode,timestamp",
-                    "collapse": "urlkey",
-                    "limit": "2000",
-                    "filter": "statuscode:200",
-                },
-                timeout=30,
-            )
-            if r.status_code != 200:
-                return findings
-            rows = r.json()
-            if not rows or len(rows) < 2:
-                return findings
-
-            header = rows[0]
-            col = {h: i for i, h in enumerate(header)}
-            urls_seen: Set[str] = set()
-            interesting: List[str] = []
-
-            for row in rows[1:]:
-                try:
-                    url_str = row[col.get("original", 0)]
-                except (IndexError, TypeError):
-                    continue
-                if not url_str or url_str in urls_seen:
-                    continue
-                urls_seen.add(url_str)
-                if self._INTERESTING_RE.search(url_str):
-                    interesting.append(url_str)
-
-            # Aktif tarayıcılar için endpoint havuzuna ekle
-            if self.results is not None:
-                ep = self.results.setdefault("endpoints", [])
-                for u in list(urls_seen)[:500]:
-                    if u not in ep:
-                        ep.append(u)
-
-            if urls_seen:
-                findings.append(self.create_finding(
-                    type="Wayback: Tarihi URL Keşfi",
-                    url=f"https://{domain}",
-                    severity="Info",
-                    details=f"Wayback Machine: {len(urls_seen)} URL, {len(interesting)} ilginç endpoint",
-                    evidence={"total_urls": len(urls_seen), "interesting": interesting[:30]},
-                ))
-            logger.info(f"[Wayback] {domain}: {len(urls_seen)} URL, {len(interesting)} ilginç")
-        except Exception as e:
-            logger.debug(f"[Wayback] Hata: {e}")
-        return findings
-
-
-# ---------------------------------------------------------------------------
-# Hedef-adı türevli keşif için ortak yardımcılar (bulut kovası + e-posta DNS)
+# Hedef-adı türevli pasif keşif için ortak yardımcılar (kapsam + DNS-over-HTTPS)
 # ---------------------------------------------------------------------------
 
 # Genel DNS'te sahibi olamayan (RFC 2606/6761/8375 + yaygın iç ağ) son ekler.
@@ -898,6 +653,46 @@ def _is_public_dns_name(host: str) -> bool:
         return False
     except ValueError:
         return not h.endswith(_NON_PUBLIC_SUFFIXES)
+
+
+# DNS-over-HTTPS JSON API'leri. Taramanın kendi oturumu kullanılır → Tor modunda
+# DNS de Tor'dan geçer (dig/nslookup alt süreci veya socket.gethostbyname socket
+# yamasını atlayıp sızdırırdı), platformdan/dil ayarından bağımsızdır ve NXDOMAIN'i
+# "sorgu başarısız"dan ayırabilir.
+_DOH_RESOLVERS = ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query")
+_DNS_NOERROR, _DNS_NXDOMAIN = 0, 3
+_DNS_TYPES = {"A": 1, "CNAME": 5, "TXT": 16}
+_TXT_CHUNK_RX = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def _doh_records(session, name: str, rtype: str) -> Optional[List[str]]:
+    """``name`` için ``rtype`` (A / CNAME / TXT) kayıt verileri.
+
+    ``[]``  → kesin "kayıt yok" (NOERROR boş yanıt / NXDOMAIN).
+    ``None`` → belirsiz (ağ/çözücü hatası); çağıran bu durumda bulgu ÜRETMEMELİ —
+    aksi halde ağ kesintisi "Missing SPF" gibi sahte bulguya dönüşür.
+    """
+    type_code = _DNS_TYPES[rtype]
+    for resolver in _DOH_RESOLVERS:
+        try:
+            r = session.get(resolver, params={"name": name, "type": rtype},
+                            headers={"Accept": "application/dns-json"}, timeout=8)
+            data = json.loads(r.text) if r.status_code == 200 else None
+        except Exception as exc:
+            logger.debug(f"[DoH] {resolver} ({rtype} {name}): {type(exc).__name__}")
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("Status") == _DNS_NXDOMAIN:
+            return []
+        if data.get("Status") != _DNS_NOERROR:
+            continue
+        values = [str(a.get("data", "")) for a in (data.get("Answer") or [])
+                  if isinstance(a, dict) and a.get("type") == type_code]
+        if rtype == "TXT":   # uzun TXT birden çok tırnaklı parçaya bölünür: "v=spf1 ..." " -all"
+            return ["".join(_TXT_CHUNK_RX.findall(v)) or v for v in values]
+        return [v.rstrip(".") for v in values]
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1063,104 +858,337 @@ class CloudBucketScanner(BaseScanner):
 
 
 # ---------------------------------------------------------------------------
+# ShodanScanner — pasif servis/banner keşfi
+# ---------------------------------------------------------------------------
+
+class ShodanScanner(BaseScanner):
+    """
+    Shodan API ile hedefin açık port / banner / CVE bilgisini ve (alan adıysa)
+    alt alan adlarını toplar. SHODAN_API_KEY yoksa sessizce atlar.
+
+    Kapsam: yalnız genel alan adı veya global IP. Çözümleme Shodan'ın
+    ``/dns/resolve`` uç noktasıyla oturum üzerinden yapılır (yerel
+    ``socket.gethostbyname`` Tor yamasını atlayıp DNS sızdırırdı).
+    """
+    _BASE = "https://api.shodan.io"
+    _RISKY_PORTS = frozenset({21, 22, 23, 25, 110, 143, 3306, 5432, 6379, 8080, 27017, 9200, 11211})
+
+    def _key(self) -> Optional[str]:
+        return os.environ.get("SHODAN_API_KEY") or (self.results or {}).get("shodan_api_key")
+
+    def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
+        return self.scan(kwargs.get("domain") or urlparse(target).hostname or target)
+
+    def scan(self, domain: str) -> List[Dict[str, Any]]:
+        key = self._key()
+        if not key:
+            logger.debug("[Shodan] API key yok, atlanıyor.")
+            return []
+        host = (domain or "").strip().strip("[]").lower()
+        try:
+            ip_obj = ipaddress.ip_address(host)
+        except ValueError:
+            ip_obj = None
+        if ip_obj is not None and not ip_obj.is_global:
+            return []                            # özel/loopback IP: Shodan'da veri yok
+        if ip_obj is None and not _is_public_dns_name(host):
+            return []
+
+        findings: List[Dict[str, Any]] = []
+        if ip_obj is None:
+            findings += self._subdomains(registrable_domain(host), key)
+            ip = self._resolve(host, key)
+        else:
+            ip = host
+        if ip:
+            findings += self._host_info(host, ip, key)
+        logger.info(f"[Shodan] {host}: {len(findings)} bulgu")
+        return findings
+
+    def _get_json(self, path: str, key: str, **params) -> Optional[Any]:
+        try:
+            r = self.session.get(f"{self._BASE}{path}", params={"key": key, **params}, timeout=15)
+            return r.json() if r.status_code == 200 else None
+        except Exception as exc:
+            logger.debug(f"[Shodan] {path}: {type(exc).__name__}")
+            return None
+
+    def _resolve(self, host: str, key: str) -> Optional[str]:
+        data = self._get_json("/dns/resolve", key, hostnames=host)
+        return (data or {}).get(host) if isinstance(data, dict) else None
+
+    def _subdomains(self, apex: str, key: str) -> List[Dict[str, Any]]:
+        data = self._get_json(f"/dns/domain/{apex}", key)
+        if not isinstance(data, dict):
+            return []
+        return [
+            self.create_finding(
+                type="Shodan: Subdomain Keşfi", url=f"https://{sub}.{apex}", severity="Info",
+                details=f"Shodan DNS kaydında tespit: {sub}.{apex}",
+                evidence={"tags": data.get("tags", []), "source": "shodan_dns"})
+            for sub in data.get("subdomains", []) if sub
+        ]
+
+    def _host_info(self, host: str, ip: str, key: str) -> List[Dict[str, Any]]:
+        h = self._get_json(f"/shodan/host/{ip}", key)
+        if not isinstance(h, dict):
+            return []
+        findings: List[Dict[str, Any]] = []
+        ports = sorted(int(p) for p in h.get("ports", []) if str(p).isdigit())
+        vulns = list((h.get("vulns") or {}).keys()) if isinstance(h.get("vulns"), dict) else list(h.get("vulns") or [])
+        banners = sorted({d.get("product", "") for d in h.get("data", []) if isinstance(d, dict) and d.get("product")})
+        if ports:
+            sev = "High" if self._RISKY_PORTS.intersection(ports) else ("Medium" if len(ports) > 5 else "Info")
+            findings.append(self.create_finding(
+                type="Shodan: Açık Port Tespiti", url=f"https://{host}", severity=sev,
+                details=f"IP {ip} — {len(ports)} açık port (Shodan arşivi; nmap ile doğrulanmalı)",
+                evidence={"ports": ports, "banners": banners[:10], "os": h.get("os") or "", "ip": ip}))
+        if vulns:
+            # Shodan CVE'leri banner-sürümünden çıkarılır, sömürü doğrulaması değildir.
+            findings.append(self.create_finding(
+                type="Shodan: Bilinen CVE Tespiti", url=f"https://{host}", severity="High",
+                details=f"Shodan {len(vulns)} CVE eşleştirdi (banner-sürüm tabanlı, doğrulanmamış)",
+                evidence={"cves": vulns[:20], "ip": ip}, unconfirmed=True))
+        return findings
+
+
+# ---------------------------------------------------------------------------
+# GitHubDorkScanner — GitHub Search API ile gizli bilgi sızıntısı
+# ---------------------------------------------------------------------------
+
+class GitHubDorkScanner(BaseScanner):
+    """
+    GitHub kod aramasıyla hedefin alan adını gizli-bilgi anahtar kelimeleriyle
+    birlikte içeren dosyaları bulur. Eşleşme yalnız bir İPUCUDUR (dosyanın
+    gerçek sır içerdiği doğrulanmaz) → Medium + ``unconfirmed``.
+    GITHUB_TOKEN zorunludur (kod araması anonim çağrıyı reddeder).
+    """
+    _API = "https://api.github.com/search/code"
+    _DORK_TEMPLATES = (
+        '"{domain}" password',
+        '"{domain}" api_key',
+        '"{domain}" apiKey',
+        '"{domain}" secret',
+        '"{domain}" access_token',
+        '"{domain}" private_key',
+        '"{domain}" aws_access_key_id',
+        '"{domain}" db_password',
+        'org:{org} password filename:.env',
+        'org:{org} secret filename:config',
+        'org:{org} apikey',
+        'org:{org} BEGIN RSA PRIVATE KEY',
+    )
+
+    def _token(self) -> str:
+        return os.environ.get("GITHUB_TOKEN") or (self.results or {}).get("github_token", "")
+
+    def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
+        return self.scan(kwargs.get("domain") or urlparse(target).hostname or target)
+
+    def scan(self, domain: str) -> List[Dict[str, Any]]:
+        token = self._token()
+        if not token:
+            logger.info("[GitHub] GITHUB_TOKEN yok — kod-arama API'si auth zorunlu kılar, "
+                        "GitHub dork atlanıyor. Ücretsiz token: github.com/settings/tokens")
+            return []
+        if not _is_public_dns_name(domain):
+            return []                # "127.0.0.1" password → rastgele depolar (FP seli)
+
+        import time as _time
+        apex = registrable_domain(domain)
+        org = apex.split(".")[0]
+        headers = {"Accept": "application/vnd.github.v3+json", "Authorization": f"token {token}"}
+        findings: List[Dict[str, Any]] = []
+        for i, dork in enumerate(t.format(domain=apex, org=org) for t in self._DORK_TEMPLATES):
+            if i:
+                _time.sleep(2.0)     # ikincil rate-limit (~10 istek/dk)
+            try:
+                r = self.session.get(self._API, params={"q": dork, "per_page": 5},
+                                     headers=headers, timeout=15)
+                if r.status_code != 200:
+                    logger.debug(f"[GitHub] HTTP {r.status_code}: {dork}")
+                    continue
+                for item in (r.json().get("items") or [])[:3]:
+                    html_url = item.get("html_url", "")
+                    findings.append(self.create_finding(
+                        type="GitHub: Potansiyel Secret Sızıntısı", url=html_url, severity="Medium",
+                        details=f"GitHub kod eşleşmesi (manuel doğrulama gerekli). Dork: '{dork}'",
+                        evidence={"dork": dork, "file_url": html_url,
+                                  "repository": (item.get("repository") or {}).get("full_name", "")},
+                        unconfirmed=True))
+            except Exception as exc:
+                logger.debug(f"[GitHub] Dork hatası '{dork}': {exc!r}")
+        logger.info(f"[GitHub] {apex}: {len(findings)} potansiyel sızıntı")
+        return findings
+
+
+# ---------------------------------------------------------------------------
+# WaybackScanner — Wayback Machine CDX API ile tarihi URL keşfi
+# ---------------------------------------------------------------------------
+
+def _strip_www(host: str) -> str:
+    return host[4:] if host.startswith("www.") else host
+
+
+def _add_endpoints(results: Dict[str, Any], urls: Iterable[str], limit: int) -> int:
+    """Endpoint havuzuna (list veya set) tekrarsız ekler; eklenen sayıyı döndürür."""
+    pool = results.setdefault("endpoints", [])
+    existing = set(pool)
+    added = 0
+    for u in urls:
+        if added >= limit:
+            break
+        if u in existing:
+            continue
+        if isinstance(pool, set):
+            pool.add(u)
+        else:
+            pool.append(u)
+        existing.add(u)
+        added += 1
+    return added
+
+
+class WaybackScanner(BaseScanner):
+    """
+    Web Archive CDX API ile hedefin arşivlenmiş URL'lerini keşfeder (auth gerekmez).
+
+    Kapsam kuralı: aktif tarayıcıların havuzuna (results['endpoints']) YALNIZ hedef
+    host'un URL'leri, hedefin şema+port'una taşınarak ve çöp/statik süzgecinden
+    geçirilerek eklenir. Diğer alt alan adları yalnız rapor kanıtıdır (saldırı
+    kapsamı dışı). IP/localhost hedefte arşiv sorgusu yapılmaz — "127.0.0.1"
+    arşivi dünyanın her yerinden alakasız yerel sunucuların kaydıdır.
+    """
+    _CDX = "https://web.archive.org/cdx/search/cdx"
+    _MAX_POOL = 500
+    _INTERESTING_RE = re.compile(
+        r"(?:/admin|/api|/backup|/config|/debug|/dev|/export|/hidden|/internal|"
+        r"/login|/manage|/panel|/secret|/staging|/swagger|/token|/upload|"
+        r"\.php|\.asp|\.aspx|\.jsp|\.env|\.json|\.xml|\.yaml|\.yml|"
+        r"/v\d+/|/graphql|/rest|/rpc)(?:[/?#]|$)",
+        re.IGNORECASE,
+    )
+
+    def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
+        return self.scan(target)
+
+    def scan(self, target: str) -> List[Dict[str, Any]]:
+        p = urlparse(target if "://" in str(target) else f"https://{target}")
+        host = (p.hostname or "").lower()
+        if not _is_public_dns_name(host):
+            logger.debug(f"[Wayback] {host!r} genel alan adı değil — atlandı")
+            return []
+        archived = self._fetch(registrable_domain(host))
+        if not archived:
+            return []
+
+        origin = f"{p.scheme}://{p.netloc}"
+        in_scope = sorted({u for u in (self._rebase(a, host, origin) for a in archived) if u})
+        added = _add_endpoints(self.results, in_scope, self._MAX_POOL) if self.results is not None else 0
+        other_hosts = sorted({h for h in ((urlparse(a).hostname or "").lower() for a in archived)
+                              if h and _strip_www(h) != _strip_www(host)})
+        interesting = [a for a in archived if self._INTERESTING_RE.search(a)]
+        logger.info(f"[Wayback] {host}: {len(archived)} arşiv URL, {len(in_scope)} kapsamda, "
+                    f"{added} havuza eklendi")
+        return [self.create_finding(
+            type="Wayback: Tarihi URL Keşfi", url=origin, severity="Info",
+            details=(f"Wayback Machine: {len(archived)} URL ({len(in_scope)} hedef host'ta, "
+                     f"{added} saldırı havuzuna eklendi), {len(interesting)} ilginç"),
+            evidence={"total_urls": len(archived), "in_scope": len(in_scope), "added": added,
+                      "interesting": interesting[:30], "other_hosts": other_hosts[:50]},
+        )]
+
+    def _fetch(self, apex: str) -> List[str]:
+        try:
+            r = self.session.get(self._CDX, params={
+                "url": f"*.{apex}/*", "output": "json", "fl": "original",
+                "collapse": "urlkey", "limit": "2000", "filter": "statuscode:200",
+            }, timeout=30)
+            rows = r.json() if r.status_code == 200 else []
+        except Exception as exc:
+            logger.debug(f"[Wayback] CDX hatası: {exc!r}")
+            return []
+        return sorted({row[0] for row in rows[1:] if isinstance(row, list) and row and row[0]}) \
+            if isinstance(rows, list) and len(rows) > 1 else []
+
+    @staticmethod
+    def _rebase(archived: str, host: str, origin: str) -> Optional[str]:
+        """Hedef host'a ait arşiv URL'sini hedefin origin'ine taşır; değilse None."""
+        try:
+            a = urlparse(archived)
+        except ValueError:
+            return None
+        if _strip_www((a.hostname or "").lower()) != _strip_www(host):
+            return None
+        url = origin + (a.path or "/") + (f"?{a.query}" if a.query else "")
+        return None if is_junk_url(url) or is_static_asset(url) else url
+
+
+# ---------------------------------------------------------------------------
 # CloudDetector — HTTP yanıt başlıkları + CNAME ile cloud tespiti
 # ---------------------------------------------------------------------------
 
 class CloudDetector(BaseScanner):
     """
-    HTTP response header'larını analiz ederek hedef sistemin hangi cloud
-    altyapısında çalıştığını tespit eder. Subdomain takeover riski de değerlendirilir.
+    Yanıt başlıkları ve CNAME kaydıyla hedefin barındığı bulut/CDN altyapısını
+    tespit eder (Info). Subdomain takeover DOĞRULAMASI bu sınıfın işi değildir —
+    parmak izi doğrulamalı ``subdomain_takeover`` fazı yapar (SRP).
     """
+    _HEADER_SIGS: Dict[str, Tuple[str, ...]] = {
+        "AWS / EC2":        ("x-amzn-requestid", "x-amz-id-2", "x-amz-request-id"),
+        "AWS S3":           ("x-amz-bucket-region", "x-amz-delete-marker", "x-amz-version-id"),
+        "AWS CloudFront":   ("x-amz-cf-id", "x-amz-cf-pop"),
+        "GCP":              ("x-guploader-uploadid", "x-goog-generation"),
+        "Azure":            ("x-azure-ref", "x-ms-request-id", "x-ms-version"),
+        "Cloudflare":       ("cf-ray", "cf-cache-status"),
+        "Fastly":           ("x-fastly-request-id", "fastly-restarts"),
+        "Akamai":           ("x-check-cacheable", "x-akamai-transformed"),
+        "Vercel":           ("x-vercel-id", "x-vercel-cache"),
+        "Netlify":          ("x-nf-request-id",),
+        "Heroku":           ("x-heroku-queue-wait-time", "x-heroku-dynos-in-use"),
+    }
+    _CNAME_PROVIDERS: Dict[str, str] = {
+        "s3.amazonaws.com":      "AWS S3",
+        "cloudfront.net":        "AWS CloudFront",
+        "github.io":             "GitHub Pages",
+        "azurewebsites.net":     "Azure App Service",
+        "azurefd.net":           "Azure Front Door",
+        "googleusercontent.com": "GCP",
+        "appspot.com":           "GCP App Engine",
+        "netlify.app":           "Netlify",
+        "vercel.app":            "Vercel",
+        "fastly.net":            "Fastly",
+        "herokudns.com":         "Heroku",
+        "shopify.com":           "Shopify",
+        "unbouncepages.com":     "Unbounce",
+        "cargo.site":            "Cargo",
+    }
+
     def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
         return self.scan(target)
 
-    _HEADER_SIGS: Dict[str, List[str]] = {
-        "AWS / EC2":        ["x-amzn-requestid", "x-amz-id-2", "x-amz-request-id"],
-        "AWS S3":           ["x-amz-bucket-region", "x-amz-delete-marker", "x-amz-version-id"],
-        "AWS CloudFront":   ["x-amz-cf-id", "x-amz-cf-pop"],
-        "GCP":              ["x-guploader-uploadid", "x-goog-generation"],
-        "Azure":            ["x-azure-ref", "x-ms-request-id", "x-ms-version"],
-        "Cloudflare":       ["cf-ray", "cf-cache-status"],
-        "Fastly":           ["x-fastly-request-id", "fastly-restarts"],
-        "Akamai":           ["x-check-cacheable", "x-akamai-transformed"],
-        "Vercel":           ["x-vercel-id", "x-vercel-cache"],
-        "Netlify":          ["x-nf-request-id"],
-        "Heroku":           ["x-heroku-queue-wait-time", "x-heroku-dynos-in-use"],
-    }
-    # CNAME suffixes -> potential subdomain takeover targets
-    _TAKEOVER_CNAMES: Dict[str, str] = {
-        "s3.amazonaws.com":           "AWS S3 (subdomain takeover riski)",
-        "cloudfront.net":             "AWS CloudFront",
-        "github.io":                  "GitHub Pages (subdomain takeover riski)",
-        "azurewebsites.net":          "Azure App Service (subdomain takeover riski)",
-        "azurefd.net":                "Azure Front Door",
-        "googleusercontent.com":      "GCP",
-        "appspot.com":                "GCP App Engine (subdomain takeover riski)",
-        "netlify.app":                "Netlify (subdomain takeover riski)",
-        "vercel.app":                 "Vercel",
-        "fastly.net":                 "Fastly",
-        "herokudns.com":              "Heroku (subdomain takeover riski)",
-        "shopify.com":                "Shopify (subdomain takeover riski)",
-        "unbouncepages.com":          "Unbounce (subdomain takeover riski)",
-        "cargo.site":                 "Cargo (subdomain takeover riski)",
-    }
-
     def scan(self, url: str) -> List[Dict[str, Any]]:
-        findings: List[Dict[str, Any]] = []
-        detected: Set[str] = set()
-        domain = urlparse(url).hostname or url
+        host = (urlparse(url).hostname or "").lower()
+        detected = self._from_headers(url)
+        cnames = (_doh_records(self.session, host, "CNAME") or []) if _is_public_dns_name(host) else []
+        for cname in cnames:
+            detected.update(provider for suffix, provider in self._CNAME_PROVIDERS.items()
+                            if cname == suffix or cname.endswith("." + suffix))
+        if not detected:
+            return []
+        logger.info(f"[CloudDetect] {url}: {', '.join(sorted(detected))}")
+        return [self.create_finding(
+            type="Cloud Altyapı Tespiti", url=url, severity="Info",
+            details=f"Tespit edilen cloud sağlayıcı(lar): {', '.join(sorted(detected))}",
+            evidence={"providers": sorted(detected), "domain": host, "cnames": cnames})]
 
-        # 1. HTTP başlık analizi
+    def _from_headers(self, url: str) -> Set[str]:
         try:
-            r = self.session.head(url, timeout=10, allow_redirects=True)
-            resp_headers_lower = {k.lower(): v.lower() for k, v in r.headers.items()}
-            for provider, sigs in self._HEADER_SIGS.items():
-                for sig in sigs:
-                    if any(sig in k or (sig in v if len(sig) > 4 else False)
-                           for k, v in resp_headers_lower.items()):
-                        detected.add(provider)
-                        break
-        except Exception as e:
-            logger.debug(f"[CloudDetect] HTTP hatası: {e}")
-
-        # 2. DNS CNAME analizi + subdomain takeover tespiti
-        try:
-            import subprocess
-            result = subprocess.run(
-                ["nslookup", "-type=CNAME", domain],
-                capture_output=True, text=True, timeout=8, errors="replace",
-            )
-            cname_output = (result.stdout or "").lower()
-            for cname_hint, provider in self._TAKEOVER_CNAMES.items():
-                if cname_hint in cname_output:
-                    detected.add(provider)
-                    # Takeover riski varsa ayrı bulgu üret
-                    if "takeover" in provider.lower():
-                        # Hedef gerçekten erişilebilir mi kontrol et — SmartSession kullan
-                        try:
-                            probe = self.session.head(f"https://{domain}", timeout=5)
-                            alive = probe.status_code not in (404, 410)
-                        except Exception:
-                            alive = False
-                        if not alive:
-                            findings.append(self.create_finding(
-                                type="Subdomain Takeover Riski",
-                                url=url, severity="Critical",
-                                details=f"CNAME {cname_hint} işaret ediyor ancak hedef servis yanıt vermiyor — takeover mümkün",
-                                evidence={"cname": cname_hint, "provider": provider, "domain": domain},
-                            ))
-        except Exception as _fix_e:
-            logger.debug(f"[scanners.passive_recon] {type(_fix_e).__name__}: {_fix_e!r}")
-
-        if detected:
-            findings.append(self.create_finding(
-                type="Cloud Altyapı Tespiti",
-                url=url, severity="Info",
-                details=f"Tespit edilen cloud sağlayıcı(lar): {', '.join(sorted(detected))}",
-                evidence={"providers": sorted(detected), "domain": domain},
-            ))
-            logger.info(f"[CloudDetect] {url}: {', '.join(sorted(detected))}")
-        return findings
+            keys = {k.lower() for k in self.session.head(url, timeout=10, allow_redirects=True).headers}
+        except Exception as exc:
+            logger.debug(f"[CloudDetect] HTTP hatası: {exc!r}")
+            return set()
+        return {provider for provider, sigs in self._HEADER_SIGS.items() if keys.intersection(sigs)}
 
 
 # ---------------------------------------------------------------------------
@@ -1169,67 +1197,63 @@ class CloudDetector(BaseScanner):
 
 class EmailHarvester(BaseScanner):
     """
-    Hedef siteden ve opsiyonel olarak Hunter.io API'sinden e-posta adresleri toplar.
-    Bulunan adresler sosyal mühendislik & spear phishing riski taşır.
+    Hedefin sayfalarından ve (HUNTER_API_KEY varsa) Hunter.io'dan, hedefin
+    kayıt-edilebilir alan adına (veya alt alanına) ait e-posta adreslerini toplar.
     """
-    _PAGES = [
+    _PAGES = (
         "", "/contact", "/about", "/team", "/careers", "/support",
         "/contact-us", "/about-us", "/staff", "/people", "/press",
         "/our-team", "/leadership", "/management",
-    ]
-    _EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,6}")
+    )
+    _EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,24}")
 
     def _hunter_key(self) -> Optional[str]:
         return os.environ.get("HUNTER_API_KEY") or (self.results or {}).get("hunter_api_key")
 
     def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
-        domain = kwargs.get("domain") or urlparse(target).hostname or target
-        return self.scan(target, domain)
+        return self.scan(target, kwargs.get("domain") or urlparse(target).hostname or target)
 
     def scan(self, target_url: str, domain: str) -> List[Dict[str, Any]]:
-        findings: List[Dict[str, Any]] = []
-        found_emails: Set[str] = set()
+        if not _is_public_dns_name(domain):
+            return []                # IP/localhost: e-postayı hedefe atfedecek alan adı yok
+        apex = registrable_domain(domain)
         parsed = urlparse(target_url)
         origin = f"{parsed.scheme}://{parsed.netloc}"
+        found: Set[str] = set()
 
-        # 1. Sayfa tarama
         for path in self._PAGES:
-            page_url = origin + path
             try:
-                r = self.session.get(page_url, timeout=8, allow_redirects=True)
+                r = self.session.get(origin + path, timeout=8, allow_redirects=True)
                 if r.status_code == 200:
-                    for email in self._EMAIL_RE.findall(r.text):
-                        if domain in email:
-                            found_emails.add(email.lower())
-            except Exception as _fix_e:
-                logger.debug(f"[scanners.passive_recon] {type(_fix_e).__name__}: {_fix_e!r}")
+                    found.update(e.lower() for e in self._EMAIL_RE.findall(r.text or "")
+                                 if self._belongs(e, apex))
+            except Exception as exc:
+                logger.debug(f"[EmailHarvester] {path or '/'}: {type(exc).__name__}")
 
-        # 2. Hunter.io API (opsiyonel — key varsa) — SmartSession üzerinden
         key = self._hunter_key()
         if key:
             try:
-                r = self.session.get(
-                    "https://api.hunter.io/v2/domain-search",
-                    params={"domain": domain, "api_key": key, "limit": 100},
-                    timeout=15,
-                )
+                r = self.session.get("https://api.hunter.io/v2/domain-search",
+                                     params={"domain": apex, "api_key": key, "limit": 100}, timeout=15)
                 if r.status_code == 200:
-                    for em in r.json().get("data", {}).get("emails", []):
-                        em_val = em.get("value", "")
-                        if em_val:
-                            found_emails.add(em_val.lower())
-            except Exception as e:
-                logger.debug(f"[Hunter] API hatası: {e}")
+                    found.update(str(em.get("value", "")).lower()
+                                 for em in (r.json().get("data") or {}).get("emails", [])
+                                 if em.get("value") and self._belongs(str(em["value"]), apex))
+            except Exception as exc:
+                logger.debug(f"[Hunter] API hatası: {exc!r}")
 
-        if found_emails:
-            findings.append(self.create_finding(
-                type="Email Adresi Tespiti",
-                url=target_url, severity="Info",
-                details=f"{len(found_emails)} e-posta adresi tespit edildi — spear phishing riski",
-                evidence={"emails": sorted(found_emails), "count": len(found_emails)},
-            ))
-            logger.info(f"[EmailHarvester] {domain}: {len(found_emails)} email")
-        return findings
+        if not found:
+            return []
+        logger.info(f"[EmailHarvester] {apex}: {len(found)} email")
+        return [self.create_finding(
+            type="Email Adresi Tespiti", url=target_url, severity="Info",
+            details=f"{len(found)} e-posta adresi tespit edildi — spear phishing riski",
+            evidence={"emails": sorted(found), "count": len(found)})]
+
+    @staticmethod
+    def _belongs(email: str, apex: str) -> bool:
+        d = email.rsplit("@", 1)[-1].lower()
+        return d == apex or d.endswith("." + apex)
 
 
 # ---------------------------------------------------------------------------
@@ -1291,7 +1315,7 @@ def run(target: str, session=None, results=None, **kwargs):
 
     # 5. Wayback Machine — tarihi URL keşfi
     wayback_scanner = WaybackScanner(session, results)
-    results["passive"].extend(wayback_scanner.scan(domain))
+    results["passive"].extend(wayback_scanner.run(target))
 
     # 6. S3 / GCS / Azure kova keşfi (sayfa referansı + apex adı tahmini)
     bucket_scanner = CloudBucketScanner(session, results)
@@ -1317,44 +1341,6 @@ def run(target: str, session=None, results=None, **kwargs):
 # =============================================================================
 # EmailSecurityScanner — SPF / DKIM / DMARC
 # =============================================================================
-
-# DNS-over-HTTPS JSON API'leri. Taramanın kendi oturumu kullanılır → Tor modunda
-# DNS de Tor'dan geçer (harici dig/nslookup süreci socket yamasını atlayıp sızdırırdı),
-# platformdan bağımsızdır ve NXDOMAIN'i "sorgu başarısız"dan ayırabilir.
-_DOH_RESOLVERS = ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query")
-_DNS_NOERROR, _DNS_NXDOMAIN, _DNS_TYPE_TXT = 0, 3, 16
-_TXT_CHUNK_RX = re.compile(r'"((?:[^"\\]|\\.)*)"')
-
-
-def _doh_txt(session, name: str) -> Optional[List[str]]:
-    """``name`` için TXT kayıtları.
-
-    ``[]``  → kesin "kayıt yok" (NOERROR boş yanıt / NXDOMAIN).
-    ``None`` → belirsiz (ağ/çözücü hatası); çağıran bu durumda bulgu ÜRETMEMELİ —
-    aksi halde ağ kesintisi "Missing SPF" gibi sahte bulguya dönüşür.
-    """
-    for resolver in _DOH_RESOLVERS:
-        try:
-            r = session.get(resolver, params={"name": name, "type": "TXT"},
-                            headers={"Accept": "application/dns-json"}, timeout=8)
-            data = json.loads(r.text) if r.status_code == 200 else None
-        except Exception as exc:
-            logger.debug(f"[EmailSecurity] DoH {resolver} ({name}): {type(exc).__name__}")
-            continue
-        if not isinstance(data, dict):
-            continue
-        if data.get("Status") == _DNS_NXDOMAIN:
-            return []
-        if data.get("Status") != _DNS_NOERROR:
-            continue
-        # Uzun TXT kayıtları birden çok tırnaklı parçaya bölünür: "v=spf1 ..." " -all"
-        return [
-            "".join(_TXT_CHUNK_RX.findall(str(a.get("data", "")))) or str(a.get("data", ""))
-            for a in (data.get("Answer") or [])
-            if isinstance(a, dict) and a.get("type") == _DNS_TYPE_TXT
-        ]
-    return None
-
 
 class EmailSecurityScanner(BaseScanner):
     """
@@ -1389,7 +1375,7 @@ class EmailSecurityScanner(BaseScanner):
                 "evidence": evidence, "description": description}
 
     def _check_spf(self, domain: str) -> Optional[Dict[str, Any]]:
-        records = _doh_txt(self.session, domain)
+        records = _doh_records(self.session, domain, "TXT")
         if records is None:
             return None
         spf = [r for r in records if r.lower().startswith("v=spf1")]
@@ -1417,7 +1403,7 @@ class EmailSecurityScanner(BaseScanner):
         return None
 
     def _check_dmarc(self, domain: str) -> Optional[Dict[str, Any]]:
-        records = _doh_txt(self.session, f"_dmarc.{domain}")
+        records = _doh_records(self.session, f"_dmarc.{domain}", "TXT")
         if records is None:
             return None
         dmarc = next((r for r in records if r.replace(" ", "").upper().startswith("V=DMARC1")), None)
@@ -1435,7 +1421,7 @@ class EmailSecurityScanner(BaseScanner):
         # DKIM seçici adı DNS'ten listelenemez; yaygın seçicilerde bulunmaması
         # kanıt değildir → yalnız Info, ve herhangi bir sorgu belirsizse hiç raporlanmaz.
         for selector in self._DKIM_SELECTORS:
-            records = _doh_txt(self.session, f"{selector}._domainkey.{domain}")
+            records = _doh_records(self.session, f"{selector}._domainkey.{domain}", "TXT")
             if records is None:
                 return None
             if any("v=dkim1" in r.lower() or "p=" in r for r in records):
