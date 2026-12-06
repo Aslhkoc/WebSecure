@@ -1,180 +1,235 @@
 """
 websecure.scanners.csrf
 -----------------------
-Dedicated CSRF Vulnerability Scanner.
-Checks for:
-1. Missing Anti-CSRF Tokens in sensitive forms.
-2. Weak SameSite attribute configuration.
-3. Login CSRF potential.
+CSRF (Cross-Site Request Forgery) tarayıcısı.
+
+Bir formun anti-CSRF token'ı taşımaması TEK BAŞINA sömürülebilir CSRF değildir:
+saldırı, tarayıcının hedefe kimlik bilgisini (oturum cookie'si) siteler-arası
+isteğe OTOMATİK eklemesine dayanır. Bu yüzden şiddet, gözlenen cookie'lerin
+varlığına ve SameSite özniteliğine göre belirlenir:
+
+  ===========================================  ===============  ===========
+  Cookie durumu (hedef host)                   Hassas form      Login formu
+  ===========================================  ===============  ===========
+  SameSite=None / özniteliksiz cookie var      Medium           Low
+  Yalnız Lax/Strict cookie (siteler-arası POST
+  cookie'siz gider)                            Low              Info
+  Hiç cookie yok (ortam yetkisi gözlenmedi)    Info             Info
+  ===========================================  ===============  ===========
+
+Aktif doğrulama (sahte Origin ile form gönderimi) bilerek YAPILMAZ: hassas
+formlar (şifre/e-posta değiştirme, silme, transfer) gerçek durum değiştirir.
 """
 from __future__ import annotations
+
 import re
-import logging
-from typing import Dict, Any, List
+from html.parser import HTMLParser
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
-import requests
+from websecure.core.analysis import infer_form_method
 from websecure.core.reporting import add_result
+from .base import BaseScanner
 
-_logger = logging.getLogger(__name__)
-
-# Heuristics for sensitive forms (password change, email update, etc.)
+# Durum değiştiren işlem ipuçları (action yolu veya alan adı)
 SENSITIVE_ACTION_REGEX = re.compile(
-    r"(password|passwd|pwd|email|mail|update|change|edit|delete|remove|transfer|withdraw|send|add|create|setting|config|admin)",
-    re.IGNORECASE
+    r"(password|passwd|pwd|email|mail|update|change|edit|delete|remove|transfer|withdraw"
+    r"|send|add|create|setting|config|admin)",
+    re.IGNORECASE,
 )
-# Heuristics for token fields
+# Anti-CSRF token alanı / meta etiketi adları
 TOKEN_FIELD_REGEX = re.compile(
     r"(csrf|xsrf|token|nonce|authenticity_token|javax\.faces\.ViewState|__RequestVerificationToken)",
-    re.IGNORECASE
+    re.IGNORECASE,
 )
+_STATE_CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_NON_VISIBLE_TYPES = frozenset({"hidden", "submit", "button", "image", "reset", "checkbox", "radio"})
+_PASSWORD_NAMES = frozenset({"password", "passwd", "pwd", "pass"})
+_SAMESITE_KEYS = ("SameSite", "samesite", "Samesite", "sameSite")
 
-def _get_forms(html_content: str) -> List[Dict[str, Any]]:
-    """Simple regex-based form extractor."""
-    forms = []
-    # Find <form ...>
-    # Note: Using regex for HTML is fragile but sufficient for heuristic scanning without heavy deps
-    form_tags = re.finditer(r"<form(.*?)>(.*?)</form>", html_content, re.IGNORECASE | re.DOTALL)
-    
-    for match in form_tags:
-        attrs_str = match.group(1)
-        inner_html = match.group(2)
-        
-        # Extract action
-        action_match = re.search(r'action=["\']([^"\']+)["\']', attrs_str, re.IGNORECASE)
-        action = action_match.group(1) if action_match else ""
-        
-        # Extract method
-        method_match = re.search(r'method=["\']([^"\']+)["\']', attrs_str, re.IGNORECASE)
-        method = (method_match.group(1) if method_match else "GET").upper()
-        
-        # Extract inputs
-        inputs = []
-        input_tags = re.finditer(r"<input(.*?)>", inner_html, re.IGNORECASE)
-        for im in input_tags:
-            i_attrs = im.group(1)
-            name_m = re.search(r'name=["\']([^"\']+)["\']', i_attrs, re.IGNORECASE)
-            type_m = re.search(r'type=["\']([^"\']+)["\']', i_attrs, re.IGNORECASE)
-            val_m = re.search(r'value=["\']([^"\']+)["\']', i_attrs, re.IGNORECASE)
-            
-            inputs.append({
-                "name": name_m.group(1) if name_m else None,
-                "type": (type_m.group(1) if type_m else "text").lower(),
-                "value": val_m.group(1) if val_m else ""
+
+class _FormParser(HTMLParser):
+    """Formları (action/method/inputs) ve sayfa-düzeyi CSRF meta token'ını çıkarır.
+    Öznitelik sırası/tırnak biçiminden bağımsızdır (regex ayrıştırmanın aksine)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.forms: List[Dict[str, Any]] = []
+        self.meta_token = False          # <meta name="csrf-token"> → JS header ile token
+        self._current: Optional[Dict[str, Any]] = None
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "form":
+            self._current = {"action": a.get("action", ""), "method": a.get("method", ""), "inputs": []}
+            self.forms.append(self._current)
+        elif tag in ("input", "textarea", "select") and self._current is not None:
+            self._current["inputs"].append({
+                "name": a.get("name", ""),
+                "type": (a.get("type") or ("text" if tag == "input" else tag)).lower(),
+                "value": a.get("value", ""),
             })
-            
-        forms.append({
-            "action": action,
-            "method": method,
-            "inputs": inputs,
-            "raw": match.group(0)[:200]
-        })
-    return forms
+        elif tag == "meta" and TOKEN_FIELD_REGEX.search(a.get("name", "")):
+            self.meta_token = True
 
-def check_csrf_protection(url: str, session, results: Dict[str, Any], debug: bool = False):
-    """
-    Scans the given URL for CSRF vulnerabilities.
-    """
-    bucket = "a05_csrf"
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self._current = None
 
+
+def parse_forms(html: str) -> Tuple[List[Dict[str, Any]], bool]:
+    """HTML'den (formlar, sayfada CSRF meta token'ı var mı) döndürür."""
+    parser = _FormParser()
     try:
-        r = session.get(url, timeout=10)
-    except requests.exceptions.RequestException as exc:
-        _logger.debug(f"[CSRF] GET failed for {url}: {exc!r}")
-        # Report the network error so the dashboard shows it rather than silently skipping.
-        add_result(bucket, {
-            "type": "CSRF Scan Error",
-            "severity": "Info",
-            "url": url,
-            "reason": f"Network error fetching target: {exc!r}",
-        })
-        return
+        parser.feed(html or "")
+        parser.close()
+    except Exception:            # bozuk HTML: o ana kadar okunanlar geçerli
+        pass
+    return parser.forms, parser.meta_token
 
-    # 1. Analyze Cookies (SameSite)
-    # ---------------------------
-    # We check the cookie jar for the domain
-    # 2. Analyze Forms & API Endpoints
-    # ----------------
-    # [WS3] Enhanced: Look for crawler metadata first (Playwright forms)
-    crawled_forms = results.get("forms_meta", [])
-    
-    # Merge regex-found forms with crawled forms
-    forms = _get_forms(r.text or "")
-    if crawled_forms:
-        # Simple normalization to match structure
-        for cf in crawled_forms:
+
+class CSRFScanner(BaseScanner):
+    """Token'sız durum-değiştiren formları cookie/SameSite bağlamıyla değerlendirir."""
+
+    name = "csrf"
+    BUCKET = "a05_csrf"
+
+    # -- giriş noktası ---------------------------------------------------------
+
+    def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
+        try:
+            page = self.session.get(target, timeout=10)
+        except Exception as exc:
+            self.logger.debug(f"[CSRF] {target} alınamadı: {exc!r}")
+            add_result("meta", {"stage": "csrf", "status": "skipped:fetch-error",
+                                "url": target, "reason": type(exc).__name__})
+            return []
+
+        forms = [f for f in self._collect_forms(target, getattr(page, "text", "") or "")
+                 if f["method"] in _STATE_CHANGING]
+        add_result("meta", {"stage": "csrf", "status": "scanned", "url": target,
+                            "state_changing_forms": len(forms)})
+        if not forms:
+            return []
+
+        cookie_ctx = self._cookie_context(target)
+        findings: List[Dict[str, Any]] = []
+        seen: set = set()
+        for form in forms:
+            finding = self._assess(form, cookie_ctx)
+            if finding and (finding["type"], finding["url"]) not in seen:
+                seen.add((finding["type"], finding["url"]))
+                add_result(self.BUCKET, finding)
+                findings.append(finding)
+        return findings
+
+    # -- form toplama ----------------------------------------------------------
+
+    def _collect_forms(self, page_url: str, html: str) -> List[Dict[str, Any]]:
+        """Hedef sayfadaki + crawler'ın bulduğu (forms_meta) formlar, normalize."""
+        parsed, meta_token = parse_forms(html)
+        raw: List[Tuple[str, Dict[str, Any], bool]] = [(page_url, f, meta_token) for f in parsed]
+        raw += [(url, f, False) for url, f in self._discovered_forms()]
+
+        forms = []
+        for src_url, f, header_token in raw:
+            inputs = [i for i in (f.get("inputs") or []) if isinstance(i, dict)]
+            action = urljoin(src_url, str(f.get("action") or "")) or src_url
             forms.append({
-                "action": cf.get("action") or "",
-                "method": (cf.get("method") or "GET").upper(),
-                "inputs": cf.get("inputs", []),
-                "raw": f"Crawled Form: {cf.get('action')}"
+                "action": action,
+                "method": infer_form_method(action, inputs, str(f.get("method") or "GET")),
+                "inputs": inputs,
+                "header_token": header_token,
             })
+        return forms
 
-    # [WS3] SPA/API Logic: If no forms found, check if we have API endpoints from Discovery
-    if not forms and results.get("endpoints"):
-        api_eps = [u for u in results.get("endpoints") if any(m in u for m in ("/api/", "/v1/", "/graphql"))]
-        if api_eps:
-             add_result(bucket, {
-                "type": "API CSRF Check",
-                "severity": "Info", 
-                "reason": f"Found {len(api_eps)} API endpoints. Manual verifying of Anti-CSRF headers (X-CSRF-Token, etc.) required.",
-                "evidence": {"endpoints": api_eps[:5]}
-             })
-             # Note: Fully automated API CSRF check requires traffic analysis (knowing payload)
-             # Here we assume Info/Manual review for APIs unless specific headers are missing in responses (Passive)
+    def _discovered_forms(self) -> Iterable[Tuple[str, Dict[str, Any]]]:
+        """forms_meta'nın iki biçimini açar: sayfa sarmalayıcı {"url","forms":[...]}
+        ve düz sentetik form {"url","action","method","inputs"}."""
+        for entry in (self.results.get("forms_meta") or []):
+            if not isinstance(entry, dict):
+                continue
+            page_url = str(entry.get("url") or "").split("#")[0]
+            if isinstance(entry.get("forms"), list):
+                yield from ((page_url, f) for f in entry["forms"] if isinstance(f, dict))
+            elif "inputs" in entry:
+                yield page_url, entry
 
-    if not forms and not results.get("endpoints"):
-        add_result("offensive", {"type": "CSRF", "severity": "Info", "reason": "No forms or API endpoints found to scan."})
-        return
-    else:
-        # [WS3] Visibility patch: Report that we ARE scanning.
-        add_result(bucket, {"type": "CSRF Scan", "severity": "Info", "reason": f"Scanning {len(forms)} forms and {len(results.get('endpoints', []))} endpoints for CSRF."})
+    # -- değerlendirme ---------------------------------------------------------
 
-    for form in forms:
-        method = form.get("method", "GET")
-        action = form.get("action", "")
-        # Only POST/PUT/DELETE are typically dangerous for CSRF
-        if method not in ("POST", "PUT", "DELETE", "PATCH"):
-            continue
+    def _cookie_context(self, target: str) -> str:
+        """Hedef host için gözlenen cookie'lerin CSRF açısından durumu:
+        'ambient' (siteler-arası gönderilir), 'samesite' (yalnız Lax/Strict) veya 'none'."""
+        host = (urlparse(target).hostname or "").lower()
+        jar = getattr(self.session, "cookies", None)
+        try:
+            cookies = [c for c in (jar or []) if self._domain_matches(host, getattr(c, "domain", ""))]
+        except TypeError:        # cookie jar'ı olmayan/özel oturum
+            cookies = []
+        if not cookies:
+            return "none"
+        restricted = all(self._samesite(c) in ("lax", "strict") for c in cookies)
+        return "samesite" if restricted else "ambient"
 
-        # Is it a sensitive form?
-        is_sensitive = bool(SENSITIVE_ACTION_REGEX.search(action)) or \
-                       any(SENSITIVE_ACTION_REGEX.search(i.get("name") or "") for i in form["inputs"])
-        
-        # Does it have a token?
-        has_token = any(TOKEN_FIELD_REGEX.search(i.get("name") or "") for i in form["inputs"])
-        
-        if is_sensitive and not has_token:
-            add_result(bucket, {
-                "type": "CSRF",
-                "url": url,
-                "location": f"Form action: {action}",
-                "severity": "Medium", # Elevated to High if chained later
-                "confidence": "High",
-                "reason": "Sensitive action form without anti-CSRF token",
-                "evidence": {"form_snippet": form.get("raw")}
-            })
-            
-    # 3. Login CSRF Check
-    # -------------------
-    # If the page has a login form, check if it has CSRF protection.
-    # Login CSRF is often overlooked (Low/Medium severity).
-    if "login" in url.lower() or any("password" in (i.get("name") or "") for f in forms for i in f["inputs"]):
-        # Find the login form specifically
-        login_forms = [f for f in forms if any("password" in (i.get("name") or "") for i in f["inputs"])]
-        for lf in login_forms:
-            has_token = any(TOKEN_FIELD_REGEX.search(i.get("name") or "") for i in lf["inputs"])
-            if not has_token:
-               add_result(bucket, {
-                    "type": "Login CSRF",
-                    "url": url, 
-                    "location": "Login Form",
-                    "severity": "Low",
-                    "reason": "Login form missing anti-CSRF token"
-                })
+    @staticmethod
+    def _domain_matches(host: str, cookie_domain: str) -> bool:
+        d = (cookie_domain or "").lstrip(".").lower()
+        return bool(host) and (not d or host == d or host.endswith("." + d))
 
-def run_scan(url: str, session, results: Dict[str, Any], debug: bool = False, **kwargs):
-    """EntryPoint for the CSRF scanner."""
-    check_csrf_protection(url, session, results, debug)
+    @staticmethod
+    def _samesite(cookie) -> str:
+        getter = getattr(cookie, "get_nonstandard_attr", None)
+        if not callable(getter):
+            return ""
+        return next((str(v).lower() for k in _SAMESITE_KEYS if (v := getter(k))), "")
+
+    @staticmethod
+    def _has_token(form: Dict[str, Any]) -> bool:
+        return form["header_token"] or any(
+            TOKEN_FIELD_REGEX.search(str(i.get("name") or "")) for i in form["inputs"])
+
+    @staticmethod
+    def _is_login_form(form: Dict[str, Any]) -> bool:
+        """Tek parola alanı + en fazla bir başka görünür alan (kullanıcı adı/e-posta)."""
+        def is_pw(i: Dict[str, Any]) -> bool:
+            return str(i.get("type") or "").lower() == "password" or \
+                str(i.get("name") or "").lower() in _PASSWORD_NAMES
+        visible = [i for i in form["inputs"] if str(i.get("type") or "text").lower() not in _NON_VISIBLE_TYPES]
+        return sum(map(is_pw, visible)) == 1 and len(visible) <= 2
+
+    def _assess(self, form: Dict[str, Any], cookie_ctx: str) -> Optional[Dict[str, Any]]:
+        if self._has_token(form):
+            return None
+        if self._is_login_form(form):
+            type_, severity = "Login CSRF", {"ambient": "Low"}.get(cookie_ctx, "Info")
+            reason = "Login form has no anti-CSRF token (attacker can log the victim into an attacker account)."
+        elif SENSITIVE_ACTION_REGEX.search(urlparse(form["action"]).path) or any(
+                SENSITIVE_ACTION_REGEX.search(str(i.get("name") or "")) for i in form["inputs"]):
+            type_, severity = "CSRF", {"ambient": "Medium", "samesite": "Low"}.get(cookie_ctx, "Info")
+            reason = "State-changing form has no anti-CSRF token."
+        else:
+            return None
+
+        context_note = {
+            "ambient": "Session cookies without SameSite=Lax/Strict are sent cross-site.",
+            "samesite": "Only SameSite=Lax/Strict cookies observed — cross-site POST is sent without them (mitigated).",
+            "none": "No cookie-based session observed for this host — not exploitable as observed.",
+        }[cookie_ctx]
+        return self.create_finding(
+            type=type_, url=form["action"], severity=severity,
+            details=f"{reason} {context_note}",
+            evidence={"method": form["method"],
+                      "fields": [str(i.get("name") or "") for i in form["inputs"]][:15],
+                      "cookie_context": cookie_ctx},
+            method=form["method"], location="Form", confidence="High",
+            # Şiddet bağlama göre hesaplandı; CVSS tip-eşlemesi (CSRF → High) şişirmesin.
+            severity_locked=severity != "Medium",
+        )
+
+
+def run_scan(url: str, session, results: Dict[str, Any], debug: bool = False, **_kwargs) -> List[Dict[str, Any]]:
+    """Faz/CLI giriş noktası (geri uyumlu imza)."""
+    return CSRFScanner(session=session, results=results, debug=debug).run(url)
+
 
 run = run_scan
-

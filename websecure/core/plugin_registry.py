@@ -107,7 +107,7 @@ class PluginRegistry:
             ("websecure.scanners.ssti",             "SSTIScanner",          "offensive"),
             ("websecure.scanners.idor",             "IDORScanner",          "offensive"),
             ("websecure.scanners.ssrf_xxe",         "SSRFScanner",          "offensive"),
-            ("websecure.scanners.csrf",             None,                   "offensive"),
+            ("websecure.scanners.csrf",             "CSRFScanner",          "offensive"),
             ("websecure.scanners.jwt",              "JWTScanner",           "offensive"),
             ("websecure.scanners.graphql",          "GraphQLScanner",       "offensive"),
             ("websecure.scanners.file_upload",      None,                   "offensive"),
