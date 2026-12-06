@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import html
 import json
 import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _FutureTimeout
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 
 import requests as _requests
@@ -16,6 +17,51 @@ from websecure.core.payloads import load_external_payloads
 logger = logging.getLogger(__name__)
 
 # Context analysis now delegated to BaseScanner._should_skip_param (Fix 2+3)
+
+# ---------------------------------------------------------------------------
+# Boolean ikiz — zayıf sinyal doğrulaması
+# ---------------------------------------------------------------------------
+# "Her şeyle eşleşen" string payload → aynı biçimde "hiçbir şeyle eşleşmeyen" ikiz.
+_FALSE_TWIN_SUBS: Tuple[Tuple[str, str], ...] = (
+    ("'1'=='1", "'1'=='2"),
+    ("'a'=='a'", "'a'=='b'"),
+    ("return true", "return false"),
+    ("/.*/", "/^ws_nomatch$/"),
+    ("1%3D1", "1%3D2"),
+    ("1=1", "1=2"),
+)
+_NOMATCH = "ws_nomatch_7f3a"
+
+
+def _false_twin(payload: Any) -> Any:
+    """Payload'ın boolean-YANLIŞ ikizi; türetilemiyorsa None (zayıf sinyal doğrulanamaz).
+
+    Operatör nesnesi/listesi → {"$in": []} (hiçbir değerle eşleşmez).
+    """
+    if isinstance(payload, (dict, list)):
+        return {"$in": []}
+    if isinstance(payload, str):
+        for true_part, false_part in _FALSE_TWIN_SUBS:
+            if true_part in payload:
+                return payload.replace(true_part, false_part)
+    return None
+
+
+def _deviates(base_resp, resp, payload: Any) -> bool:
+    """Zayıf sapma: 200→500 ya da (payload yansıması çıkarılmış) gövde uzunluğu >%40."""
+    if base_resp.status_code == 200 and resp.status_code == 500:
+        return True
+    if resp.status_code != 200:
+        return False
+    text = resp.text or ""
+    if payload is not None:
+        p = payload if isinstance(payload, str) else json.dumps(payload)
+        for form in (p, html.escape(p), html.escape(p, quote=False)):
+            text = text.replace(form, "")
+    base_len, atk_len = len(base_resp.text or ""), len(text)
+    if base_len > 0:
+        return abs(base_len - atk_len) / base_len > 0.40
+    return atk_len > 100
 
 # ---------------------------------------------------------------------------
 # Payload definitions
@@ -190,16 +236,21 @@ class NoSQLiScanner(BaseScanner):
         except Exception:
             return
 
+        def _submit(field_name: str, value: Any):
+            data = dict(base_data)
+            data[field_name] = value if isinstance(value, str) else json.dumps(value)
+            if method == "POST":
+                return self.session.post(action, data=data, timeout=5)
+            return self.session.get(action, params=data, timeout=5)
+
         def test_form_field(args: Tuple) -> Optional[Dict]:
             field_name, op_payload, pay_type = args
-            data = dict(base_data)
-            data[field_name] = op_payload if isinstance(op_payload, str) else json.dumps(op_payload)
+            twin = _false_twin(op_payload)
             try:
-                if method == "POST":
-                    resp = self.session.post(action, data=data, timeout=5)
-                else:
-                    resp = self.session.get(action, params=data, timeout=5)
-                if self._is_anomaly(base_resp, resp):
+                resp = _submit(field_name, op_payload)
+                if self._is_anomaly(
+                        base_resp, resp, op_payload,
+                        (lambda: _submit(field_name, twin)) if twin is not None else None):
                     return {
                         "vuln_type": "NoSQL Injection — Form Field",
                         "url": action,
@@ -296,13 +347,20 @@ class NoSQLiScanner(BaseScanner):
 
         params = [p for p, _ in qs]
 
+        def _append_url(param: str, suffix: str) -> str:
+            new_qs = [(p, v + suffix if p == param else v) for p, v in qs]
+            return urlunparse(parsed._replace(query=urlencode(new_qs)))
+
         def test_string_append(args: Tuple) -> Optional[Dict]:
             param, payload_str, pay_type = args
-            new_qs = [(p, v + payload_str if p == param else v) for p, v in qs]
-            t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
+            t_url = _append_url(param, payload_str)
+            twin = _false_twin(payload_str)
             try:
                 resp = self.session.get(t_url, timeout=5)
-                if self._is_anomaly(base_resp, resp):
+                if self._is_anomaly(
+                        base_resp, resp, payload_str,
+                        (lambda: self.session.get(_append_url(param, twin), timeout=5))
+                        if twin is not None else None):
                     return {
                         "vuln_type": "NoSQL Injection — URL Parameter",
                         "url": t_url,
@@ -327,9 +385,13 @@ class NoSQLiScanner(BaseScanner):
             param, op, label = args
             new_qs = [(p, v) for p, v in qs if p != param] + [(param + op, "test")]
             t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
+            # Boolean ikiz: aynı bracket-operatör biçimi, hiçbir değerle eşleşmeyen $eq.
+            twin_qs = [(p, v) for p, v in qs if p != param] + [(param + "[$eq]", _NOMATCH)]
+            twin_url = urlunparse(parsed._replace(query=urlencode(twin_qs)))
             try:
                 resp = self.session.get(t_url, timeout=5)
-                if self._is_anomaly(base_resp, resp):
+                if self._is_anomaly(base_resp, resp, None,
+                                    lambda: self.session.get(twin_url, timeout=5)):
                     return {
                         "vuln_type": "NoSQL Injection — Bracket Operator Param",
                         "url": t_url,
@@ -408,7 +470,11 @@ class NoSQLiScanner(BaseScanner):
                         "evidence": f"Auth bypass: {base_resp.status_code}->200",
                         "extra": {"payload_type": pay_type},
                     }
-                if self._is_anomaly(base_resp, resp):
+                twin = _false_twin(op_payload)
+                if self._is_anomaly(
+                        base_resp, resp, op_payload,
+                        (lambda: self.session.post(url, json={**baseline, key: twin}, timeout=5))
+                        if twin is not None else None):
                     return {
                         "vuln_type": "NoSQL Injection — JSON Body",
                         "url": url,
@@ -447,7 +513,19 @@ class NoSQLiScanner(BaseScanner):
     # Multi-signal anomaly detection
     # -------------------------------------------------------------------------
 
-    def _is_anomaly(self, base_resp, attack_resp) -> bool:
+    def _is_anomaly(self, base_resp, attack_resp, payload: Any = None,
+                    false_probe: Optional[Callable[[], Any]] = None) -> bool:
+        """NoSQL injection kanıtı.
+
+        GÜÇLÜ sinyaller tek başına yeter: yeni NoSQL hata imzası, 401/403 → 200.
+        ZAYIF sinyaller (200→500, gövde uzunluğu >%40 sapma) tek başına kanıt
+        DEĞİLDİR — girdiyi yansıtan sayfa, SQLi (tırnak → 500) ya da CMDi (`|` →
+        komut çıktısı) aynı sapmayı üretir; eskiden bu yüzden vulnapp'in HER
+        formunda "NoSQL Injection" raporlanıyordu. Zayıf sinyal ancak BOOLEAN
+        İKİZ ile doğrulanır: aynı biçimdeki "hiçbir şeyle eşleşmeyen" ikiz
+        (false_probe) sapma YARATMAMALI. Sapma payload'ın özel karakterlerinden
+        geliyorsa ikiz de aynı karakterleri taşıdığı için o da sapar → red.
+        """
         atk_text = attack_resp.text or ""
         base_text = base_resp.text or ""
 
@@ -459,19 +537,13 @@ class NoSQLiScanner(BaseScanner):
         if base_resp.status_code in (401, 403) and attack_resp.status_code == 200:
             return True
 
-        if base_resp.status_code == 200 and attack_resp.status_code == 500:
-            return True
-
-        if attack_resp.status_code == 200:
-            base_len = len(base_resp.content)
-            atk_len = len(attack_resp.content)
-            if base_len > 0:
-                if abs(base_len - atk_len) / base_len > 0.40:
-                    return True
-            elif atk_len > 100:
-                return True
-
-        return False
+        if not _deviates(base_resp, attack_resp, payload) or false_probe is None:
+            return False
+        try:
+            twin_resp = false_probe()
+        except _requests.exceptions.RequestException:
+            return False
+        return twin_resp is not None and not _deviates(base_resp, twin_resp, None)
 
 
 # ---------------------------------------------------------------------------

@@ -15,6 +15,7 @@ import asyncio
 import logging
 import random
 import string
+import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse, urlunparse, urlencode, parse_qsl
 
@@ -22,6 +23,27 @@ from websecure.core.payloads import get_payloads
 from websecure.scanners.base import BaseScanner
 
 _logger = logging.getLogger(__name__)
+
+
+async def _within_deadline(coro, deadline: Optional[float]) -> bool:
+    """coro'yu kalan bütçeyle sınırla. Bütçe bittiyse False (çağıran döngüyü keser).
+
+    Üç tarayıcı aşaması (ana tarama + MonkeyPatch + postMessage) × 20 sayfa hiçbir
+    bütçe olmadan koşuyordu; faz tavanı dolunca TÜM faz terk ediliyordu. Paylaşılan
+    son tarih aşamaları faz tavanından önce temiz durdurur, biten iş korunur.
+    """
+    if deadline is None:
+        await coro
+        return True
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        coro.close()
+        return False
+    try:
+        await asyncio.wait_for(coro, timeout=remaining)
+    except asyncio.TimeoutError:
+        return False
+    return True
 
 try:
     from playwright.async_api import async_playwright
@@ -108,10 +130,13 @@ class DOMXSSScanner(BaseScanner):
 
     name = "dom_xss"
     phase = "browser"
+    # Üç tarayıcı aşamasının PAYLAŞTIĞI toplam bütçe — faz tavanının (240s) altında.
+    _SCAN_BUDGET_S: float = 210.0
 
     def __init__(self, session=None, results: Dict = None, debug: bool = False,
                  headless: bool = True, timeout_ms: int = 8000):
         super().__init__(session, results, debug)
+        self._deadline: Optional[float] = None
         self.headless = headless
         self.timeout_ms = timeout_ms
         self._seen_dom_findings: set = set()  # (url_path, param_name) dedup
@@ -122,6 +147,7 @@ class DOMXSSScanner(BaseScanner):
             _logger.warning("[DOMXSSScanner] Playwright not available, skipping")
             return
         endpoints = kwargs.get("endpoints") or [target]
+        self._deadline = time.monotonic() + self._SCAN_BUDGET_S
         try:
             loop = asyncio.new_event_loop()
             loop.run_until_complete(self._async_scan_all(endpoints))
@@ -138,7 +164,7 @@ class DOMXSSScanner(BaseScanner):
                 headless=self.headless,
                 timeout_ms=self.timeout_ms,
             )
-            monkey_prober.run(target, endpoints=endpoints)
+            monkey_prober.run(target, endpoints=endpoints, deadline=self._deadline)
         except Exception as exc:
             _logger.warning(f"[DOMXSSScanner] MonkeyPatchProber error: {exc!r}")
 
@@ -151,7 +177,7 @@ class DOMXSSScanner(BaseScanner):
                 headless=self.headless,
                 timeout_ms=self.timeout_ms,
             )
-            pm_prober.run(target, endpoints=endpoints)
+            pm_prober.run(target, endpoints=endpoints, deadline=self._deadline)
         except Exception as exc:
             _logger.warning(f"[DOMXSSScanner] PostMessageInterceptionProber error: {exc!r}")
 
@@ -180,7 +206,9 @@ class DOMXSSScanner(BaseScanner):
             context = await browser.new_context()
             page = await context.new_page()
             for url in endpoints[:20]:  # Limit to 20 endpoints
-                await self._scan_url(page, url)
+                if not await _within_deadline(self._scan_url(page, url), self._deadline):
+                    _logger.info("[DOMXSSScanner] Tarama bütçesi doldu — ana tarama durdu")
+                    break
             await browser.close()
 
     async def _scan_url(self, page, url: str):
@@ -771,6 +799,7 @@ class DOMXSSMonkeyPatchProber(BaseScanner):
             _logger.warning("[DOMXSSMonkeyPatchProber] Playwright not available, skipping")
             return
         endpoints = kwargs.get("endpoints") or [target]
+        self._deadline = kwargs.get("deadline")
         try:
             loop = asyncio.new_event_loop()
             loop.run_until_complete(self._async_run(endpoints))
@@ -786,7 +815,8 @@ class DOMXSSMonkeyPatchProber(BaseScanner):
             await context.add_init_script(script=_MONKEY_PATCH_JS)
             page = await context.new_page()
             for url in endpoints[:20]:
-                await self._probe_url(page, url)
+                if not await _within_deadline(self._probe_url(page, url), self._deadline):
+                    break
             await browser.close()
 
     async def _probe_url(self, page, url: str) -> None:
@@ -916,6 +946,7 @@ class PostMessageInterceptionProber(BaseScanner):
             _logger.warning("[PostMessageInterceptionProber] Playwright not available, skipping")
             return
         endpoints = kwargs.get("endpoints") or [target]
+        self._deadline = kwargs.get("deadline")
         try:
             loop = asyncio.new_event_loop()
             loop.run_until_complete(self._async_run(endpoints))
@@ -964,7 +995,8 @@ class PostMessageInterceptionProber(BaseScanner):
                         "[PostMessageInterceptionProber] API/data endpoint atlandı: %s", url
                     )
                     continue
-                await self._probe_url(page, url)
+                if not await _within_deadline(self._probe_url(page, url), self._deadline):
+                    break
             await browser.close()
 
     async def _probe_url(self, page, url: str) -> None:

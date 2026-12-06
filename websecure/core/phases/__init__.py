@@ -3055,7 +3055,8 @@ def _runner_dom_xss(ctx) -> None:
     _raw_eps = results.get("endpoints", [url]) if results else [url]
     # Statik asset'leri (JS/CSS/medya/Next.js chunk'ları) ele — DOM XSS yalnız
     # HTML sayfalarına uygulanır. Eşlenik gerçek bir HTML hedef kalmazsa ana url'e düş.
-    endpoints = [e for e in _raw_eps if e and not _is_static_asset(e)] or [url]
+    # Tarayıcı aşamaları ilk 20 sayfayı alır → bütçe önce parametreli/ilginç sayfalara.
+    endpoints = _prioritize_urls([e for e in _raw_eps if e and not _is_static_asset(e)]) or [url]
     _skipped = len(_raw_eps) - len(endpoints)
     if _skipped > 0:
         _logger.info(f"[dom_xss] {_skipped} statik asset (JS/CSS/medya) DOM XSS hedefinden elendi")
