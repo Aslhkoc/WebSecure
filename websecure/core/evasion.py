@@ -863,7 +863,7 @@ class UnicodeConfuser:
 
     def zero_width_insert(self, text: str) -> str:
         """Insert zero-width spaces between every character (breaks byte-pattern rules)."""
-        return "​".join(text)
+        return "\u200b".join(text)
 
     def tag_block_encode(self, text: str) -> str:
         """Encode text using Unicode tag characters (U+E0000 block) — invisible to renderers."""

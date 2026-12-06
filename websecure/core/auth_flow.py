@@ -1348,6 +1348,7 @@ class LoginAuditor:
             
             # Analysis
             is_success = False
+            reason = ""
             
             # 1. Status Code Difference (e.g. 302 vs 200)
             if resp.status_code != fail_code and resp.status_code in [302, 303]:

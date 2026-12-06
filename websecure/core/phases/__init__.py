@@ -8,7 +8,7 @@ from websecure.core.phases._hprofile import (  # noqa: F401
     hpm_record_status, hpm_current_policy,
 )
 
-from websecure.core.utils import _ws_import_any, _ws_maybe_import_any
+from websecure.core.utils import _ws_maybe_import_any
 import concurrent.futures as _cf
 import logging
 import logging as _logging
@@ -546,7 +546,6 @@ def _phase_httpx_port_fallback(ctx, host: str) -> None:
     """
     import socket as _socket
     import concurrent.futures as _cf
-    import ssl as _ssl
 
     # Top-1000 en yaygın TCP portları
     _TOP_PORTS = [
@@ -1192,7 +1191,6 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     "crlf_injection":      90,
     "open_redirect":       90,
     "subdomain_takeover":  90,
-    "session_analysis":    60,
     "human_adapter":       30,
     "verify_and_score":    60,
     "reporting":           60,
@@ -1276,7 +1274,7 @@ _STAGE_WAF: List[str] = ["waf_detect"]
 # Aşama 1 — keşif/crawl: offensive'in tükettiği endpoint + forms_meta yüzeyini üretir
 _STAGE_DISCOVERY: List[str] = [
     "katana", "browser_crawler", "discovery", "http_crawler_orchestrator",
-    "session_analysis", "js_analysis", "httpx_probe", "fuzz_param_discovery",
+    "js_analysis", "httpx_probe", "fuzz_param_discovery",
 ]
 
 # BACKGROUND — dependent zincirden BAĞIMSIZ; baştan başlar, her aşamayla örtüşür,
@@ -1406,11 +1404,16 @@ def _prioritize_offensive_targets(ctx) -> None:
         if isinstance(p, dict) and p.get("url")
     }
     base = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or ""
+    _base_netloc = urlparse(base).netloc.lower()
 
     def _key(u: str) -> int:
         s = _offensive_target_score(u)
         if u in _form_urls:
             s += 90
+        # Hedefin kendi origin'i (host+port) her zaman dış kaynaklı (arşiv/JS'te
+        # geçen üçüncü-parti) URL'lerin önünde — bütçe gerçek yüzeye harcansın.
+        if _base_netloc and urlparse(u).netloc.lower() == _base_netloc:
+            s += 500
         if base and u.split("#")[0] == base.split("#")[0]:
             s += 1000  # base url asla elenmesin
         return s
@@ -3755,59 +3758,6 @@ def _runner_ssrf(ctx) -> None:
         _report_phase_error("ssrf", "phases._runner_ssrf", e)
 
 
-def _runner_session_analysis(ctx) -> None:
-    """
-    CookieSecurityAnalyzer + SessionLifecycleProber ile oturum güvenliğini denetler.
-    Zayıf/HTTPOnly eksik/SameSite eksik cookie'leri bulgu olarak kaydeder.
-    """
-    try:
-        from websecure.core.session_manager import CookieSecurityAnalyzer
-        url = (getattr(ctx, "url", "") or getattr(ctx, "base_url", "")
-               or getattr(ctx, "target", ""))
-        if not url:
-            add_result("meta", {"stage": "session_analysis", "status": "skipped:no-url"})
-            return
-        session = getattr(ctx, "session", None)
-        if session is None:
-            add_result("meta", {"stage": "session_analysis", "status": "skipped:no-session"})
-            return
-
-        analyzer = CookieSecurityAnalyzer(session=session)
-        audit_results = analyzer.audit(url)
-
-        finding_count = 0
-        for audit in (audit_results if isinstance(audit_results, list) else [audit_results]):
-            if not isinstance(audit, dict):
-                try:
-                    # CookieAuditResult dataclass
-                    audit = vars(audit)
-                except Exception:
-                    continue
-            issues = audit.get("issues") or []
-            if issues:
-                add_result("offensive", {
-                    "type": "WeakCookieSecurity",
-                    "severity": audit.get("severity", "Medium"),
-                    "title": f"Cookie Güvenlik Sorunu: {audit.get('name', 'unknown')}",
-                    "url": url,
-                    "evidence": "; ".join(str(i) for i in issues),
-                    "tool": "session_manager",
-                    "verified": True,
-                })
-                finding_count += 1
-
-        add_result("meta", {
-            "stage": "session_analysis",
-            "status": "completed",
-            "findings": finding_count,
-        })
-        _logger.info(f"[phases] session_analysis: {finding_count} cookie sorun")
-    except Exception as e:
-        _logger.debug(f"[phases] session_analysis error: {e}")
-        add_result("meta", {"stage": "session_analysis", "status": "skipped:error",
-                             "error": str(e)[:200]})
-
-
 # ----------------------------- Plan Builder End ---------------------------
 
 def _offensive_phases(ctx) -> List[Phase]:
@@ -3875,13 +3825,6 @@ def _offensive_phases(ctx) -> List[Phase]:
             enabled=_flag("browser_crawler", default=True),
             runner=lambda c: _safe(c, lambda: _runner_browser_crawler(c), "browser_crawler"),
             tags=["recon", "crawler", "js", "spa", "playwright"],
-        ),
-        Phase(
-            id="session_analysis",
-            title="Session / Cookie Güvenlik Analizi",
-            enabled=_flag("session_analysis", default=True),
-            runner=lambda c: _safe(c, lambda: _runner_session_analysis(c), "session_analysis"),
-            tags=["session", "cookie", "passive", "auth"],
         ),
         # Görünür-tarayıcı FORM ENJEKSİYONU — BAĞIMSIZ faz (2026-06-22). Yalnız
         # kullanıcı başlangıçta 'E' dediyse fiilen çalışır (runner içi flag guard).
@@ -4255,7 +4198,7 @@ def build_plan(ctx) -> List[Dict[str, Any]]:
         if url and not getattr(ctx, "login_urls", None):
             cfg = getattr(ctx, "config", {}) or {}
             session = getattr(ctx, "session", None)
-            login_urls = discover_login_urls_with_config(url, cfg=cfg, session=session)
+            login_urls = discover_login_urls_with_config(session, url, cfg=cfg)
             if login_urls:
                 try:
                     ctx.login_urls = login_urls
@@ -4837,20 +4780,7 @@ def run_plan_if_needed(ctx: dict):
 # Phase execution functions: run_discovery_extended, run_xss_scan, run_sqlmap_scan,
 # run_ffuf_scan, adjust_scan_mode, flush, is_blocked
 # ===========================================================================
-import logging
-import os
-import shutil
 import time
-
-try:
-    from websecure.core.reporting import add_result
-except ImportError:
-    def add_result(*_a, **_k): pass  # type: ignore[assignment]
-
-try:
-    from websecure.core.http import hardened_session
-except ImportError:
-    hardened_session = None  # type: ignore[assignment]
 
 try:
     from websecure.crawler import WebCrawler, CrawlerConfig
@@ -7127,19 +7057,13 @@ def run_business_logic_races(ctx) -> None:
 # MERGED FROM: websecure/core/scan_modes.py
 # ScanContext, ScanMode, run_mode, run, run_many, build_plan delegates
 # ===========================================================================
-from websecure.core.utils import _ws_import_any, _ws_maybe_import_any
-from importlib import import_module
-from websecure.core.http import hardened_session
 import re
-import logging
 from importlib.util import find_spec
 import asyncio
 import importlib
 from dataclasses import dataclass
 from pathlib import Path
 import sys
-import importlib.util as _ilu
-from websecure.core.http import hardened_session as _hardened_session
 # --- scan_modes merge: duplicate definitions removed, using originals defined above ---
 
 
@@ -7298,7 +7222,7 @@ def _get_or_create_session(sess: Any):
         return sess
     if _requests is None:
         raise RuntimeError("requests modülü bulunamadı; oturum gerekli.")
-    return _hardened_session({})
+    return hardened_session({})
 
 
 # ---------------------- Authenticated akışı arayıcı ----------------------
@@ -7415,73 +7339,11 @@ def run_mode(context: 'ScanContext', mode: str) -> 'Optional[Dict[str, Any]]':
 # ===========================================================================
 # adjust_scan_mode defined in this module (merged from flow_runner.py)
 from websecure.core.reporting import get_bucket_results
-import asyncio
-from dataclasses import dataclass
-from typing import List, Tuple, Awaitable, Callable, Optional, Dict, Any
-import sys
-import time
-import asyncio
-# ScanContext defined in this module (merged from scan_modes.py)
-from websecure.core.reporting import log_info, log_warn, add_result, flush as _report_flush
-# flush defined in this module (merged from flow_runner.py)
-from importlib.util import find_spec
+from typing import Awaitable
+from websecure.core.reporting import log_info, log_warn, flush as _report_flush
 from types import SimpleNamespace
-from types import SimpleNamespace
-import importlib
 
-from typing import TYPE_CHECKING, Callable
 # run_plan is defined in this module (merged from runner.py)
-# --------------------------- Dinamik import yardımcıları ---------------------------
-def _missing_guard(symbol: str, where: str):
-    def _raise(*_args, **_kwargs):
-        raise RuntimeError(f"{symbol} kullanılabilir değil: {where} modülü/öğesi bulunamadı.")
-    return _raise
-
-def _import_first_available(module_names: list[str]):
-    """İlk mevcut modül adını döndürür; hiçbiri yoksa None."""
-    for name in module_names:
-        try:
-            if name and find_spec(name) is not None:
-                return importlib.import_module(name)
-        except (ModuleNotFoundError, ValueError):
-            continue
-    return None
-
-_pkg = (__package__ or "").strip()
-
-# --------------------------- flow_runner fonksiyonları ---------------------------
-# Varsayılan: çağrılırsa NET hata versin (susturma yok)
-_run_all = _missing_guard("run_all_extended", "flow_runner")
-_run_plan_if_needed = _missing_guard("run_plan_if_needed", "flow_runner")
-_flush_reporting = _missing_guard("flush_reporting", "flow_runner")
-
-_flow_mod_candidates = []
-if _pkg:
-    _flow_mod_candidates.append(f"{_pkg}.flow_runner")
-_flow_mod_candidates.append("core.flow_runner")
-
-_flow_mod = _import_first_available(_flow_mod_candidates)
-if _flow_mod is not None:
-    if hasattr(_flow_mod, "run_all_extended"):
-        _run_all = getattr(_flow_mod, "run_all_extended")
-    if hasattr(_flow_mod, "run_plan_if_needed"):
-        _run_plan_if_needed = getattr(_flow_mod, "run_plan_if_needed")
-    if hasattr(_flow_mod, "flush_reporting"):
-        _flush_reporting = getattr(_flow_mod, "flush_reporting")
-
-# --------------------------- http.hardened_session ---------------------------
-# Not: hardened oturum opsiyonel ise None bırakılabilir; zorunlu ise guard kullan.
-_hardened_session = None
-
-_http_mod_candidates = []
-if _pkg:
-    _http_mod_candidates.append(f"{_pkg}.http")
-_http_mod_candidates.append("core.http")
-
-_http_mod = _import_first_available(_http_mod_candidates)
-if _http_mod is not None and hasattr(_http_mod, "hardened_session"):
-    _hardened_session = getattr(_http_mod, "hardened_session")
-
 # --------------------------- İptal/Kritik kontrol ---------------------------
 def _is_cancelled(ctx: 'ScanContext') -> bool:
     # Global Ctrl+C bayrağını köprüle: threaded runner _SCAN_CANCEL'i doğrudan
@@ -7649,8 +7511,7 @@ async def run_plan(plan: 'Plan', ctx: 'ScanContext', cfg: 'Dict'):
 # === PATCH: WebSecure Upgrade (auto-applied) @ 2025-09-07T16:53:43.705200 ===
 
 # Politikalar: hata yönetimi + iptal
-from typing import Literal, cast
-import signal
+from typing import Literal
 
 ErrorPolicy = Literal["continue","skip","stop","ask"]
 
@@ -7666,10 +7527,6 @@ def _cfg_extend(cfg: RunnerConfig, ctx: ScanContext) -> _ExtendedRunnerConfig:
         on_error=str(rcfg.get("on_error","continue")).lower(),
         cancel_on_sigint=bool(rcfg.get("cancel_on_sigint", True)),
     )
-import sys
-import time
-import asyncio
-import signal
 import threading
 
 def _install_cancel_hook(enabled: bool):
@@ -7702,14 +7559,6 @@ __all__ = [name for name in _EXPORTS if name in globals()]
 
 
 
-# Yardımcı: bir fonksiyonun beklenen modülden gelip gelmediğini doğrula
-def _is_from_modules(fn, *expected_modules: str) -> bool:
-    if fn is None:
-        return False
-    modname = getattr(fn, "__module__", "") or ""
-    # hem "core.flow_runner" gibi tam ad hem de ".flow_runner" soneki desteklenir
-    return any(modname == m or modname.endswith(f".{m.split('.')[-1]}") for m in expected_modules)
-
 # --------------------------- Context Kurulumu ---------------------------
 def _resolve_url_from_target(target, cfg) -> str | None:
     # target içinden url çıkar
@@ -7730,45 +7579,39 @@ def _build_ctx(target, cfg, session=None, debug=False):
     url = _resolve_url_from_target(target, cfg)
     if not url:
         log_warn("hedef URL çıkarılamadı: target/cfg içinde 'url' ya da 'base_url' yok")
-    # mevcut session yoksa ve gerçek hardened_session varsa kur
-    sess = session
-    if sess is None and callable(_hardened_session) and _is_from_modules(_hardened_session, "core.http", "http"):
-        sess = _hardened_session(cfg)
+    sess = session if session is not None else hardened_session(cfg)
     ctx = SimpleNamespace(url=url, base_url=url, session=sess, config=(cfg or {}), results={}, debug=bool(debug))
     return ctx
 
-# --------------------------- Koşucu Köprüleri ---------------------------
-def _flow_runner_available() -> bool:
-    # Tekrar import etmeden, fonksiyonun gerçekten flow_runner modülünden gelip gelmediğini kontrol et
-    return (
-        _is_from_modules(_run_plan_if_needed, "core.flow_runner", "flow_runner")
-        or _is_from_modules(_run_all, "core.flow_runner", "flow_runner")
-        or _is_from_modules(_flush_reporting, "core.flow_runner", "flow_runner")
-    )
-
 def run(target, cfg, *, session=None, debug=False, event_cb=None):
-    """Sadece faz planını çalıştırır; mükerrer tarama yok."""
-    # Önce bağlamı kur, sonra oturumu garanti altına al
+    """Sadece faz planını çalıştırır; mükerrer tarama yok.
+
+    Dönüşte global kill-switch set edilir: watchdog'un terk ettiği (bütçesi dolan)
+    faz thread'leri bir sonraki isteklerinde PhaseAbandoned ile hemen sonlanır.
+    Aksi halde çağıran süreç kapanırken hâlâ istek atan daemon thread'ler stdout
+    kilidinde çöküp başarılı taramayı sıfırdan farklı çıkış koduyla bitirir.
+    """
+    from websecure.core.http import clear_scan_over, signal_scan_over
+    clear_scan_over()            # aynı süreçte ardışık taramalar (run_many)
     ctx = _build_ctx(target, cfg, session=session, debug=debug)
     _ensure_session(ctx)
-
-    # Authenticated scan: config["auth"] varsa oturum aç
     try:
-        from websecure.core.auth_manager import AuthManager as _AM
-        _AM.authenticate(ctx)
-    except Exception as _auth_err:
-        _logger.debug(f"[run] AuthManager skip: {_auth_err}")
+        # Authenticated scan: config["auth"] varsa oturum aç
+        try:
+            from websecure.core.auth_manager import AuthManager as _AM
+            _AM.authenticate(ctx)
+        except Exception as _auth_err:
+            _logger.debug(f"[run] AuthManager skip: {_auth_err}")
 
-    # Plan çalıştırma (tüm fazlar + rapor)
-    # run_plan_if_needed bu modülde tanımlı (satır ~3551); _missing_guard kullanma
-    run_plan_if_needed(ctx)
+        run_plan_if_needed(ctx)          # tüm fazlar
 
-    # Raporu diske yazdır
-    try:
-        run_reporting_and_integration(ctx)
-    except Exception as _rep_e:
-        _logger.debug(f"[run] reporting error: {_rep_e!r}")
-    return getattr(ctx, "results", None)
+        try:
+            run_reporting_and_integration(ctx)
+        except Exception as _rep_e:
+            _logger.debug(f"[run] reporting error: {_rep_e!r}")
+        return getattr(ctx, "results", None)
+    finally:
+        signal_scan_over()
 
 
 

@@ -16,7 +16,6 @@ Public singletons and helpers:
 """
 from __future__ import annotations
 
-import inspect as _inspect
 import json
 import re
 import threading
@@ -66,9 +65,12 @@ class HProfilePolicy:
 class HProfileManager:
 
     def __init__(self, profiles: Dict[str, Any] | None = None, active: str = "normal"):
-        self._policies: Dict[str, HProfilePolicy] = self._load_policies(profiles or {})
-        act = str(active or "normal").strip().lower()
-        self._active: str = act if act in self._policies else "normal"
+        act = str(active or "normal").strip().lower() or "normal"
+        # Etkin profilin config'te bloğu olmasa da ADININ varsayılanlarıyla kurulur
+        # (deep/nightmare/smart...). Eskiden sessizce 'normal'e düşüp 15 rps + 5
+        # kategoriyle sınırlanıyordu.
+        self._policies: Dict[str, HProfilePolicy] = self._load_policies(profiles or {}, act)
+        self._active: str = act
         self._timeline: List[Dict[str, Any]] = []
         self._req_count: int = 0
         self._blocked_count: int = 0
@@ -102,48 +104,41 @@ class HProfileManager:
                 return float(s)
         return float(default)
 
-    def _load_policies(self, cfg: Dict[str, Any]) -> Dict[str, HProfilePolicy]:
-        pols: Dict[str, HProfilePolicy] = {}
-        _FULL_SCOPE = {'aggressive', 'deep', 'nightmare', 'safe_full', 'smart'}
-        _ALL_CATS = [
-            'xss', 'sqli', 'ssrf', 'xxe', 'rce', 'nosqli', 'ssti',
-            'open_redirect', 'prototype_pollution', 'deserialization',
-            'ldap', 'xpath', 'crlf',
-        ]
+    _FULL_SCOPE = frozenset({'aggressive', 'deep', 'nightmare', 'safe_full', 'smart'})
+    _ALL_CATS = frozenset({
+        'xss', 'sqli', 'ssrf', 'xxe', 'rce', 'nosqli', 'ssti',
+        'open_redirect', 'prototype_pollution', 'deserialization',
+        'ldap', 'xpath', 'crlf',
+    })
+    _BASIC_CATS = frozenset({'xss', 'sqli', 'ssrf', 'ssti', 'open_redirect'})
 
-        def build(name: str, node: Dict[str, Any]) -> HProfilePolicy:
-            is_full = name in _FULL_SCOPE or '*' in (node.get('modules') or [])
-            is_stealth = name in ('stealth', 'safe_full')
-            def_rps = 2.0 if is_stealth else (60.0 if name in ('aggressive', 'nightmare') else 15.0)
-            rps = self._num(node.get('rps'), def_rps)
-            def_conc = 5 if is_stealth else (60 if name in ('aggressive', 'nightmare') else 25)
-            conc = int(node.get('concurrency') or def_conc)
-            if node.get('allow_categories'):
-                allow_cats = self._as_set(node.get('allow_categories'))
-            else:
-                allow_cats = set(_ALL_CATS) if is_full else {'xss', 'sqli', 'ssrf', 'ssti', 'open_redirect'}
-            idem = self._as_bool(node.get('idempotent_only'), is_stealth and name != 'safe_full')
-            oast = self._as_bool(node.get('oast', node.get('oast_enabled', False)), is_full)
-            heavy = self._as_bool(node.get('heavy_modules'), is_full)
-            def_robots = name not in ('aggressive', 'nightmare')
-            robots = self._as_bool(node.get('robots_respect'), def_robots)
-            def_polite = (1500 if name == 'safe_full' else
-                          800 if name == 'stealth' else
-                          0 if name in ('aggressive', 'nightmare') else 300)
-            polite = int(node.get('politeness_ms') or def_polite)
-            obs = int(node.get('obs_seconds') or 60)
-            min_req = int(node.get('min_req') or 40)
-            up_below = self._num(node.get('up_when_block_rate_below'), 0.01 if is_stealth else 0.005)
-            down_above = self._num(node.get('down_when_block_rate_above'),
-                                   0.05 if name in ('aggressive', 'nightmare') else 0.03)
-            return HProfilePolicy(name, rps, conc, allow_cats, idem, oast, heavy, robots,
-                                  polite, obs, min_req, up_below, down_above)
+    def _build_policy(self, name: str, node: Dict[str, Any]) -> HProfilePolicy:
+        """Profil politikası: config bloğu (node) + profil ADININ varsayılanları."""
+        is_full = name in self._FULL_SCOPE or '*' in (node.get('modules') or [])
+        is_stealth = name in ('stealth', 'safe_full')
+        is_fast = name in ('aggressive', 'nightmare')
+        rps = self._num(node.get('rps'), 2.0 if is_stealth else (60.0 if is_fast else 15.0))
+        conc = int(node.get('concurrency') or (5 if is_stealth else (60 if is_fast else 25)))
+        allow_cats = (self._as_set(node.get('allow_categories')) if node.get('allow_categories')
+                      else set(self._ALL_CATS if is_full else self._BASIC_CATS))
+        idem = self._as_bool(node.get('idempotent_only'), is_stealth and name != 'safe_full')
+        oast = self._as_bool(node.get('oast', node.get('oast_enabled', False)), is_full)
+        heavy = self._as_bool(node.get('heavy_modules'), is_full)
+        robots = self._as_bool(node.get('robots_respect'), not is_fast)
+        def_polite = 1500 if name == 'safe_full' else 800 if name == 'stealth' else 0 if is_fast else 300
+        polite = int(node.get('politeness_ms') or def_polite)
+        obs = int(node.get('obs_seconds') or 60)
+        min_req = int(node.get('min_req') or 40)
+        up_below = self._num(node.get('up_when_block_rate_below'), 0.01 if is_stealth else 0.005)
+        down_above = self._num(node.get('down_when_block_rate_above'), 0.05 if is_fast else 0.03)
+        return HProfilePolicy(name, rps, conc, allow_cats, idem, oast, heavy, robots,
+                              polite, obs, min_req, up_below, down_above)
 
-        for k, node in cfg.items():
-            if isinstance(node, dict):
-                pols[k] = build(k, node)
-        if 'normal' not in pols:
-            pols['normal'] = build('normal', {})
+    def _load_policies(self, cfg: Dict[str, Any], active: str = "normal") -> Dict[str, HProfilePolicy]:
+        pols = {str(k).strip().lower(): self._build_policy(str(k).strip().lower(), node)
+                for k, node in cfg.items() if isinstance(node, dict)}
+        for name in ('normal', active):
+            pols.setdefault(name, self._build_policy(name, {}))
         return pols
 
     def _emit_event(self, etype: str, data: Dict[str, Any]) -> None:
@@ -152,6 +147,10 @@ class HProfileManager:
         add_result('profile_event', evt)
 
     def policy(self) -> HProfilePolicy:
+        # Rotasyon config'te bloğu olmayan bir profile (ör. normal→stealth) geçebilir;
+        # politika o an ADININ varsayılanlarıyla kurulur (eskiden KeyError — her istekte).
+        if self._active not in self._policies:
+            self._policies[self._active] = self._build_policy(self._active, {})
         return self._policies[self._active]
 
     def name(self) -> str:
@@ -233,52 +232,16 @@ def hpm() -> HProfileManager:
     return _HPM  # type: ignore[return-value]
 
 
-def _set_attr_if_present(obj, name: str, value) -> None:
-    if hasattr(obj, name):
-        setattr(obj, name, value)
-
-
 def hpm_init_from_config(cfg: Dict[str, Any] | None) -> None:
     global _HPM
+    settings = (cfg or {}).get("settings") or {}
     with _HPM_LOCK:
-        settings = (cfg or {}).get("settings") or {}
-        profiles = settings.get("profiles") or {}
-        initial = str(settings.get("scan_profile") or "normal")
-
-        sig = _inspect.signature(HProfileManager)
-        params = [p for p in sig.parameters.values() if p.name != "self"]
-        names = [p.name for p in params]
-
-        if len(params) >= 2 or ({"profiles", "active"} <= set(names)):
-            _HPM = HProfileManager(profiles, initial)
-            return
-
-        if len(params) == 1 or ("profiles" in names and "active" not in names):
-            _HPM = HProfileManager(profiles)
-            if hasattr(_HPM, "set_active") and callable(getattr(_HPM, "set_active")):
-                _HPM.set_active(initial)
-            else:
-                _set_attr_if_present(_HPM, "active", initial)
-                _set_attr_if_present(_HPM, "_active", initial)
-            return
-
-        _HPM = HProfileManager()
-        if hasattr(_HPM, "load_profiles") and callable(getattr(_HPM, "load_profiles")):
-            _HPM.load_profiles(profiles)
-        else:
-            _set_attr_if_present(_HPM, "_policies", profiles)
-            _set_attr_if_present(_HPM, "policies", profiles)
-        if hasattr(_HPM, "set_active") and callable(getattr(_HPM, "set_active")):
-            _HPM.set_active(initial)
-        else:
-            _set_attr_if_present(_HPM, "_active", initial)
-            _set_attr_if_present(_HPM, "active", initial)
+        _HPM = HProfileManager(settings.get("profiles") or {},
+                               str(settings.get("scan_profile") or "normal"))
 
 
 def hpm_record_status(status_code: int) -> None:
-    mgr = hpm()
-    if hasattr(mgr, "record_status") and callable(getattr(mgr, "record_status")):
-        mgr.record_status(int(status_code))
+    hpm().record_status(int(status_code))
 
 
 def hpm_current_policy() -> Dict[str, Any]:

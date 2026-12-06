@@ -169,9 +169,9 @@ def _cmd_scan(ns: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     start_t = time.monotonic()
     exit_code = 0
 
+    argv_backup = sys.argv[:]
     try:
         # mevcut main.py entegrasyonu — argv üzerinden
-        argv_backup = sys.argv[:]
         # main.py yalnızca target (pozisyonel) ve --profile kabul eder.
         # --proxy / --threads / --timeout / --resume main.py argparse'inde
         # tanımsız: sys.argv'ye eklenmesi "unrecognized arguments" hatası

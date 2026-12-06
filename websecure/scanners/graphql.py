@@ -890,7 +890,7 @@ class GraphQLInjectionProbe:
                             issue=f"GraphQL Argument Injection ({fname}.{arg_name})",
                             severity="High",
                             payload=gql_query,
-                            status=code,
+                            code=code,
                             latency=dt,
                             body_hint=f"Error signature: {sig} — {text[:200]}",
                         ))
@@ -903,7 +903,7 @@ class GraphQLInjectionProbe:
                         issue=f"GraphQL NoSQL Injection ({fname}.{arg_name})",
                         severity="High",
                         payload=gql_query,
-                        status=code,
+                        code=code,
                         latency=dt,
                         body_hint=f"Server returned data for NoSQL operator payload: {payload!r}",
                     ))
