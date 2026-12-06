@@ -1651,10 +1651,22 @@ class OASTScannerMixin:
             return []
 
     def oast_correlate(self, events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Correlate polled events to injections. Returns confirmed findings."""
+        """Correlate polled events to injections. Returns confirmed findings.
+
+        Her onaylı bulguya ham OAST olaylarını standart ``evidence.oast_events``
+        alanında iliştirir — rapor OOB geri-çağrı kanıtını tutarlı tek yerden okur.
+        """
         if self._oast_correlation is None:
             return []
-        return self._oast_correlation.correlate_batch(events)
+        findings = self._oast_correlation.correlate_batch(events)
+        try:
+            from websecure.core.reporting import attach_oast_evidence as _attach_oast
+            for _f in findings:
+                if isinstance(_f, dict):
+                    _attach_oast(_f, events)
+        except Exception as _oast_ev_exc:
+            _logger.debug(f"[core.oast] OAST kanıt iliştirme atlandı: {_oast_ev_exc!r}")
+        return findings
 
     def oast_summary(self) -> Dict[str, Any]:
         if self._oast_correlation is None:

@@ -586,6 +586,16 @@ def get_payloads(
 
     with _PAYLOAD_CACHE_LOCK:
         _PAYLOAD_CACHE[ck] = list(items)
+
+    # Payload kullanım metriği — raporun "payload_metrics" bölümünü besler.
+    # (export_payload_metrics() zaten rapora bağlı; yazıcı burada bağlanmazsa
+    # metrik hep boş kalıyordu.) Lazy import: reporting↔payloads döngüsünü önler.
+    try:
+        from websecure.core.reporting import note_payload_usage as _note_payload
+        _note_payload(category, len(items), items[0] if items else "")
+    except Exception:
+        pass
+
     # Cache token'lı formu tuttu; dönüşte canlı OOB domain ile çöz.
     return [substitute_oob(s) for s in items] if _resolve_oob else items
 

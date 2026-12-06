@@ -415,6 +415,16 @@ def finalize_reports(ctx: dict, cfg: dict) -> dict:
     except Exception as e:
         log_warn(f"PDF report generation failed: {e}")
 
+    # [Addendum] Ek rapor: auth-kapsam deltası + public-surface + egress sağlık özeti.
+    # Ana rapora ek olarak output/report_addendum.{md,json} üretir (hiçbir ana
+    # formatı etkilemez; hata halinde sessizce atlanır).
+    try:
+        _add = finalize_addendum(results, cfg)
+        if isinstance(_add, dict):
+            out.setdefault("written", {}).update(_add.get("written", {}))
+    except Exception as _add_exc:
+        log_warn(f"[reporting] addendum üretimi atlandı: {_add_exc!r}")
+
     # [CI/Quality Gate]
     ci_cfg = (cfg.get("ci") or {}) if isinstance(cfg, dict) else {}
     exit_on = bool(ci_cfg.get("exit_on_violation", False))
@@ -2044,6 +2054,14 @@ def enrich_cvss_cwe(results: Dict[str, Any], cfg: Dict[str, Any] | None = None) 
             it["cwe"] = _cwe_for_item(it)
         if "poc_curl" not in it:
             it["poc_curl"] = _build_poc_curl(it)
+        # Çözüm (remediation) metni + kural kimliği — RULES_REGISTRY'den.
+        # _cwe_for_item yalnız CWE verir; 'help' rehberliği buradan gelir.
+        if not it.get("remediation"):
+            _rule = rule_for(it)
+            if _rule.get("help"):
+                it["remediation"] = _rule["help"]
+            if _rule.get("id") and not it.get("rule_id"):
+                it["rule_id"] = _rule["id"]
     # prefer to expose enriched list as 'final' for downstream exporters
     out["final"] = items
     return out
