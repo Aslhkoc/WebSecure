@@ -250,9 +250,15 @@ def tor_browser_exe_candidates() -> list[str]:
         ]
 
     else:  # Linux
+        # NOT: ``start-tor-browser.desktop`` bir masaüstü kısayoludur, Popen ile
+        # ÇALIŞTIRILAMAZ (Exec format error → sessizce yutuluyordu). Gerçek
+        # başlatıcı ``Browser/start-tor-browser`` kabuk betiğidir.
         candidates = [
-            os.path.join(home, "tor-browser", "Browser", "start-tor-browser.desktop"),
-            os.path.join(home, ".local", "share", "torbrowser", "tbb", "x86_64", "tor-browser", "Browser", "firefox"),
+            os.path.join(home, "tor-browser", "Browser", "start-tor-browser"),
+            os.path.join(home, "tor-browser_en-US", "Browser", "start-tor-browser"),
+            os.path.join(home, "Downloads", "tor-browser", "Browser", "start-tor-browser"),
+            os.path.join(home, ".local", "share", "torbrowser", "tbb", "x86_64", "tor-browser", "Browser", "start-tor-browser"),
+            os.path.join(home, ".local", "share", "torbrowser", "tbb", "x86_64", "tor-browser_en-US", "Browser", "start-tor-browser"),
             "/usr/bin/torbrowser-launcher",
             "/usr/local/bin/torbrowser-launcher",
             # Flatpak

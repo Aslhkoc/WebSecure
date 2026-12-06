@@ -99,6 +99,10 @@ class ToolManager:
 
     def is_tool_available(self, tool_name: str) -> bool:
         """Araç sistemde kurulu mu?"""
+        if tool_name == "httpx":
+            # PATH'taki 'httpx' Python httpx CLI olabilir (Kali/Debian) → Go httpx'i doğrula
+            from websecure.integrations.httpx_runner import find_go_httpx
+            return find_go_httpx() is not None
         return self._find_binary(tool_name) is not None
 
     def discover_all_tools(self) -> Dict[str, bool]:

@@ -40,6 +40,84 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
+# Go httpx keşfi — PATH'taki Python httpx CLI ile çakışmayı çözer
+# ---------------------------------------------------------------------------
+# Kali/Debian/Ubuntu'da ``python3-httpx`` paketi /usr/bin/httpx kurar; bu
+# ProjectDiscovery'nin Go httpx'i DEĞİLDİR. Kali, Go httpx'i ``httpx-toolkit``
+# adıyla paketler; ``go install`` ise ~/go/bin'e koyar (PATH'ta /usr/bin'den
+# sonra gelir → shutil.which yanlış olanı bulur).
+
+_GO_HTTPX_NAMES = ("httpx", "httpx-toolkit")
+
+
+def is_go_httpx_binary(binary: str) -> bool:
+    """*binary* ProjectDiscovery Go httpx mi? (Python httpx CLI → False)."""
+    try:
+        proc = subprocess.run(
+            [binary, "-version"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=8, check=False,
+        )
+        out = ((proc.stdout or b"").decode("utf-8", "ignore")
+               + (proc.stderr or b"").decode("utf-8", "ignore"))
+        out_lower = out.lower()
+        if "projectdiscovery" in out_lower or "current version" in out_lower:
+            return True
+        # Python httpx CLI: "usage: httpx [OPTIONS] URL" / python izleri
+        if "python" in out_lower or ("usage:" in out_lower and "url" in out_lower):
+            return False
+        if re.search(r"v?\d+\.\d+", out):
+            return True
+        h = subprocess.run(
+            [binary, "-help"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=8, check=False,
+        )
+        help_text = (h.stdout or h.stderr or b"").decode("utf-8", "ignore")
+        return "-l " in help_text or "-list" in help_text
+    except Exception as exc:
+        logger.debug(f"[httpx] Go binary detection failed for {binary!r}: {exc!r}")
+        return False
+
+
+def find_go_httpx() -> Optional[str]:
+    """Go httpx'in yolunu bul; Python httpx CLI'yi atla. Bulunamazsa None.
+
+    Sıra: tools/ (indirilen) → PATH'taki httpx / httpx-toolkit (doğrulanarak)
+    → ~/go/bin ve GOPATH/bin (doğrulanarak).
+    """
+    from websecure.core.paths import writable_root as _ws_root
+    from websecure.core.platform_compat import binary_candidates as _bc
+
+    for cand in _bc(_ws_root(), "httpx"):
+        if cand.exists():
+            return str(cand)
+
+    seen: set = set()
+    candidates: List[str] = []
+    for name in _GO_HTTPX_NAMES:
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    home = Path.home()
+    go_bins = [home / "go" / "bin", Path(os.environ.get("GOPATH", str(home / "go"))) / "bin"]
+    from websecure.core.platform_compat import binary_name as _bn
+    for d in go_bins:
+        p = d / _bn("httpx")
+        if p.exists():
+            candidates.append(str(p))
+
+    for cand in candidates:
+        real = os.path.realpath(cand)
+        if real in seen:
+            continue
+        seen.add(real)
+        if is_go_httpx_binary(cand):
+            return cand
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Sabitler
 # ---------------------------------------------------------------------------
 
@@ -95,20 +173,10 @@ class HttpxWrapper(ToolIntegration):
         follow_redirects: bool = True,
         http2: bool = True,
     ) -> None:
-        # PATH'ta Python httpx olabilir — tools/ klasöründeki Go httpx'i önceliklendir
+        # PATH'ta Python httpx olabilir (Kali/Debian: /usr/bin/httpx = python3-httpx)
+        # — Go httpx'i tools/, httpx-toolkit (Kali paketi) ve ~/go/bin'den bul.
         if not binary_path:
-            from websecure.core.paths import writable_root as _ws_root
-            _root = _ws_root()
-            for _candidate in [
-                _root / "tools" / "httpx" / "httpx.exe",
-                _root / "tools" / "httpx" / "httpx",
-                _root / "tools" / "httpx.exe",
-                _root / "tools" / "httpx",
-            ]:
-                if _candidate.exists():
-                    binary_path = str(_candidate)
-                    logger.debug(f"[httpx] tools/ dizininden Go httpx bulundu: {binary_path}")
-                    break
+            binary_path = find_go_httpx()
         super().__init__(binary_path or "httpx")
         self.threads = threads
         self.rate_limit = rate_limit
@@ -128,41 +196,13 @@ class HttpxWrapper(ToolIntegration):
         """Return True only when the resolved binary is ProjectDiscovery's Go httpx."""
         if hasattr(self, "_go_httpx_cache"):
             return self._go_httpx_cache  # type: ignore[attr-defined]
-
-        result = False
-        try:
-            proc = subprocess.run(
-                [self.binary, "-version"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=8, check=False,
-            )
-            out = (proc.stdout or proc.stderr or b"").decode("utf-8", "ignore")
-            out_lower = out.lower()
-            # Python httpx CLI outputs "usage: python -m httpx" or similar
-            if "python" in out_lower or ("usage:" in out_lower and "url" in out_lower):
-                result = False
-            elif re.search(r"v?\d+\.\d+", out):
-                # Go httpx emits a version like "vX.Y.Z" or "Current Version: vX.Y.Z"
-                result = True
-            else:
-                # Fallback: check -l flag in help text (Go httpx file-list flag)
-                h = subprocess.run(
-                    [self.binary, "-help"],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    timeout=8, check=False,
-                )
-                help_text = (h.stdout or h.stderr or b"").decode("utf-8", "ignore")
-                result = ("-l " in help_text or "-list" in help_text)
-        except Exception as exc:
-            logger.debug(f"[httpx] Go binary detection failed: {exc!r}")
-            result = False
-
+        result = is_go_httpx_binary(self.binary)
         self._go_httpx_cache = result  # type: ignore[attr-defined]
         if not result:
             logger.warning(
                 "[httpx] 'httpx' binary, Go/ProjectDiscovery httpx değil — "
-                "Python httpx CLI olabilir. Lütfen Go httpx yükleyin: "
-                "go install github.com/projectdiscovery/httpx/cmd/httpx@latest"
+                "Python httpx CLI olabilir. Kali: 'sudo apt install httpx-toolkit' "
+                "ya da: go install github.com/projectdiscovery/httpx/cmd/httpx@latest"
             )
         return result
 

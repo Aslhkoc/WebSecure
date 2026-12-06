@@ -758,6 +758,10 @@ class NmapWrapper(ToolIntegration):
                 elif not _has_npcap():
                     print("\033[33m[Nmap]\033[0m Npcap kurulu değil — SYN/OS/UDP için "
                           "npcap.com'dan Npcap kurup yönetici olarak çalıştırın.")
+            else:
+                # Linux/macOS root değil → SYN-stealth / -O / -sU sessizce kayboluyordu.
+                print("\033[33m[Nmap]\033[0m Root değil — SYN-stealth + OS tespiti + UDP "
+                      "kapalı. Tam güç için 'sudo' ile çalıştırın.")
 
         mode = (mode or "aggressive").lower()
 
@@ -1029,9 +1033,9 @@ class NmapWrapper(ToolIntegration):
         # (frag/decoy yok, makul timing) bir doğrulama çalıştır.
         _evasion_broke = False
         if not open_ports and raw:
-            print(f"\033[33m[Nmap STEALTH]\033[0m Faz-1 (fragmentasyon+decoy'lu) 0 port "
-                  f"döndü — bu genelde evasion'ın paketleri düşürmesidir. GÜVENİLİR "
-                  f"doğrulama probu çalıştırılıyor (frag/decoy YOK)...")
+            print("\033[33m[Nmap STEALTH]\033[0m Faz-1 (fragmentasyon+decoy'lu) 0 port "
+                  "döndü — bu genelde evasion'ın paketleri düşürmesidir. GÜVENİLİR "
+                  "doğrulama probu çalıştırılıyor (frag/decoy YOK)...")
             verify = (["-sS", "-Pn", "--open"] + port_args +
                       ["-T3", "--max-retries", "2", "--host-timeout", "600s"])
             self._inject_proxy(verify, proxy)

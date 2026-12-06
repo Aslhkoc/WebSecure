@@ -169,6 +169,7 @@ def _tor_cookie_auth() -> Optional[bytes]:
     cookie_paths = [
         # Linux/Mac standart
         os.path.expanduser("~/.tor/control_auth_cookie"),
+        "/run/tor/control.authcookie",
         "/var/run/tor/control.authcookie",
         "/var/lib/tor/control_auth_cookie",
         # Windows Tor Browser (use env vars — never hardcode username)
@@ -181,6 +182,15 @@ def _tor_cookie_auth() -> Optional[bytes]:
             if os.path.exists(path):
                 with open(path, "rb") as f:
                     return f.read()
+        except PermissionError:
+            # Debian/Kali: cookie 0640 root:debian-tor → normal kullanıcı okuyamaz,
+            # NEWNYM (IP yenileme) sessizce başarısız oluyordu.
+            _logger.warning(
+                f"[egress] Tor cookie okunamadı (izin yok): {path} — "
+                "IP yenileme için: 'sudo usermod -aG debian-tor $USER' sonra oturumu "
+                "yeniden açın (veya root ile çalıştırın)."
+            )
+            continue
         except Exception:
             continue
     return None

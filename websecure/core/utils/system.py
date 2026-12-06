@@ -1,5 +1,6 @@
 import os
 import sys
+import shutil
 import logging
 import importlib
 import threading
@@ -136,7 +137,18 @@ def _chromedriver_path() -> Optional[str]:
     Yalnız PATH döner — Service nesnesi HER DENEME için taze kurulmalı; aksi
     halde başarısız bir denemenin yarı-başlamış chromedriver process'i sonraki
     denemeleri zincirleme düşürür.
+
+    Linux: dağıtım paketli sürücü (Kali/Debian ``chromium-driver``, Arch
+    ``chromium``) sistem Chromium'uyla BİREBİR sürüm eşleşir; WDM ise Google
+    Chrome sürümüne göre indirir ve yalnız Chromium kurulu sistemde uyumsuz
+    sürücü getirip "session not created" ile düşer → önce sistem sürücüsü.
     """
+    if sys.platform.startswith("linux"):
+        for _name in ("chromedriver", "chromium.chromedriver"):
+            _sys_drv = shutil.which(_name)
+            if _sys_drv:
+                logging.info(f"[WebDriver] Sistem ChromeDriver: {_sys_drv}")
+                return _sys_drv
     try:
         from webdriver_manager.chrome import ChromeDriverManager
         path = ChromeDriverManager().install()
@@ -321,13 +333,25 @@ def setup_webdriver(headless: bool = True, proxy: str = None, shared: bool = Tru
         logging.warning("[WebDriver] Tüm başlatma denemeleri başarısız.")
         if last_exc is not None:
             logging.warning(f"[WebDriver] Son hata ayrıntısı: {str(last_exc)[:400]}")
-            logging.warning(
-                "[WebDriver] İpucu: (1) CMD'yi 'Yönetici olarak' çalıştırmak Chrome "
-                "başlatmayı engelleyebilir — normal kullanıcı olarak deneyin. "
-                "(2) Chrome ↔ ChromeDriver sürümü uyuşmuyorsa Chrome'u güncelleyip "
-                "%USERPROFILE%\\.wdm önbelleğini silin. "
-                "(3) Açık kalmış chrome.exe / chromedriver.exe süreçlerini kapatın."
-            )
+            if sys.platform == "win32":
+                logging.warning(
+                    "[WebDriver] İpucu: (1) CMD'yi 'Yönetici olarak' çalıştırmak Chrome "
+                    "başlatmayı engelleyebilir — normal kullanıcı olarak deneyin. "
+                    "(2) Chrome ↔ ChromeDriver sürümü uyuşmuyorsa Chrome'u güncelleyip "
+                    "%USERPROFILE%\\.wdm önbelleğini silin. "
+                    "(3) Açık kalmış chrome.exe / chromedriver.exe süreçlerini kapatın."
+                )
+            else:
+                _no_display = not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+                logging.warning(
+                    "[WebDriver] İpucu (Linux): (1) Chromium + eşleşen sürücü: "
+                    "'sudo apt install chromium chromium-driver' (Kali/Debian). "
+                    "(2) Sürüm uyuşmazlığında ~/.wdm önbelleğini silin. "
+                    "(3) Açık kalmış chrome/chromedriver süreçleri: 'pkill -f chromedriver'."
+                    + (" (4) DISPLAY yok (SSH/sudo) — görünür pencere açılamaz; "
+                       "masaüstü oturumundan çalıştırın veya 'xvfb-run' kullanın."
+                       if _no_display else "")
+                )
         return None
 
     except Exception as e:

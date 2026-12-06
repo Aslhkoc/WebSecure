@@ -197,6 +197,18 @@ def _ensure_go_binary(tool_key: str) -> bool:
     bin_base = spec["bin"]
     native   = _bin_name(bin_base)
 
+    # httpx özel: Kali/Debian'da PATH'taki 'httpx' Python httpx CLI'sidir
+    # (python3-httpx). Salt "PATH'ta var" kontrolü indirmeyi atlatıp httpx'i
+    # sessizce devre dışı bırakıyordu → Go httpx'i doğrulayarak ara.
+    if tool_key == "httpx":
+        try:
+            from websecure.integrations.httpx_runner import find_go_httpx
+            if find_go_httpx():
+                return True
+        except Exception:
+            pass  # doğrulama yapılamadı → güvenli yol: Go httpx'i indir
+        return _download_go_binary(tool_key)
+
     # 1. PATH
     if shutil.which(bin_base) or (native != bin_base and shutil.which(native)):
         return True
