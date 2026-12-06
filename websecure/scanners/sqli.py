@@ -543,16 +543,20 @@ class SQLInjectionScanner(BaseScanner):
         urls = url if isinstance(url, list) else [url]
         for u in urls:
             self.scan_url(u)
-            self.scan_cmdi_url(u)
+        # CMDi burada DEĞİL — kendi `cmdi` fazı (CmdiScanner) tek kaynaktır.
 
-        pages_with_forms = self.results.get("forms_meta", [])
-        if pages_with_forms:
-            all_forms = []
-            for page in pages_with_forms:
-                if "forms" in page:
-                    all_forms.extend(page["forms"])
-            if all_forms:
-                self.scan_forms(all_forms)
+        # forms_meta iki biçim taşır: sayfa sarmalayıcı {"url","forms":[...]} ve
+        # tarayıcının ürettiği düz form {"url","action","method","inputs"}.
+        all_forms = []
+        for page in self.results.get("forms_meta") or []:
+            if not isinstance(page, dict):
+                continue
+            if isinstance(page.get("forms"), list):
+                all_forms.extend(f for f in page["forms"] if isinstance(f, dict))
+            elif "action" in page or "inputs" in page:
+                all_forms.append(page)
+        if all_forms:
+            self.scan_forms(all_forms)
 
         # --- Adım 3 eklentileri: OOB / Stacked / Adaptive / SQLMap ---------
         self._run_oob_phase(urls)
@@ -1247,24 +1251,6 @@ class SQLInjectionScanner(BaseScanner):
     # -------------------------------------------------------------------------
     # OS Command Injection — FAZ 6.1: CmdiScanner'a delege edildi
     # -------------------------------------------------------------------------
-
-    def scan_cmdi_url(self, url: str) -> bool:
-        """
-        OS Command Injection taraması.
-        FAZ 6.1'de logic websecure.scanners.cmdi.CmdiScanner'a taşındı.
-        Geriye dönük uyumluluk için bu metod hâlâ çağrılabilir.
-        """
-        try:
-            from websecure.scanners.cmdi import CmdiScanner
-            cmdi = CmdiScanner(
-                session=self.session,
-                results=self.results,
-                debug=self.debug,
-            )
-            return cmdi.scan_url(url)
-        except ImportError:
-            logger.warning("[SQLi] cmdi modülü yüklenemedi, CMDI taraması atlanıyor")
-            return False
 
     # --- Adım 3 — SQLInjectionScanner eklenti metodları ---------------------
 

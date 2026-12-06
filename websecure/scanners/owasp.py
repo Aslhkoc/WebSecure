@@ -171,7 +171,6 @@ def check_sensitive_data_exposure(url: str, results: Dict, session, debug: bool 
     """
     Basit sinyaller:
       - HTTP şeması
-      - Set-Cookie içinde Secure/HttpOnly bayrakları
       - Cache-Control yokluğu (oturum çerezi varsa uyarı)
     """
     bucket = "a02_crypto_failures"
@@ -194,15 +193,7 @@ def check_sensitive_data_exposure(url: str, results: Dict, session, debug: bool 
     cache_ctrl = (hdrs.get("Cache-Control", "") or "").lower()
     pragma = (hdrs.get("Pragma", "") or "").lower()
 
-    if set_cookie:
-        low = str(set_cookie).lower()
-        if "secure" not in low:
-            items.append({"issue": "Secure bayrağı olmayan cookie", "severity": "Medium"})
-            vulns += 1
-        if "httponly" not in low:
-            items.append({"issue": "HttpOnly bayrağı olmayan cookie", "severity": "Low"})
-            vulns += 1
-
+    # Cookie Secure/HttpOnly bayrakları session_scanner.CookieFlagScanner'da (tek kaynak).
     # oturum çerezi varsa ve agresif cache kontrolü yoksa uyar
     if _has_session_cookie(str(set_cookie)) and not any(k in cache_ctrl for k in ("no-store", "must-revalidate")):
         if pragma != "no-cache":

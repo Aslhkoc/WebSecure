@@ -1311,7 +1311,7 @@ _PHASE_PRIORITY: Dict[str, int] = {
     "scanners.ssrf_xxe": 92, "scanners.file_upload": 90,
     "scanners.request_smuggling": 88,
     # Yüksek-etki enjeksiyon / erişim kontrolü
-    "xss": 85, "nosqli": 85, "jwt": 84, "idor": 84, "auth_matrix": 84,
+    "xss": 85, "sqli": 86, "nosqli": 85, "jwt": 84, "idor": 84, "auth_matrix": 84,
     "authorization_matrix": 84, "mass_assignment": 82, "open_redirect": 80,
     "crlf_injection": 80, "prototype_pollution": 80, "cors": 78,
     "scanners.graphql": 78, "scanners.graphql_attacks": 78,
@@ -2251,6 +2251,9 @@ def _runner_sqlmap(ctx):
     run_sqlmap_scan(ctx)
     return _mk_result("sqlmap", "finished", {})
 
+def _runner_sqli(ctx) -> None:
+    run_sqli_scan(ctx)
+
 def _runner_business_logic_races(ctx) -> None:
     run_business_logic_races(ctx)
 
@@ -2280,6 +2283,19 @@ def _runner_subdomain(ctx) -> None:
         _logger.warning(f"[phases] Subdomain tarama hatası: {e}")
         _report_phase_error("subdomain", "phases._runner_subdomain", e)
 
+def _ctx_endpoints(ctx) -> List[str]:
+    """Keşfedilen uç noktalar — KANONİK kaynak ctx.results['endpoints'].
+
+    main.Context'te `endpoints` bu kovayı döndüren bir property'dir; phases.run()'ın
+    SimpleNamespace ctx'inde ise yoktur. Doğrudan getattr(ctx,'endpoints') bu yolda
+    hep boş döndüğü için open_redirect/ssrf_xxe yalnız kök URL'yi tarıyordu.
+    """
+    eps = getattr(ctx, "endpoints", None)
+    if not eps:
+        eps = (getattr(ctx, "results", None) or {}).get("endpoints") or []
+    return [u for u in eps if isinstance(u, str) and u]
+
+
 def _runner_open_redirect(ctx) -> None:
     """Open redirect taraması."""
     try:
@@ -2289,8 +2305,8 @@ def _runner_open_redirect(ctx) -> None:
             return
         cfg = getattr(ctx, "config", {}) or {}
         session = getattr(ctx, "session", None)
-        # Crawler'dan gelen URL listesini de gönder
-        urls = list(getattr(ctx, "endpoints", None) or [])
+        # Crawler'dan gelen URL listesini de gönder (hedef origin'i önce)
+        urls = _prioritize_urls(_ctx_endpoints(ctx))
         results = _or_run(target, cfg=cfg, session=session, urls=urls)
         for r in results:
             add_result("offensive", r)
@@ -2330,7 +2346,7 @@ def _runner_scanners_ssrf_xxe(ctx) -> None:
     # interactsh subdomain'i scanner'a geçir
     if oast_domain:
         oast_cfg["dns_domain"] = oast_domain
-    endpoints = getattr(ctx, "endpoints", None) or ([base_url] if base_url else [])
+    endpoints = _ctx_endpoints(ctx) or ([base_url] if base_url else [])
 
     results_bucket = _ensure_results_bucket(ctx)
     auth_ctx = getattr(ctx, "auth", None) or getattr(ctx, "auth_ctx", None)
@@ -3861,6 +3877,7 @@ def _offensive_phases(ctx) -> List[Phase]:
         Phase(id="nuclei", title="Nuclei Vulnerability Scanner", enabled=_flag("nuclei", default=True), runner=lambda c: _safe(c, lambda: _runner_nuclei(c), "nuclei"), tags=["vuln","cve","nuclei"]),
         Phase(id="port_scan", title="Port Taraması", enabled=True, runner=lambda c: _safe(c, lambda: run_portscan(c), "portscan"), tags=["infra","port"]),
         Phase(id="xss", title="XSS Scan (Nuclei/Dalfox)", enabled=_flag("xss", default=True), runner=lambda c: _safe(c, lambda: _runner_xss(c), "xss"), tags=["xss","active"]),
+        Phase(id="sqli", title="SQL Injection (Python)", enabled=_flag("sqli", default=True), runner=lambda c: _safe(c, lambda: _runner_sqli(c), "sqli"), tags=["sqli","active"]),
         Phase(
             id="dalfox_verify",
             title="Dalfox XSS Doğrulama",
@@ -5764,16 +5781,29 @@ def run_sqlmap_scan(ctx) -> None:
                         "verified": True,
                     })
 
-    # [WS3] Python-based SQLi (Robust Fallback/Companion)
-    if run_local_sqli:
-        _logger.info("[SQLi] Running internal robust SQLi scanner (Python)...")
-        # Ensure discovered params are passed via results if needed, but scanner reads forms_meta itself
-        run_local_sqli(
-            endpoints,
-            getattr(ctx, "session", None),
-            results=getattr(ctx, "results", {}), 
-            debug=bool(getattr(ctx, "debug", False))
-        )
+
+def run_sqli_scan(ctx) -> None:
+    """Python içi SQLi tarayıcısı — sqlmap'ten BAĞIMSIZ kendi fazı.
+
+    Eskiden run_sqlmap_scan'in sonunda koşuyordu; sqlmap kurulu değil/kapalıyken
+    fonksiyon erken döndüğü için SQLi hiç taranmıyordu (sqlmap'siz her kurulumda
+    ölü). Uç noktalar hedefin kendi origin'ine göre önceliklendirilir; formları
+    tarayıcı ctx.results['forms_meta']'dan kendisi okur.
+    """
+    if run_local_sqli is None:
+        add_result("meta", {"stage": "sqli", "status": "skipped", "reason": "sqli module missing"})
+        return
+    results = getattr(ctx, "results", {}) or {}
+    base = getattr(ctx, "base_url", None) or getattr(ctx, "url", None) or ""
+    endpoints = _prioritize_urls(results.get("endpoints", [])) or ([base] if base else [])
+    if not endpoints:
+        return
+    run_local_sqli(
+        endpoints,
+        getattr(ctx, "session", None),
+        results=results,
+        debug=bool(getattr(ctx, "debug", False)),
+    )
 
 
 def run_xss_scan(ctx) -> None:

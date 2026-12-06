@@ -18,11 +18,61 @@ import logging
 import random
 import re
 import string
+import threading
 import urllib.parse
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+import requests
 
 from websecure.scanners.base import BaseScanner
 from websecure.core.evidence_extractor import LFIEvidenceExtractor as _LFIExtractor
+
+
+# Dosya İÇERİĞİ imzaları (passwd / win.ini) — dosya okumanın kanıtıdır, komut
+# çalıştırmanın ya da URL getirmenin DEĞİL. `; cat /etc/passwd` veya `file:///etc/passwd`
+# payload'ı "etc/passwd" içerdiği için LFI'lı bir uçta da passwd döner → eskiden her LFI
+# ayrıca "OS Command Injection" ve "SSRF Scheme Abuse" diye raporlanıyordu. Ayırt
+# edici: param_reads_files() (düz yol da okunuyorsa bulgu LFI fazınındır).
+FILE_CONTENT_RX = re.compile(
+    r"root:.*:0:0:|nobody:.*:65534:|\[extensions\].*for 16-bit app|\[fonts\]", re.I | re.S)
+_PLAIN_PROBE_TIMEOUT = 12
+_PLAIN_FILE_PROBES = ("/etc/passwd", "../../../../../../../etc/passwd", r"C:\Windows\win.ini")
+_plain_read_cache: Dict[Tuple[str, str], bool] = {}
+_plain_read_lock = threading.Lock()
+
+
+def _with_param(url: str, param: str, value: str) -> str:
+    parsed = urlparse(url)
+    qs = [(p, value if p == param else v)
+          for p, v in parse_qsl(parsed.query, keep_blank_values=True)]
+    return urlunparse(parsed._replace(query=urlencode(qs)))
+
+
+def param_reads_files(session, url: str, param: str) -> bool:
+    """Parametre KOMUTSUZ düz bir dosya yolunu okuyup içeriğini döndürüyor mu?
+
+    Evetse dosya-içeriği imzası LFI kanıtıdır (lfi fazının işi), CMDi değil.
+    (yol, param) başına bir kez ölçülür; CMDi ve SSRF(file://) dedektörleri paylaşır.
+    """
+    parsed = urlparse(url)
+    key = (f"{parsed.scheme}://{parsed.netloc}{parsed.path}", param)
+    with _plain_read_lock:
+        if key in _plain_read_cache:
+            return _plain_read_cache[key]
+    hit = False
+    for path in _PLAIN_FILE_PROBES:
+        try:
+            r = session.get(_with_param(url, param, path), timeout=_PLAIN_PROBE_TIMEOUT)
+        except requests.exceptions.RequestException:
+            continue
+        if FILE_CONTENT_RX.search(r.text or ""):
+            hit = True
+            break
+    with _plain_read_lock:
+        _plain_read_cache[key] = hit
+    return hit
+
 
 logger = logging.getLogger(__name__)
 

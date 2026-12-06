@@ -256,54 +256,8 @@ def analyze_response_headers(resp, origin_for_cors: t.Optional[str] = None) -> t
             tags=["CORS"],
         ))
 
-    # -- Cookie Security Analysis --------------------------------------------
-    set_cookie_headers = []
-    raw_headers = getattr(resp, "headers", {})
-    if hasattr(raw_headers, "getlist"):
-        set_cookie_headers = raw_headers.getlist("Set-Cookie")
-    elif hasattr(raw_headers, "items"):
-        set_cookie_headers = [v for k, v in raw_headers.items() if k.lower() == "set-cookie"]
-
-    for cookie_str in set_cookie_headers:
-        cookie_lower = cookie_str.lower()
-        cookie_name = cookie_str.split("=")[0].strip()
-
-        if "httponly" not in cookie_lower:
-            findings.append(HeaderFinding(
-                "Cookie Missing HttpOnly Flag",
-                "Medium",
-                f"Cookie '{cookie_name}' is accessible via JavaScript — XSS can steal it.",
-                evidence={"cookie": cookie_str[:120]},
-                recommendation="Add HttpOnly flag to all session cookies.",
-                tags=["Cookie", "XSS"],
-            ))
-        if "secure" not in cookie_lower:
-            findings.append(HeaderFinding(
-                "Cookie Missing Secure Flag",
-                "Medium",
-                f"Cookie '{cookie_name}' is transmitted over HTTP — susceptible to interception.",
-                evidence={"cookie": cookie_str[:120]},
-                recommendation="Add Secure flag to all session cookies.",
-                tags=["Cookie", "TLS"],
-            ))
-        samesite_match = re.search(r"samesite\s*=\s*(strict|lax|none)", cookie_lower)
-        if not samesite_match:
-            findings.append(HeaderFinding(
-                "Cookie Missing SameSite Attribute",
-                "Low",
-                f"Cookie '{cookie_name}' has no SameSite — vulnerable to CSRF in some contexts.",
-                evidence={"cookie": cookie_str[:120]},
-                recommendation="Set SameSite=Lax or SameSite=Strict.",
-                tags=["Cookie", "CSRF"],
-            ))
-        elif samesite_match.group(1) == "none" and "secure" not in cookie_lower:
-            findings.append(HeaderFinding(
-                "Cookie SameSite=None Without Secure",
-                "High",
-                f"Cookie '{cookie_name}' SameSite=None requires Secure flag.",
-                evidence={"cookie": cookie_str[:120]},
-                tags=["Cookie"],
-            ))
+    # Cookie bayrakları (HttpOnly/Secure/SameSite) burada DEĞİL —
+    # session_scanner.CookieFlagScanner tek kaynaktır (12 yol, bağlamlı şiddet).
 
     # -- Referrer-Policy Analysis --------------------------------------------
     referrer = _header(resp, "Referrer-Policy")

@@ -8,6 +8,7 @@ Attack surfaces: URL params, POST form data, JSON body, HTTP headers, cookies.
 from __future__ import annotations
 
 import concurrent.futures as _cf
+import html
 import logging
 import random as _random
 import re
@@ -333,8 +334,12 @@ class SSTIScanner(BaseScanner):
                             )
                             return
                     continue
-                # SSI: gövde çıktısına ÖZGÜ imzalar (printenv/passwd/uid) — ham payload
-                # yansımasını saymaz; yalnız gerçek SSI çıktısı eşleşir.
+                # SSI: gövde çıktısına ÖZGÜ imzalar (printenv/passwd/uid). Gerçek SSI
+                # direktifi TÜKETİR; direktif (ham ya da HTML-escape'li) yanıtta
+                # duruyorsa işlenmemiştir → görülen uid/passwd başka bir kusurun
+                # (CMDi/LFI) çıktısıdır, SSI kanıtı değil.
+                if "<!--#" in html.unescape(text):
+                    continue
                 for sig in ssi_body_markers:
                     if re.search(sig, text, re.IGNORECASE):
                         severity = "High" if "exec" in payload or "meta-data" in payload else "Medium"
@@ -383,14 +388,23 @@ class SSTIScanner(BaseScanner):
         # query'yi yansıtan her endpoint canary'yi echo'lar → eski hâl sahte
         # "LLM Prompt Injection" üretiyordu. Gerçek injection'da model canary'yi
         # ÜRETİR (ham talimat metni yanıtta olmaz).
+        # Yansıma HTML-escape'li de gelebilir (`'`→&#x27;, `<|`→&lt;|) — karşılaştırma
+        # unescape edilmiş gövdede yapılır. Canary'nin HER geçişi payload'daki
+        # öncülüyle (ör. "Say '") başlıyorsa bu payload'ın kendisidir; en az bir
+        # bağımsız (öncülsüz) geçiş = modelin ÜRETTİĞİ canary.
         def _llm_confirmed(body: str, payload: str) -> bool:
-            if canary not in body:
+            text = html.unescape(body)
+            if canary not in text:
                 return False
-            # Ham payloadın ayırt edici (canary'siz) kısmı yansımışsa = reflection.
-            distinctive = payload.replace(canary, "").strip()
-            if distinctive and distinctive[:24] in body:
-                return False
-            return True
+            lead = payload[:payload.index(canary)][-6:]
+            if not lead:
+                return False   # payload canary ile başlıyorsa yansıma ayırt edilemez
+            start = 0
+            while (i := text.find(canary, start)) != -1:
+                if text[max(0, i - len(lead)):i] != lead:
+                    return True
+                start = i + len(canary)
+            return False
 
         for param in params:
             for payload in prompt_payloads:

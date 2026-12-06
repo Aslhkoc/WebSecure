@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode, urlparse, parse_qsl, urlunparse, urljoin, quote
 
 from .base import BaseScanner
+from .lfi import FILE_CONTENT_RX, param_reads_files
 from websecure.core.payloads import load_external_payloads, substitute_oob
 
 try:
@@ -668,8 +669,12 @@ class SSRFScanner(_OASTScannerMixin, BaseScanner):
                 resp = self.session.get(t_url, timeout=6, allow_redirects=False)
                 text = resp.text or ""
 
-                # file:// markers
-                if "root:x:0:0" in text or "[fonts]" in text or "for 16-bit" in text:
+                # file:// markers — yalnız URL getirici file:// şemasını izlediyse SSRF.
+                # Parametre düz dosya yolunu da okuyorsa bu bir LFI'dır (lfi fazının
+                # bulgusu); burada SSRF diye ikinci kez raporlanmaz.
+                if FILE_CONTENT_RX.search(text):
+                    if param_reads_files(self.session, url, param):
+                        return
                     self.add(bucket, {
                         "type": "SSRF — URL Scheme Abuse (LFI via file://)",
                         "severity": "Critical",

@@ -3,9 +3,8 @@ websecure.scanners.cmdi
 ------------------------
 OS Command Injection (CMDI) zafiyet taraması.
 
-FAZ 6.1: sqli.py'deki CMDI kodu bu modüle taşındı.
-sqli.py hâlâ `scan_cmdi_url()` metodunu taşır; bu modül ise bağımsız
-CmdiScanner sınıfı ve plugin API'si sunar.
+CMDi'nin tek kaynağı bu modüldür (pipeline'da kendi `cmdi` fazı);
+sqli.py artık CMDi denemez.
 
 Strateji:
   1. URL parametrelerine OS komut enjeksiyonu payload'ları enjekte et
@@ -24,6 +23,7 @@ from urllib.parse import parse_qsl, urlparse, urlencode, urlunparse
 import requests as _requests
 
 from websecure.scanners.base import BaseScanner
+from websecure.scanners.lfi import FILE_CONTENT_RX, param_reads_files
 from websecure.core.payloads import load_external_payloads, substitute_oob
 
 logger = logging.getLogger(__name__)
@@ -78,6 +78,21 @@ _CMDI_SUCCESS_PATTERNS: List[Tuple[str, str]] = [
 MAX_WORKERS = 5
 REQUEST_TIMEOUT = 12
 TIME_DELTA = 3.0  # seconds above baseline to flag time-based
+
+_EXEC_OUTPUT_RX = re.compile(r"uid=\d+\(|CMDI_(?:UNIX|WIN)_")
+
+
+def _proves_execution(session, url: str, param: str, text: str) -> bool:
+    """Eşleşen yanıt komut çalıştırmayı kanıtlıyor mu?
+
+    Dosya-içeriği imzası, parametre düz dosya okuyorsa (LFI) kanıt sayılmaz —
+    yanında gerçek komut çıktısı (uid=…, echo marker) yoksa.
+    """
+    if not FILE_CONTENT_RX.search(text):
+        return True
+    if _EXEC_OUTPUT_RX.search(FILE_CONTENT_RX.sub("", text)):
+        return True
+    return not param_reads_files(session, url, param)
 
 
 # ---------------------------------------------------------------------------
@@ -266,6 +281,8 @@ class CmdiScanner(BaseScanner):
             for pattern, description in _CMDI_SUCCESS_PATTERNS:
                 if re.search(pattern, atk_text, re.I | re.S):
                     if not re.search(pattern, baseline_text, re.I | re.S):
+                        if not _proves_execution(self.session, url, param_name, atk_text):
+                            return None
                         return {
                             "vuln_type": "OS Command Injection",
                             "url": url,
@@ -850,6 +867,8 @@ class CMDiFilterBypassProber(BaseScanner):
                     if re.search(pattern, text, re.I | re.S) and not re.search(
                         pattern, baseline_text, re.I | re.S
                     ):
+                        if not _proves_execution(self.session, target, param_name, text):
+                            break
                         self.report_finding(
                             vuln_type="OS Command Injection (Filter Bypass)",
                             url=target,
@@ -893,12 +912,12 @@ class CMDiCommandSeparatorFuzzer(BaseScanner):
         ("&& whoami",    "win_and_whoami"),
     ]
 
+    # Yalnız gönderilen `id` / `whoami` komutlarının ÇIKTISI. Eski \broot\b /
+    # www-data / SYSTEM desenleri passwd dosyasında ve "System" geçen sıradan
+    # sayfalarda da eşleşiyordu (komut çalışmadan sahte Critical).
     _SUCCESS_PATTERNS: List[Tuple[str, str]] = [
-        (r"uid=\d+\(",                             "Critical"),
-        (r"(?i)\broot\b",                          "Critical"),
-        (r"(?i)www-data",                          "Critical"),
-        (r"(?i)SYSTEM",                            "Critical"),
-        (r"(?i)NT AUTHORITY",                      "Critical"),
+        (r"uid=\d+\([^)]*\)\s+gid=\d+",            "Critical"),
+        (r"(?i)nt authority\\\w+",                 "Critical"),
     ]
 
     def run(self, target: str, **kwargs) -> None:
