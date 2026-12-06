@@ -306,6 +306,3 @@ class WAFFingerprinter:
         return report
 
 
-def fingerprint_waf(url: str, session=None, timeout: int = 8) -> WAFFingerprintReport:
-    """Convenience wrapper for WAFFingerprinter.fingerprint()."""
-    return WAFFingerprinter(timeout=timeout).fingerprint(url, session=session)

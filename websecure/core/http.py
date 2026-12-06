@@ -2170,18 +2170,18 @@ class HttpClient:
 
         if self.driver_name == "curl_cffi":
             try:
-                from websecure.core.waf_bypass import CurlCffiDriver, _CURL_CFFI_AVAILABLE
-                if _CURL_CFFI_AVAILABLE:
-                    _imp = (self.cfg.get("privacy", {}).get("impersonation", {}) or {}) if isinstance(self.cfg, dict) else {}
-                    _profile = str(_imp.get("profile", "chrome_124"))
-                    _proxy = self._proxy_pool.next() if self._proxy_pool.enabled else None
-                    _proxy_url = _proxy.url if _proxy else None
-                    self._driver = CurlCffiDriver(
-                        profile=_profile,
-                        proxy_url=_proxy_url,
-                        verify=self.verify,
-                        timeout_pair=self._timeout_pair,
-                    )
+                from websecure.core.waf_bypass import make_cffi_driver
+                _imp = (self.cfg.get("privacy", {}).get("impersonation", {}) or {}) if isinstance(self.cfg, dict) else {}
+                _proxy = self._proxy_pool.next() if self._proxy_pool.enabled else None
+                _cffi = make_cffi_driver(
+                    profile=str(_imp.get("profile", "chrome_124")),
+                    proxy_url=_proxy.url if _proxy else None,
+                    verify=self.verify,
+                    timeout_connect=self._timeout_pair[0],
+                    timeout_read=self._timeout_pair[1],
+                )
+                if _cffi is not None:
+                    self._driver = _cffi
                 else:
                     self.driver_name = "requests"
                     self._driver = _RequestsDriver(http_cfg=http_cfg, verify=self.verify, timeout_pair=self._timeout_pair)

@@ -1185,6 +1185,11 @@ class ResidentialProxyPool:
                         "country": "us",
                         "weight": 3,
                         "sticky_ttl": 300
+                    },
+                    {   # url yerine vendor kimlik bilgileri (build_proxy_url)
+                        "vendor": "oxylabs",
+                        "username": "...", "password": "...",
+                        "country": "de", "session_id": "s1"
                     }
                 ]
             }
@@ -1231,12 +1236,25 @@ class ResidentialProxyPool:
         if isinstance(item, str) and item.strip():
             return ProxyEntry(url=item.strip())
         if isinstance(item, dict):
-            url = item.get("url", "").strip()
+            url = str(item.get("url") or "").strip()
+            vendor = str(item.get("vendor") or "generic")
+            # Ham URL yoksa vendor kimlik bilgilerinden kur (brightdata/oxylabs/
+            # smartproxy/iproyal formatları build_proxy_url'de).
+            if not url and vendor.lower() != "generic" and item.get("username") and item.get("password"):
+                try:
+                    url = build_proxy_url(
+                        vendor, str(item["username"]), str(item["password"]),
+                        country=item.get("country"), session_id=item.get("session_id"),
+                        **{k: item[k] for k in ("customer", "zone") if item.get(k)},
+                    ).strip()
+                except Exception as exc:
+                    _logger.warning(f"[ProxyPool] {vendor} proxy URL'si kurulamadı: {type(exc).__name__}")
+                    url = ""
             if not url:
                 return None
             return ProxyEntry(
                 url=url,
-                vendor=str(item.get("vendor", "generic")),
+                vendor=vendor,
                 country=item.get("country"),
                 weight=int(item.get("weight", 1)),
                 sticky_ttl=int(item.get("sticky_ttl", 0)),
@@ -2181,13 +2199,6 @@ class WAFDetector:
             score += 0.1
 
         return score
-
-
-# Convenience function
-def detect_waf(url: str, session=None, timeout: int = 10) -> WAFProfile:
-    """Detect WAF at the given URL. Returns WAFProfile."""
-    detector = WAFDetector(timeout=timeout)
-    return detector.detect(url, session=session)
 
 
 # ===========================================================================
