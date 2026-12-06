@@ -1,14 +1,17 @@
 import os
 import re
+import json
 import math
 import socket
+import ipaddress
 import logging
 import concurrent.futures
 from urllib.parse import urljoin, urlparse
-from typing import List, Dict, Any, Set, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 
 from .base import BaseScanner
 from websecure.core.reporting import add_result as _add_result
+from websecure.core.utils.net import registrable_domain
 
 logger = logging.getLogger(__name__)
 
@@ -870,128 +873,193 @@ class WaybackScanner(BaseScanner):
 
 
 # ---------------------------------------------------------------------------
-# S3BucketScanner — S3 / GCS / Azure Blob bucket keşfi
+# Hedef-adı türevli keşif için ortak yardımcılar (bulut kovası + e-posta DNS)
 # ---------------------------------------------------------------------------
 
-class S3BucketScanner(BaseScanner):
+# Genel DNS'te sahibi olamayan (RFC 2606/6761/8375 + yaygın iç ağ) son ekler.
+_NON_PUBLIC_SUFFIXES = (
+    ".localhost", ".local", ".localdomain", ".internal", ".lan", ".home.arpa",
+    ".test", ".example", ".invalid",
+)
+
+
+def _is_public_dns_name(host: str) -> bool:
+    """Host, genel DNS'te kayıtlı olabilecek bir alan adı mı?
+
+    IP literal, localhost, tek-etiketli ve ayrılmış-TLD host'lar için addan
+    türetilen keşif (kova adı tahmini, SPF/DMARC/DKIM) anlamsızdır: ``127.0.0.1``
+    → ``127.s3.amazonaws.com`` başkasına ait bir kovayı hedefe bağlar (FP).
     """
-    Hedef domain'den türetilen isimlendirme kalıpları ile S3, GCS ve
-    Azure Blob bucket'larını test eder. Public erişim -> Critical,
-    private (403) -> Medium.
+    h = (host or "").strip().strip("[]").rstrip(".").lower()
+    if "." not in h:
+        return False
+    try:
+        ipaddress.ip_address(h)
+        return False
+    except ValueError:
+        return not h.endswith(_NON_PUBLIC_SUFFIXES)
+
+
+# ---------------------------------------------------------------------------
+# CloudBucketScanner — S3 / GCS / Azure Blob kova keşfi
+# ---------------------------------------------------------------------------
+
+class _BucketProvider(NamedTuple):
+    label: str
+    url: Callable[[str], str]   # kova adı → liste URL'si
+    list_marker: str            # herkese açık listeleme yanıtında bulunur
+    missing_marker: str         # "kova yok" yanıtı ("" = takeover anlamsız)
+
+
+class CloudBucketScanner(BaseScanner):
     """
-    _SUFFIXES = [
+    Hedefin kullandığı ve adından türetilen bulut kovalarını sınar.
+
+    Sahiplik kanıtı: kova adı hedefin sayfasında geçiyorsa *atfedilmiş* sayılır.
+    Yalnız isim tahmini olan kova başkasına ait olabilir; bu yüzden:
+
+      ==============  =========================  ==========================
+      Durum           Atfedilmiş (sayfada geçer)  Tahmin (sahiplik belirsiz)
+      ==============  =========================  ==========================
+      Herkese açık    Critical                   High
+      Mevcut değil    High (takeover)            — (raporlanmaz)
+      Erişim kısıtlı  Info                       Info
+      ==============  =========================  ==========================
+    """
+    name = "cloud_bucket"
+
+    _SUFFIXES = (
         "", "-prod", "-production", "-dev", "-development", "-staging",
         "-stage", "-uat", "-qa", "-test", "-backup", "-bak", "-old",
         "-static", "-assets", "-media", "-img", "-images", "-cdn",
         "-files", "-data", "-storage", "-archive", "-public", "-private",
         "-internal", "-api", "-app", "-web", "-frontend", "-backend",
         "-upload", "-uploads", "-logs", "-log", "-www", "-resources",
-    ]
-    _S3_ENDPOINTS = [
-        "s3.amazonaws.com",
-        "s3.us-east-1.amazonaws.com",
-        "s3.us-west-2.amazonaws.com",
-        "s3.eu-west-1.amazonaws.com",
-    ]
+    )
+    _PROVIDERS: Dict[str, _BucketProvider] = {
+        "s3": _BucketProvider(
+            "S3 Bucket",
+            lambda n: (f"https://s3.amazonaws.com/{n}/" if "." in n   # noktalı ad: sertifika uyumu için path-style
+                       else f"https://{n}.s3.amazonaws.com/"),
+            "<ListBucketResult", "NoSuchBucket"),
+        "gcs": _BucketProvider(
+            "GCS Bucket",
+            lambda n: f"https://storage.googleapis.com/{n}/",
+            "<ListBucketResult", "NoSuchBucket"),
+        # Azure adı "hesap/konteyner"; hesap yoksa DNS çözülmez (takeover HTTP ile ölçülemez).
+        "azure": _BucketProvider(
+            "Azure Blob",
+            lambda n: "https://{0}.blob.core.windows.net/{1}?restype=container&comp=list".format(*n.split("/", 1)),
+            "<EnumerationResults", ""),
+    }
+    _NAME_RX = {
+        "s3": re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"),
+        "gcs": re.compile(r"^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$"),
+        "azure": re.compile(r"^[a-z0-9]{3,24}/[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$"),
+    }
+    # Sayfa içeriğindeki kova referansları → (sağlayıcı, ad)
+    _REF_RX = (
+        ("s3", re.compile(r"\b([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com", re.I)),
+        ("s3", re.compile(r"(?<![a-z0-9.-])s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com/([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])", re.I)),
+        ("gcs", re.compile(r"(?<![a-z0-9.-])storage\.googleapis\.com/([a-z0-9][a-z0-9._-]{1,61}[a-z0-9])", re.I)),
+        ("gcs", re.compile(r"\b([a-z0-9][a-z0-9._-]{1,61}[a-z0-9])\.storage\.googleapis\.com", re.I)),
+        ("azure", re.compile(r"\b([a-z0-9]{3,24}\.blob\.core\.windows\.net/[a-z0-9][a-z0-9-]{1,61}[a-z0-9])", re.I)),
+    )
+    _PRIVATE_STATUSES = frozenset({301, 401, 403, 409})  # 301: S3 başka bölgede; 401/403: anonim ret; 409: Azure public kapalı
 
     def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
-        domain = kwargs.get("domain") or urlparse(target).hostname or target
-        return self.scan(domain)
+        host = kwargs.get("domain") or urlparse(target).hostname or target
+        page = kwargs.get("page_text")
+        if page is None:
+            page = self._fetch_page(target)
+        return self.scan(host, page_text=page)
 
-    def _gen_names(self, domain: str) -> List[str]:
-        base = domain.split(".")[0]           # example
-        full = domain.replace(".", "-")       # example-com
-        names: Set[str] = set()
-        for stem in [base, full]:
-            for suf in self._SUFFIXES:
-                names.add(f"{stem}{suf}")
-        return list(names)
+    def scan(self, host: str, page_text: str = "") -> List[Dict[str, Any]]:
+        referenced = self._referenced(page_text)
+        candidates = set(referenced)
+        if _is_public_dns_name(host):
+            candidates |= self._guessed(host)
+        else:
+            logger.debug(f"[CloudBucket] {host!r} genel alan adı değil — isim tahmini atlandı")
+        if not candidates:
+            return []
 
-    def _check_s3(self, name: str) -> Optional[Dict]:
-        for ep in self._S3_ENDPOINTS:
-            url = f"https://{name}.{ep}"
-            try:
-                r = self.session.head(url, timeout=6, allow_redirects=False)
-                if r.status_code == 200:
-                    return self.create_finding(
-                        type="S3 Bucket: Herkese Açık (Critical)",
-                        url=url, severity="Critical",
-                        details=f"S3 bucket herkese açık okuma erişimine sahip: {name}",
-                        evidence={"bucket": name, "endpoint": ep},
-                    )
-                if r.status_code == 403:
-                    return self.create_finding(
-                        type="S3 Bucket: Tespit Edildi (Private)",
-                        url=url, severity="Medium",
-                        details=f"S3 bucket mevcut ancak kısıtlı: {name}",
-                        evidence={"bucket": name, "endpoint": ep},
-                    )
-            except Exception as _fix_e:
-                logger.debug(f"[scanners.passive_recon] {type(_fix_e).__name__}: {_fix_e!r}")
-        return None
-
-    def _check_gcs(self, name: str) -> Optional[Dict]:
-        url = f"https://storage.googleapis.com/{name}"
-        try:
-            r = self.session.head(url, timeout=6, allow_redirects=False)
-            if r.status_code == 200:
-                return self.create_finding(
-                    type="GCS Bucket: Herkese Açık (Critical)",
-                    url=url, severity="Critical",
-                    details=f"GCS bucket herkese açık: {name}",
-                    evidence={"bucket": name},
-                )
-            if r.status_code == 403:
-                return self.create_finding(
-                    type="GCS Bucket: Tespit Edildi (Private)",
-                    url=url, severity="Medium",
-                    details=f"GCS bucket mevcut ancak kısıtlı: {name}",
-                    evidence={"bucket": name},
-                )
-        except Exception as _fix_e:
-            logger.debug(f"[scanners.passive_recon] {type(_fix_e).__name__}: {_fix_e!r}")
-        return None
-
-    def _check_azure(self, name: str) -> Optional[Dict]:
-        url = f"https://{name}.blob.core.windows.net"
-        try:
-            r = self.session.head(url, timeout=6, allow_redirects=False)
-            if r.status_code == 200:
-                return self.create_finding(
-                    type="Azure Blob: Herkese Açık (Critical)",
-                    url=url, severity="Critical",
-                    details=f"Azure Blob herkese açık: {name}",
-                    evidence={"container": name},
-                )
-            if r.status_code in (400, 403, 404):
-                # 400 = container exists but requires auth
-                if r.status_code in (400, 403):
-                    return self.create_finding(
-                        type="Azure Blob: Tespit Edildi (Private)",
-                        url=url, severity="Low",
-                        details=f"Azure Blob mevcut ancak kısıtlı: {name}",
-                        evidence={"container": name},
-                    )
-        except Exception as _fix_e:
-            logger.debug(f"[scanners.passive_recon] {type(_fix_e).__name__}: {_fix_e!r}")
-        return None
-
-    def scan(self, domain: str) -> List[Dict[str, Any]]:
-        names = self._gen_names(domain)
-        logger.info(f"[S3Scanner] {len(names)} bucket ismi × 3 cloud = {len(names)*3} kontrol")
+        workers = max(1, min(20, int(self._max_workers or 8)))
         findings: List[Dict[str, Any]] = []
-
-        def _probe(name: str) -> List[Optional[Dict]]:
-            return [self._check_s3(name), self._check_gcs(name), self._check_azure(name)]
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
-            for results_batch in ex.map(_probe, names):
-                for f in results_batch:
-                    if f:
-                        findings.append(f)
-
-        logger.info(f"[S3Scanner] {domain}: {len(findings)} bucket bulgusu")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            for f in ex.map(lambda c: self._probe(c[0], c[1], c in referenced), candidates):
+                if f:
+                    findings.append(f)
+        logger.info(f"[CloudBucket] {host}: {len(candidates)} aday "
+                    f"({len(referenced)} sayfadan) → {len(findings)} bulgu")
         return findings
+
+    # -- aday üretimi --------------------------------------------------------
+
+    def _fetch_page(self, target: str) -> str:
+        if not str(target).startswith(("http://", "https://")):
+            return ""
+        try:
+            return self.session.get(target, timeout=8).text or ""
+        except Exception as exc:
+            logger.debug(f"[CloudBucket] Sayfa alınamadı ({target}): {exc!r}")
+            return ""
+
+    def _valid(self, provider: str, name: str) -> bool:
+        return bool(self._NAME_RX[provider].match(name))
+
+    def _referenced(self, page_text: str) -> Set[tuple]:
+        refs: Set[tuple] = set()
+        for provider, rx in self._REF_RX:
+            for m in rx.finditer(page_text or ""):
+                name = m.group(1).lower().replace(".blob.core.windows.net", "")
+                if self._valid(provider, name):
+                    refs.add((provider, name))
+        return refs
+
+    def _guessed(self, host: str) -> Set[tuple]:
+        apex = registrable_domain(host)
+        stems = {apex.split(".")[0], apex.replace(".", "-")}
+        out: Set[tuple] = set()
+        for name in (f"{s}{suf}" for s in stems for suf in self._SUFFIXES):
+            account = name.replace("-", "")          # Azure hesabı: yalnız [a-z0-9]
+            out |= {("s3", name), ("gcs", name), ("azure", f"{account}/{name}")}
+        return {c for c in out if self._valid(*c)}
+
+    # -- sınama --------------------------------------------------------------
+
+    def _probe(self, provider: str, name: str, attributed: bool) -> Optional[Dict[str, Any]]:
+        p = self._PROVIDERS[provider]
+        url = p.url(name)
+        try:
+            r = self.session.get(url, timeout=6, allow_redirects=False)
+        except Exception as exc:     # DNS yok / bağlantı hatası → kova yok sayılır
+            logger.debug(f"[CloudBucket] {url}: {type(exc).__name__}")
+            return None
+        status, body = r.status_code, (r.text or "")[:20000]
+        evidence = {"bucket": name, "provider": provider, "status": status,
+                    "referenced_by_target": attributed}
+        origin = ("hedef sayfada referans veriliyor" if attributed
+                  else "yalnız isim tahmini — sahiplik doğrulanmadı")
+
+        if status == 200 and p.list_marker in body:
+            return self.create_finding(
+                type=f"{p.label}: Herkese Açık", url=url,
+                severity="Critical" if attributed else "High",
+                details=f"{p.label} '{name}' anonim olarak listelenebiliyor ({origin}).",
+                evidence=evidence)
+        if status == 404 and attributed and p.missing_marker and p.missing_marker in body:
+            return self.create_finding(
+                type=f"{p.label}: Takeover Riski (Mevcut Değil)", url=url, severity="High",
+                details=(f"Hedef sayfa '{name}' kovasına referans veriyor ama kova mevcut değil; "
+                         "saldırgan aynı adla kovayı oluşturup içerik sunabilir."),
+                evidence=evidence)
+        if status in self._PRIVATE_STATUSES:
+            return self.create_finding(
+                type=f"{p.label}: Tespit Edildi (Private)", url=url, severity="Info",
+                details=f"{p.label} '{name}' mevcut, erişim kısıtlı ({origin}).",
+                evidence=evidence)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1225,9 +1293,9 @@ def run(target: str, session=None, results=None, **kwargs):
     wayback_scanner = WaybackScanner(session, results)
     results["passive"].extend(wayback_scanner.scan(domain))
 
-    # 6. S3 / GCS / Azure Bucket Discovery
-    s3_scanner = S3BucketScanner(session, results)
-    results["passive"].extend(s3_scanner.scan(domain))
+    # 6. S3 / GCS / Azure kova keşfi (sayfa referansı + apex adı tahmini)
+    bucket_scanner = CloudBucketScanner(session, results)
+    results["passive"].extend(bucket_scanner.run(target, domain=domain))
 
     # 7. GitHub Dorking (GITHUB_TOKEN ile en iyi sonuç)
     gh_scanner = GitHubDorkScanner(session, results)
@@ -1241,189 +1309,138 @@ def run(target: str, session=None, results=None, **kwargs):
     email_scanner = EmailHarvester(session, results)
     results["passive"].extend(email_scanner.scan(target, domain))
 
-    # 10. Email security (SPF / DKIM / DMARC) — domain spoofing riski
+    # 10. E-posta güvenliği (SPF / DKIM / DMARC) — alan adı spoofing riski
     email_sec = EmailSecurityScanner(session, results)
     results["passive"].extend(email_sec.scan(domain))
-
-    # 11. Cloud bucket misconfig — GCS / Azure (S3 zaten 6. adımda)
-    cloud_bucket = CloudBucketMisconfigScanner(session, results)
-    results["passive"].extend(cloud_bucket.scan(domain))
 
 
 # =============================================================================
 # EmailSecurityScanner — SPF / DKIM / DMARC
 # =============================================================================
 
+# DNS-over-HTTPS JSON API'leri. Taramanın kendi oturumu kullanılır → Tor modunda
+# DNS de Tor'dan geçer (harici dig/nslookup süreci socket yamasını atlayıp sızdırırdı),
+# platformdan bağımsızdır ve NXDOMAIN'i "sorgu başarısız"dan ayırabilir.
+_DOH_RESOLVERS = ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query")
+_DNS_NOERROR, _DNS_NXDOMAIN, _DNS_TYPE_TXT = 0, 3, 16
+_TXT_CHUNK_RX = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def _doh_txt(session, name: str) -> Optional[List[str]]:
+    """``name`` için TXT kayıtları.
+
+    ``[]``  → kesin "kayıt yok" (NOERROR boş yanıt / NXDOMAIN).
+    ``None`` → belirsiz (ağ/çözücü hatası); çağıran bu durumda bulgu ÜRETMEMELİ —
+    aksi halde ağ kesintisi "Missing SPF" gibi sahte bulguya dönüşür.
+    """
+    for resolver in _DOH_RESOLVERS:
+        try:
+            r = session.get(resolver, params={"name": name, "type": "TXT"},
+                            headers={"Accept": "application/dns-json"}, timeout=8)
+            data = json.loads(r.text) if r.status_code == 200 else None
+        except Exception as exc:
+            logger.debug(f"[EmailSecurity] DoH {resolver} ({name}): {type(exc).__name__}")
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("Status") == _DNS_NXDOMAIN:
+            return []
+        if data.get("Status") != _DNS_NOERROR:
+            continue
+        # Uzun TXT kayıtları birden çok tırnaklı parçaya bölünür: "v=spf1 ..." " -all"
+        return [
+            "".join(_TXT_CHUNK_RX.findall(str(a.get("data", "")))) or str(a.get("data", ""))
+            for a in (data.get("Answer") or [])
+            if isinstance(a, dict) and a.get("type") == _DNS_TYPE_TXT
+        ]
+    return None
+
+
 class EmailSecurityScanner(BaseScanner):
     """
-    DNS TXT record kontrolü ile email güvenlik politikası eksikliklerini tespit eder.
-    SPF eksikliği → domain spoofing; DMARC eksikliği/p=none → reject edilmez;
-    DKIM eksikliği → imzasız mail kabul edilir.
+    Kayıt-edilebilir alan adının (apex) SPF / DMARC / DKIM politikalarını denetler.
+    SPF/DMARC eksikliği → alan adı adına sahte e-posta (spoofing) riski.
+
+    Sağlamlık kuralları:
+      * IP / localhost / iç-ağ host'ları atlanır (e-posta DNS'i olamaz).
+      * Alt alan değil apex sorgulanır (``www.acme.com`` → ``acme.com``).
+      * DNS sonucu belirsizse ilgili kontrol bulgu üretmez.
     """
     name = "email_security"
 
-    def scan(self, domain: str) -> List[Dict]:
-        import subprocess, shutil
-        findings: List[Dict] = []
+    _DKIM_SELECTORS = ("default", "google", "selector1", "selector2", "k1", "mail", "dkim", "smtp")
+    _SPF_ALL_RX = re.compile(r"(?:^|\s)([+?~-]?)all(?:\s|$)", re.I)
+    _DMARC_NONE_RX = re.compile(r"(?:^|;)\s*p\s*=\s*none\s*(?:;|$)", re.I)
 
-        if not shutil.which("nslookup") and not shutil.which("dig"):
-            return findings
+    def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
+        return self.scan(kwargs.get("domain") or urlparse(target).hostname or target)
 
-        def _txt_records(name: str) -> List[str]:
-            try:
-                if shutil.which("dig"):
-                    out = subprocess.check_output(
-                        ["dig", "+short", "TXT", name], timeout=8, stderr=subprocess.DEVNULL
-                    ).decode(errors="replace")
-                else:
-                    out = subprocess.check_output(
-                        ["nslookup", "-type=TXT", name], timeout=8, stderr=subprocess.DEVNULL
-                    ).decode(errors="replace")
-                return out.splitlines()
-            except Exception:
-                return []
+    def scan(self, domain: str) -> List[Dict[str, Any]]:
+        if not _is_public_dns_name(domain):
+            logger.debug(f"[EmailSecurity] {domain!r} genel alan adı değil — atlandı")
+            return []
+        apex = registrable_domain(domain)
+        checks = (self._check_spf, self._check_dmarc, self._check_dkim)
+        return [f for f in (check(apex) for check in checks) if f]
 
-        # SPF
-        spf_records = [r for r in _txt_records(domain) if "v=spf1" in r.lower()]
-        if not spf_records:
-            findings.append({
-                "type": "Missing SPF Record",
-                "severity": "Medium",
-                "url": domain,
-                "evidence": f"No SPF TXT record found for {domain}",
-                "description": "Without SPF, anyone can send email appearing to be from this domain (spoofing).",
-            })
-        elif any("~all" in r or "-all" not in r for r in spf_records):
-            if not any("-all" in r for r in spf_records):
-                findings.append({
-                    "type": "Weak SPF Policy (~all)",
-                    "severity": "Low",
-                    "url": domain,
-                    "evidence": str(spf_records[:1]),
-                    "description": "SPF uses ~all (softfail) instead of -all (hardfail). Spoofed mail may still be delivered.",
-                })
+    @staticmethod
+    def _finding(type_: str, severity: str, domain: str, evidence: str, description: str) -> Dict[str, Any]:
+        return {"type": type_, "severity": severity, "url": domain,
+                "evidence": evidence, "description": description}
 
-        # DMARC
-        dmarc_records = _txt_records(f"_dmarc.{domain}")
-        if not any("v=DMARC1" in r for r in dmarc_records):
-            findings.append({
-                "type": "Missing DMARC Record",
-                "severity": "Medium",
-                "url": domain,
-                "evidence": f"No DMARC TXT at _dmarc.{domain}",
-                "description": "Without DMARC, receiving servers don't know how to handle SPF/DKIM failures.",
-            })
-        else:
-            for r in dmarc_records:
-                if "p=none" in r.lower():
-                    findings.append({
-                        "type": "Weak DMARC Policy (p=none)",
-                        "severity": "Low",
-                        "url": domain,
-                        "evidence": r[:200],
-                        "description": "DMARC policy p=none only monitors, does not reject spoofed mail.",
-                    })
+    def _check_spf(self, domain: str) -> Optional[Dict[str, Any]]:
+        records = _doh_txt(self.session, domain)
+        if records is None:
+            return None
+        spf = [r for r in records if r.lower().startswith("v=spf1")]
+        if not spf:
+            return self._finding(
+                "Missing SPF Record", "Medium", domain, f"No SPF TXT record found for {domain}",
+                "Without SPF, anyone can send email appearing to be from this domain (spoofing).")
+        policy = spf[0]
+        if "redirect=" in policy.lower():      # politika başka alan adında tanımlı
+            return None
+        m = self._SPF_ALL_RX.search(policy)
+        qualifier = m.group(1) if m else None
+        if qualifier == "~":
+            return self._finding(
+                "Weak SPF Policy (~all)", "Low", domain, policy[:200],
+                "SPF uses ~all (softfail) instead of -all (hardfail). Spoofed mail may still be delivered.")
+        if qualifier in ("", "+", "?"):
+            return self._finding(
+                f"Permissive SPF Policy ({qualifier or '+'}all)", "Medium", domain, policy[:200],
+                "SPF ends with +all/?all, which authorises (or does not reject) every sender.")
+        if qualifier is None:
+            return self._finding(
+                "SPF Without 'all' Mechanism", "Low", domain, policy[:200],
+                "SPF has no terminating 'all' mechanism; unmatched senders get a neutral result.")
+        return None
 
-        # DKIM — check common selectors
-        dkim_found = False
-        for selector in ("default", "google", "mail", "k1", "dkim", "smtp"):
-            dkim_records = _txt_records(f"{selector}._domainkey.{domain}")
-            if any("v=DKIM1" in r or "p=" in r for r in dkim_records):
-                dkim_found = True
-                break
-        if not dkim_found:
-            findings.append({
-                "type": "DKIM Not Detected",
-                "severity": "Low",
-                "url": domain,
-                "evidence": f"No DKIM TXT record found for common selectors on {domain}",
-                "description": "DKIM not configured with common selectors — email may not be cryptographically signed.",
-            })
+    def _check_dmarc(self, domain: str) -> Optional[Dict[str, Any]]:
+        records = _doh_txt(self.session, f"_dmarc.{domain}")
+        if records is None:
+            return None
+        dmarc = next((r for r in records if r.replace(" ", "").upper().startswith("V=DMARC1")), None)
+        if dmarc is None:
+            return self._finding(
+                "Missing DMARC Record", "Medium", domain, f"No DMARC TXT at _dmarc.{domain}",
+                "Without DMARC, receiving servers don't know how to handle SPF/DKIM failures.")
+        if self._DMARC_NONE_RX.search(dmarc):
+            return self._finding(
+                "Weak DMARC Policy (p=none)", "Low", domain, dmarc[:200],
+                "DMARC policy p=none only monitors, does not reject spoofed mail.")
+        return None
 
-        for f in findings:
-            self.add("passive", f)
-        return findings
-
-
-# =============================================================================
-# CloudBucketMisconfigScanner — GCS / Azure Blob (S3 ayrı sınıfta)
-# =============================================================================
-
-class CloudBucketMisconfigScanner(BaseScanner):
-    """
-    GCS ve Azure Blob storage bucket isim tahminlemesi + public access kontrolü.
-    Yaygın isimlendirme: <domain>-backup, <domain>-assets, <domain>-uploads vb.
-    """
-    name = "cloud_bucket"
-
-    _GCS_TEMPLATES = [
-        "https://storage.googleapis.com/{bucket}/",
-        "https://{bucket}.storage.googleapis.com/",
-    ]
-    _AZURE_TEMPLATES = [
-        "https://{account}.blob.core.windows.net/{container}?restype=container&comp=list",
-    ]
-
-    def scan(self, domain: str) -> List[Dict]:
-        findings: List[Dict] = []
-        base = domain.split(".")[0]  # e.g. "example" from "example.com"
-
-        bucket_names = [
-            base, f"{base}-backup", f"{base}-assets", f"{base}-uploads",
-            f"{base}-static", f"{base}-media", f"{base}-files", f"{base}-data",
-            f"{base}-logs", f"{base}-dev", f"{base}-prod", f"{base}-staging",
-        ]
-
-        gcs_markers = ["<ListBucketResult", "NoSuchBucket", "AccessDenied", "<Contents>"]
-        azure_markers = ["<EnumerationResults", "BlobNotFound", "ResourceNotFound", "<Blob>"]
-
-        for name in bucket_names:
-            # GCS
-            for tmpl in self._GCS_TEMPLATES:
-                url = tmpl.format(bucket=name)
-                try:
-                    resp = self.session.get(url, timeout=6)
-                    text = resp.text or ""
-                    if resp.status_code == 200 and any(m in text for m in gcs_markers):
-                        findings.append({
-                            "type": "GCS Bucket Public Access",
-                            "severity": "High" if "<Contents>" in text else "Medium",
-                            "url": url,
-                            "evidence": f"HTTP {resp.status_code}, markers found — bucket {name!r} publicly accessible",
-                            "description": "Google Cloud Storage bucket is publicly readable.",
-                        })
-                        self.add("passive", findings[-1])
-                        break
-                    elif resp.status_code == 403:
-                        findings.append({
-                            "type": "GCS Bucket Exists (Access Denied)",
-                            "severity": "Info",
-                            "url": url,
-                            "evidence": f"403 — bucket {name!r} exists but access denied",
-                        })
-                        self.add("passive", findings[-1])
-                        break
-                except Exception:
-                    pass
-
-            # Azure Blob
-            for tmpl in self._AZURE_TEMPLATES:
-                url = tmpl.format(account=name, container=name)
-                try:
-                    resp = self.session.get(url, timeout=6)
-                    text = resp.text or ""
-                    if resp.status_code == 200 and any(m in text for m in azure_markers):
-                        findings.append({
-                            "type": "Azure Blob Container Public Access",
-                            "severity": "High" if "<Blob>" in text else "Medium",
-                            "url": url,
-                            "evidence": f"HTTP {resp.status_code}, container {name!r} publicly listable",
-                            "description": "Azure Blob Storage container is publicly accessible.",
-                        })
-                        self.add("passive", findings[-1])
-                        break
-                except Exception:
-                    pass
-
-        return findings
-
+    def _check_dkim(self, domain: str) -> Optional[Dict[str, Any]]:
+        # DKIM seçici adı DNS'ten listelenemez; yaygın seçicilerde bulunmaması
+        # kanıt değildir → yalnız Info, ve herhangi bir sorgu belirsizse hiç raporlanmaz.
+        for selector in self._DKIM_SELECTORS:
+            records = _doh_txt(self.session, f"{selector}._domainkey.{domain}")
+            if records is None:
+                return None
+            if any("v=dkim1" in r.lower() or "p=" in r for r in records):
+                return None
+        return self._finding(
+            "DKIM Not Detected", "Info", domain,
+            f"No DKIM key at common selectors ({', '.join(self._DKIM_SELECTORS)}) on {domain}",
+            "DKIM could not be confirmed with common selectors; a custom selector may still be in use.")
