@@ -469,7 +469,7 @@
     ],
     "learning": {
       "enabled": true,
-      "learned_words_file": "./websecure/wordlists/learned.txt"
+      "learned_words_file": ""
     }
   },
   "file_upload": {

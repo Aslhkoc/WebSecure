@@ -1,3 +1,4 @@
+import html
 import time
 import logging
 import random
@@ -60,7 +61,12 @@ class SQLInjectionScanner(BaseScanner):
 
     MAX_WORKERS = 5          # parallel threads for payload testing
     TIME_DELTA = 3.0         # seconds above baseline to flag time-based
-    MAX_FORM_PAYLOADS = 12   # payload cap per form input
+    MAX_FORM_PAYLOADS = 12   # payload cap per form input (hata-tabanlı kısım)
+    MAX_FORM_TIME_PAYLOADS = 4  # + DB ailesi başına bir zaman-tabanlı (blind) payload
+    # Zaman-tabanlı aile anahtarları (MySQL, MSSQL, PostgreSQL, Oracle) — sırayla.
+    _TIME_FAMILIES = ("SLEEP(", "WAITFOR", "PG_SLEEP", "DBMS_PIPE")
+    # Koşul/veri-çıkarma bağımlı varyantlar (yanlış dalda hiç uyumaz) form taramasına uygun değil.
+    _TIME_DEP_MARKERS = ("IF(", "CASE WHEN", "COUNT(", "SUBSTRING", "LENGTH(", "ASCII(", "1=2", "WS_")
     _NAT_VAR_CACHE_TTL = 300  # seconds before natural-variation cache expires
     _TIMING_CACHE_TTL  = 300  # seconds before baseline-timing cache expires
 
@@ -119,6 +125,33 @@ class SQLInjectionScanner(BaseScanner):
             for label in SQLErrorDetector.extract_fingerprints(text)
         }
 
+    def _form_payload_set(self) -> List[str]:
+        """Form alanı başına gönderilecek payload kümesi.
+
+        Eskiden ``self.payloads[:12]`` idi — wordlist'in ilk 12 satırı yalnız
+        tırnak/hata-tabanlı olduğundan aşağıdaki zaman-tabanlı dal formlarda HİÇ
+        tetiklenemiyordu: hata mesajı göstermeyen (blind) form SQLi'si kaçıyordu.
+        Şimdi: ilk N hata-tabanlı + DB ailesi başına koşulsuz bir zaman payload'ı.
+        """
+        error_part = [p for p in self.payloads if not self._is_time_payload(p)][: self.MAX_FORM_PAYLOADS]
+        time_part: List[str] = []
+        # MySQL'de `x AND SLEEP()` x yanlışsa (boş/uyuşmayan alan) kısa devreyle hiç
+        # uyumaz; türetilmiş tablo `(SELECT * FROM (SELECT(SLEEP(n)))a)` koşuldan
+        # bağımsız bir kez çalışır → önce o tercih edilir.
+        preferred = {"SLEEP(": "SELECT(SLEEP"}
+        for fam in self._TIME_FAMILIES:
+            if len(time_part) >= self.MAX_FORM_TIME_PAYLOADS:
+                break
+            cands = [p for p in self.payloads
+                     if fam in p.upper() and self._is_time_payload(p)
+                     and not any(m in p.upper() for m in self._TIME_DEP_MARKERS)
+                     and p not in time_part]
+            pref = preferred.get(fam)
+            cands.sort(key=lambda p: 0 if (pref and pref in p.upper()) else 1)  # stable
+            if cands:
+                time_part.append(cands[0])
+        return error_part + time_part
+
     def _is_time_payload(self, payload: str) -> bool:
         p = payload.upper()
         return any(kw in p for kw in ("SLEEP", "WAITFOR", "PG_SLEEP", "DBMS_PIPE"))
@@ -152,7 +185,11 @@ class SQLInjectionScanner(BaseScanner):
                 )
                 return None
         except _requests.exceptions.RequestException as exc:
-            logger.debug(f"[SQLi] Union reflection control failed: {exc!r}")
+            # Koruma ölçülemediyse güvenle VARSAYMA: eskiden burada devam ediliyordu
+            # → yük altında kontrol isteği düşünce girdiyi (HTML-escape'li) yansıtan
+            # güvenli sayfada marker görülüp sahte 'Union-Based SQLi (Critical)' çıkıyordu.
+            logger.debug(f"[SQLi] Union reflection control failed — union atlandı: {exc!r}")
+            return None
 
         # --- Aşama 2: Sütun sayısı + quote tipi bul ---
         confirmed_cols: Optional[int] = None
@@ -167,7 +204,13 @@ class SQLInjectionScanner(BaseScanner):
                 payload = f"{quote} UNION SELECT {union_str}-- -"
                 try:
                     resp = self.session.get(self.inject_param(url, param, payload), timeout=10)
-                    if marker in (resp.text or ""):
+                    # Payload'ın KENDİ yansımasını (ham + HTML-escape'li) çıkar: marker
+                    # yalnız veritabanı çıktısı olarak görünüyorsa kanıttır.
+                    _body = (resp.text or "")
+                    for _refl in (payload, html.escape(payload), html.escape(payload, quote=False)):
+                        if _refl:
+                            _body = _body.replace(_refl, "")
+                    if marker in _body:
                         confirmed_cols  = cols
                         confirmed_quote = quote
                         confirmed_payload = payload
@@ -282,14 +325,23 @@ class SQLInjectionScanner(BaseScanner):
             self._nat_var_cache[url] = result
         return result[0], result[1]
 
-    def _get_response_len(self, url: str, param: str, value: str) -> Optional[int]:
-        """Helper: inject `value` for `param` and return response length, or None on error."""
+    def _get_response_sample(self, url: str, param: str, value: str) -> Optional[Tuple[int, int]]:
+        """`value` enjekte et → (durum kodu, gövde uzunluğu); hata ya da güvenilmez
+        örnek (0 / 429 / 5xx geçici yanıt) ise None."""
         try:
             r = self.session.get(self.inject_param(url, param, value), timeout=10)
-            return len(r.text)
         except _requests.exceptions.RequestException as exc:
-            logger.debug(f"[SQLi] _get_response_len error ({url} param={param}): {exc!r}")
+            logger.debug(f"[SQLi] _get_response_sample error ({url} param={param}): {exc!r}")
             return None
+        st = int(getattr(r, "status_code", 0) or 0)
+        if st == 0 or st == 429 or st in (502, 503, 504):
+            return None
+        return st, len(r.text or "")
+
+    def _get_response_len(self, url: str, param: str, value: str) -> Optional[int]:
+        """Helper: inject `value` for `param` and return response length, or None on error."""
+        s = self._get_response_sample(url, param, value)
+        return s[1] if s else None
 
     def _boolean_blind_test(self, url: str, param: str, value: str) -> Optional[Dict]:
         """
@@ -308,21 +360,44 @@ class SQLInjectionScanner(BaseScanner):
             f"{value}\" AND \"1\"=\"2",
         ]
 
-        # Baseline
-        baseline_len = self._get_response_len(url, param, value)
-        if baseline_len is None:
+        # Baseline (durum + uzunluk)
+        base = self._get_response_sample(url, param, value)
+        if base is None:
             return None
+        base_status, baseline_len = base
+
+        def _pair_signal(tp: str, fp: str) -> Optional[Tuple[int, int]]:
+            """Tek çift sinyali: iki yanıt da baseline ile AYNI durum kodunda, TRUE
+            baseline'a yakın, FALSE belirgin farklı. Aksi halde None.
+
+            Eskiden 3 çiftin uzunluk ORTALAMASI alınıyordu ve durum kodu yok
+            sayılıyordu: yük altında tek bir geçici hata/blok sayfası (~300 B)
+            false ortalamasını düşürüp parametreyi hiç işlemeyen statik sayfada
+            'Boolean-Blind SQLi (High)' üretiyordu (e2e: /?term=, /?lang= ...).
+            """
+            ts = self._get_response_sample(url, param, tp)
+            fs = self._get_response_sample(url, param, fp)
+            if ts is None or fs is None:
+                return None
+            (t_st, tl), (f_st, fl) = ts, fs
+            if t_st != base_status or f_st != base_status:
+                return None
+            tol = max(20, int(baseline_len * 0.02))   # doğal dalgalanma toleransı
+            d = abs(tl - fl)
+            if abs(tl - baseline_len) > tol or d <= 50 or d / max(tl, 1) <= 0.05:
+                return None
+            return tl, fl
 
         true_lens: List[float] = []
         false_lens: List[float] = []
-
         for tp, fp in zip(true_payloads, false_payloads):
-            tl = self._get_response_len(url, param, tp)
-            fl = self._get_response_len(url, param, fp)
-            if tl is not None:
-                true_lens.append(float(tl))
-            if fl is not None:
-                false_lens.append(float(fl))
+            sig = _pair_signal(tp, fp)
+            # Tekrar doğrulama: aynı çift ikinci kez de aynı ayrımı vermeli
+            # (tek seferlik geçici yanıt sapmasını eler).
+            if sig is None or _pair_signal(tp, fp) is None:
+                continue
+            true_lens.append(float(sig[0]))
+            false_lens.append(float(sig[1]))
 
         if not true_lens or not false_lens:
             return None
@@ -998,7 +1073,7 @@ class SQLInjectionScanner(BaseScanner):
             # Statistically calibrated time threshold — shared cache prevents
             # redundant baseline measurement across parameters on the same form.
             time_threshold = self._get_time_threshold(action)
-            payloads = self.payloads[:self.MAX_FORM_PAYLOADS]
+            payloads = self._form_payload_set()
 
             for inp in fuzzable:
                 p_name = inp.get("name")

@@ -668,3 +668,10 @@ balance
 __proto__
 constructor
 draft
+# ── [v2026-12] Yetki yükseltme / mass-assignment parametreleri ──
+role
+admin
+roles
+permissions
+is_staff
+is_superuser

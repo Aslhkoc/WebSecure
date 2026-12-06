@@ -67,6 +67,14 @@ class BaseScanner:
 
     name: str = "base"
 
+    # Aynı enjeksiyon noktası (tür, url, parametre) için en çok kaç bulgu üretilir.
+    # Aynı parametrede çalışan 13 farklı payload 13 AYRI zafiyet değildir; eskiden
+    # her biri ayrı Critical olarak raporlanıp risk skorunu/özetleri şişiriyordu
+    # (benchmark: tek CMDi açığı → 28 Critical). Daha YÜKSEK önemli bir kanıt
+    # gelirse yine raporlanır (yükseltme). Birden çok bulgunun anlamlı olduğu
+    # tarayıcılar bu değeri sınıf düzeyinde artırabilir (0 = sınırsız).
+    max_findings_per_slot: int = 1
+
     def __init__(self, session=None, results: Dict = None, debug: bool = False):
         self.session = session or hardened_session()
         self.results: Dict = results if results is not None else {}
@@ -255,6 +263,12 @@ class BaseScanner:
                     + (f" param={param}" if param else "")
                 )
                 return
+            if not self._admit_slot(resolved_type, url, param, severity):
+                self.logger.debug(
+                    f"[{self.name}] Aynı enjeksiyon noktası için ek payload bulgusu "
+                    f"birleştirildi: {resolved_type} @ {url} param={param} payload={str(payload)[:60]!r}"
+                )
+                return
             self._seen_findings.add(dedup_key)
 
         entry: Dict[str, Any] = {
@@ -293,6 +307,37 @@ class BaseScanner:
                     )
             except Exception:
                 pass
+
+    _SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+    @staticmethod
+    def _slot_endpoint(url: str) -> str:
+        """Enjeksiyon noktası kimliği: şema+host+yol + parametre ADLARI (değerler hariç).
+        ``/dl?file=../../etc/passwd`` ile ``/dl?file=/etc/passwd%00`` aynı noktadır."""
+        try:
+            pu = urlparse(str(url))
+            names = sorted({k for k, _ in parse_qsl(pu.query, keep_blank_values=True)})
+            return f"{pu.scheme}://{pu.netloc}{pu.path}?{'&'.join(names)}"
+        except Exception:
+            return str(url)
+
+    def _admit_slot(self, vuln_type: str, url: str, param: Any, severity: str) -> bool:
+        """(tür, url, parametre) slotu için bulguya izin ver/verme (``_seen_lock`` altında).
+
+        Yalnız parametreli (enjeksiyon) bulgulara uygulanır; parametresiz bulgular
+        (başlık/yapılandırma kontrolleri) yalnız tam-tekrar kuralına tabidir.
+        """
+        cap = int(getattr(self, "max_findings_per_slot", 1) or 0)
+        if not param or cap <= 0:
+            return True
+        slots = self.__dict__.setdefault("_finding_slots", {})
+        key = (vuln_type, self._slot_endpoint(url), str(param))
+        rank = self._SEV_RANK.get(self._normalize_severity(severity).lower(), 0)
+        count, best = slots.get(key, (0, -1))
+        if count >= cap and rank <= best:
+            return False
+        slots[key] = (count + 1, max(best, rank))
+        return True
 
     # ------------------------------------------------------------------
     # Per-finding exploit evidence (request sent + response received)

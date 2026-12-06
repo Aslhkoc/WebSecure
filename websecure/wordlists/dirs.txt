@@ -438,3 +438,26 @@ vendor
 internal
 server-status
 server-info
+# ── [v2026-12] EKSİK YÜKSEK-DEĞERLİ YOLLAR (kapsam denetimi) ──
+# Java uygulama sunucuları / yönetim konsolları
+manager/html
+jmx-console
+web-console
+console
+# Elasticsearch açık API'leri
+_cat/indices
+_cluster/health
+# .NET tanı sayfaları
+elmah.axd
+trace.axd
+# PHP framework hata ayıklama / panelleri (Symfony, Laravel)
+_profiler
+app_dev.php
+telescope
+horizon
+# Veritabanı yönetim araçları
+phppgadmin
+cgi-bin/
+# Modern JS framework derleme çıktıları
+_next/static/
+.nuxt

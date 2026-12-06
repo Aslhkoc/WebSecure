@@ -200,6 +200,23 @@ def _find_redirect_params(url: str) -> List[str]:
     return [p for p in params if p.lower() in _REDIRECT_PARAMS]
 
 
+_STRONG_REDIRECT_PARAMS = frozenset({
+    "url", "redirect", "redirect_url", "redirect_uri", "redirecturl", "redirecturi",
+    "redir", "next", "return", "returnurl", "return_url", "returnto", "return_to",
+    "goto", "dest", "destination", "continue", "forward", "target", "out", "to",
+    "callback", "callback_url", "success_url", "login_url", "logout_url", "r", "u",
+})
+_REDIRECT_PATH_HINTS = ("redirect", "redir", "goto", "out", "login", "logout", "auth", "sso", "callback", "jump", "link")
+
+
+def _redirect_group_priority(path_key: str, param: str) -> Tuple[int, int]:
+    """Küçük = önce. Güçlü yönlendirme parametre adı ve yönlendirme ipuçlu yol önde."""
+    p = (param or "").lower()
+    path = (path_key or "").lower()
+    return (0 if p in _STRONG_REDIRECT_PARAMS else 1,
+            0 if any(h in path for h in _REDIRECT_PATH_HINTS) else 1)
+
+
 # ---------------------------------------------------------------------------
 # Ana scanner — BaseScanner'dan türetildi (FAZ 3.2)
 # ---------------------------------------------------------------------------
@@ -309,18 +326,29 @@ class OpenRedirectScanner(BaseScanner):
                     groups[gkey].append((test_url, param, payload, url))
 
         reported: Set[Tuple[str, str]] = set()   # bulgu VERMİŞ (yol, param) grupları
-        for gkey, tasks in groups.items():
-            hits = self.run_parallel_probes(
-                self._probe_task, tasks,
-                max_workers=MAX_WORKERS, stop_on_first=True,
-            )
-            if hits:
-                reported.add(gkey)
-            for hit in hits[:1]:
-                extra = hit.pop("extra", None)
-                self.report_finding(**hit, extra=extra)
-                findings.append(hit)
-                logger.info(f"[OpenRedirect] BULUNDU: {hit['url']} param={hit['param']}")
+        # Öncelik + iki geçiş: eskiden gruplar keşif sırasıyla ve HER BİRİ tüm
+        # payload listesiyle (~220) sırayla deneniyordu → zayıf adaylar (/?page=)
+        # faz bütçesini tüketip asıl /redirect?url= grubuna hiç sıra gelmiyordu
+        # (e2e'de gerçek open redirect kaçtı). Şimdi güçlü yönlendirme adları/yolları
+        # önde; 1. geçiş her gruba çekirdek bypass setini (_PROBE_PAYLOADS kadar),
+        # 2. geçiş yalnız bulgu vermemiş gruplara kalan payload'ları gönderir.
+        ordered = sorted(groups.items(), key=lambda kv: _redirect_group_priority(*kv[0]))
+        core_n = len(_PROBE_PAYLOADS)
+        for phase_slice in (slice(0, core_n), slice(core_n, None)):
+            for gkey, tasks in ordered:
+                if gkey in reported or not tasks[phase_slice]:
+                    continue
+                hits = self.run_parallel_probes(
+                    self._probe_task, tasks[phase_slice],
+                    max_workers=MAX_WORKERS, stop_on_first=True,
+                )
+                if hits:
+                    reported.add(gkey)
+                for hit in hits[:1]:
+                    extra = hit.pop("extra", None)
+                    self.report_finding(**hit, extra=extra)
+                    findings.append(hit)
+                    logger.info(f"[OpenRedirect] BULUNDU: {hit['url']} param={hit['param']}")
 
         # -- 2. Probe endpoint'leri paralel test et (MAX_PROBE_REQUESTS ile kısıtlı) --
         probe_tasks: List[Tuple] = []

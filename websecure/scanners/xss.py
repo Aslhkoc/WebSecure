@@ -922,8 +922,15 @@ class XSSScanner(BaseScanner):
                     except Exception as _csp_exc:
                         logger.debug(f"[XSS] CSP bypass PoC reporting failed for {url}: {_csp_exc!r}")
 
-                # Trusted Types bypass
-                for f in tt_prober.probe(url, param, self.session, inject_fn):
+                # Trusted Types bypass — yalnız sayfa TT'yi ZORLUYORSA anlamlıdır.
+                # Eskiden CSP'siz her yansıyan parametrede "bypass" raporlanıyordu:
+                # zorlanmayan bir politika atlatılamaz, bu sadece aynı yansımalı
+                # XSS'in kopyasıydı (tek açık için 5 ek Medium).
+                _tt_enforced = "require-trusted-types-for" in str(
+                    csp_info.get("raw", "") if isinstance(csp_info, dict) else ""
+                ).lower()
+                for f in (tt_prober.probe(url, param, self.session, inject_fn)
+                          if _tt_enforced else []):
                     self.report_finding(severity="Medium", confidence="low", detection_method="trusted_types", **{k: v for k, v in f.items() if k not in ("confidence", "detection_method", "severity")})
 
                 # Template literal injection

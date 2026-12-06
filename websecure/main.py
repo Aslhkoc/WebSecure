@@ -49,7 +49,6 @@ try:
     from websecure.core.tech_fingerprint import TechFingerprinter as _TechFingerprinter
     from websecure.core.endpoint_prioritizer import EndpointPrioritizer as _EndpointPrioritizer
     from websecure.core.fp_reducer import FalsePositiveReducer as _FalsePositiveReducer
-    from websecure.core.rate_controller import AdaptiveRateController as _AdaptiveRateController
     from websecure.core.evidence_chain import EvidenceChainBuilder as _EvidenceChainBuilder
     _PLAN_B_AVAILABLE = True
 except ImportError:
@@ -57,7 +56,6 @@ except ImportError:
     _TechFingerprinter = None
     _EndpointPrioritizer = None
     _FalsePositiveReducer = None
-    _AdaptiveRateController = None
     _EvidenceChainBuilder = None
 
 
@@ -1903,17 +1901,10 @@ def _run_scan_phases(
         except Exception as _snfb_exc:
             _logger.debug(f"[PlanB] SoftNotFoundBaseline reset error: {_snfb_exc!r}")
 
-        # Plan B: Wire AdaptiveRateController into results so scanners can use it
-        if _PLAN_B_AVAILABLE and _AdaptiveRateController is not None:
-            try:
-                _scan_rps = float((cfg.get("settings") or {}).get("rate_limit_rps", 10.0))
-                _rate_ctrl = _AdaptiveRateController(
-                    initial_rps=_scan_rps, min_rps=0.5, max_rps=50.0
-                )
-                results["_rate_controller"] = _rate_ctrl
-                _logger.info(f"[PlanB] AdaptiveRateController init @ {_scan_rps:.1f} rps")
-            except Exception as _rc_exc:
-                _logger.debug(f"[PlanB] RateController init error: {_rc_exc!r}")
+        # NOT: istek hızı http.configure_request_rate(cfg) ile (phases.run başında,
+        # profil uygulanmış config'ten) çözülür. Eskiden burada hiçbir tarayıcının
+        # okumadığı bir AdaptiveRateController results'a konup log'a gerçek dışı
+        # "init @ 10 rps" yazılıyordu (settings.rate_limit_rps config-ghost'u).
 
         # [WS3] ROBUST AUTHENTICATION & SESSION CAPTURE
         def _on_auth_event(evt: str, data: dict):

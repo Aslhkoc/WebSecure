@@ -871,7 +871,10 @@ class CMDiFilterBypassProber(BaseScanner):
         baseline_text = (baseline_resp.text or "") if baseline_resp else ""
 
         for param_name, _ in params:
+            confirmed = False
             for payload, technique in self._BYPASS_PAYLOADS:
+                if confirmed:
+                    break  # parametre doğrulandı — kalan payload'lar boşa istek/WAF gürültüsü
                 new_qs = [(p, v + payload if p == param_name else v) for p, v in params]
                 t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
                 try:
@@ -897,6 +900,9 @@ class CMDiFilterBypassProber(BaseScanner):
                                 f"Pattern matched: {pattern}"
                             ),
                         )
+                        # Yalnız komut ÇIKTISI (Critical) parametreyi kapatır; Medium
+                        # (shell hata sızıntısı) sonrası daha güçlü kanıt aranmaya devam.
+                        confirmed = sev == "Critical"
                         break
 
 
@@ -947,7 +953,10 @@ class CMDiCommandSeparatorFuzzer(BaseScanner):
         baseline_text = (baseline_resp.text or "") if baseline_resp else ""
 
         for param_name, original_value in params:
+            confirmed = False
             for payload, technique in self._SEPARATOR_PAYLOADS:
+                if confirmed:
+                    break  # parametre doğrulandı — kalan ayırıcılar boşa istek
                 injected_value = original_value + payload
                 new_qs = [(p, injected_value if p == param_name else v) for p, v in params]
                 t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
@@ -972,6 +981,7 @@ class CMDiCommandSeparatorFuzzer(BaseScanner):
                                 f"Pattern matched: {pattern}"
                             ),
                         )
+                        confirmed = True
                         break
 
 

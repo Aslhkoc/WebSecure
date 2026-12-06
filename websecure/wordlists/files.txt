@@ -678,3 +678,13 @@ db.sqlite3
 # misc
 .dockercfg
 gcp-key.json
+# ── [v2026-12] EKSİK YÜKSEK-DEĞERLİ DOSYALAR (kapsam denetimi) ──
+.hg/requires
+.docker/config.json
+.github/workflows/ci.yml
+.bash_history
+.zsh_history
+wp-content/debug.log
+logs/laravel.log
+adminer.php
+nginx.conf

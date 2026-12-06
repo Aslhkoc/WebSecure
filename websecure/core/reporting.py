@@ -676,7 +676,9 @@ def _normalize_item(item: Any) -> Dict[str, Any]:
 # sonraki taramada doğru kategoriye eşleşip öncelikli denensin.
 _LEARNABLE_BUCKETS = frozenset({
     "sqli", "xss", "ssti", "lfi", "cmdi", "rce", "nosqli",
-    "ssrf", "xxe", "open_redirect", "redirect", "graphql",
+    "ssrf", "xxe", "open_redirect", "redirect",
+    # graphql YOK: o bucket'ın payload'ı keşif sorgusudur (introspection vb.),
+    # doğrulanmış enjeksiyon değil — eskiden tüm graphql.txt learned'a kopyalanıyordu.
 })
 
 
@@ -933,13 +935,19 @@ def add_result(bucket: str, item: Any) -> None:
     # (kilit dışında — dosya I/O'su kilidi tutmasın). config.fuzz.learning.enabled
     # kapalıysa record_learned_payload no-op'tur. Sonraki taramalarda get_payloads
     # bu payload'ı listenin başına ekleyip öncelikli dener.
+    # Yalnız güveni düşük OLMAYAN bulgular öğrenilir: düşük güvenli (doğrulanmamış)
+    # bir FP'nin payload'ı öğrenilirse sonraki her taramada başa alınıp aynı FP'yi
+    # tekrar üretir. Payload ham geçirilir (dict → JSON; eskiden str(dict) repr).
     try:
         _pl = safe_it.get("payload")
         _sev = safe_it.get("severity")
+        _conf = str(safe_it.get("confidence") or "").lower()
         if (_pl and bucket in _LEARNABLE_BUCKETS
-                and _sev in ("Critical", "High", "Medium")):
+                and _sev in ("Critical", "High", "Medium")
+                and _conf not in ("low", "tentative")
+                and safe_it.get("verified") is not False):
             from websecure.core.payloads import record_learned_payload as _rlp
-            _rlp(bucket, str(_pl))
+            _rlp(bucket, _pl)
     except Exception:
         pass
 
@@ -2609,7 +2617,7 @@ def summarize_by_severity(results: Dict) -> Dict[str, int]:
 _NON_FINDING_BUCKETS: frozenset = frozenset({
     "endpoints", "charts", "meta", "sitemap", "tech_stack", "crawl_map",
     "forms_meta", "open_ports", "ports", "payload_metrics", "metrics",
-    "owasp_mapping", "compliance_report", "egress_health", "_rate_controller",
+    "owasp_mapping", "compliance_report", "egress_health", "_rate_controller",  # eski checkpoint uyumu
     "phase_timings", "endpoint_counts", "endpoint_fingerprints",
     "discovered_params", "param_candidates", "assets", "ws_endpoints",
     "js_endpoints", "api_endpoints", "sse_endpoints", "graphql_hints",

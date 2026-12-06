@@ -416,6 +416,18 @@ def load_external_payloads(
         pats = (sec.get(category) or []) if isinstance(sec, dict) else []
         items.extend(_glob_many(root, pats))
 
+    # Öğrenilmiş (önceki taramalarda DOĞRULANMIŞ) payload'lar listenin BAŞINA:
+    # cmdi/ssti/nosqli/ssrf/xxe/lfi/open_redirect listelerini import anında bu
+    # fonksiyonla kurar; öğrenme eskiden yalnız get_payloads'ta (xss/sqli) okunuyordu
+    # → diğer kategorilerde döngü yazıyor ama hiç okumuyordu.
+    if items:
+        try:
+            learned = load_learned_payloads(category)
+        except Exception:
+            learned = []
+        if learned:
+            items = list(learned) + items
+
     # trim & dedup
     maxn = pl_cfg.get("max_per_category", os.getenv("WS_PAYLOADS_MAX", "500"))
     maxn = int(str(maxn)) if str(maxn).strip().isdigit() else 500
@@ -454,17 +466,76 @@ def _learning_cfg() -> dict:
 
 
 def _learned_file_path() -> Path:
+    """Öğrenilen payload'ların YAZILDIĞI dosya.
+
+    Varsayılan kullanıcı veri dizinidir (paths.user_data_dir()/learned.txt):
+    eskiden paket içindeki wordlists/learned.txt'ye yazılıyordu → (a) her tarama
+    git'te izlenen dosyayı kirletiyordu, (b) dondurulmuş exe'de _MEIPASS geçici/
+    salt-okunur olduğundan öğrenilen her şey kapanışta kayboluyordu.
+    ``fuzz.learning.learned_words_file`` verilirse o kullanılır (göreli → proje kökü).
+    """
     lc = _learning_cfg()
     p = lc.get("learned_words_file")
-    if p:
+    if p and str(p).strip():
         try:
-            pp = Path(str(p))
+            pp = Path(str(p).strip()).expanduser()
             if not pp.is_absolute():
                 pp = _get_package_root() / pp
             return pp
         except Exception:
             pass
-    return _bundled_wordlists_root() / "learned.txt"
+    try:
+        from websecure.core.paths import user_data_dir
+        return user_data_dir() / "learned.txt"
+    except Exception:
+        return _bundled_wordlists_root() / "learned.txt"
+
+
+def _learned_read_paths() -> list[Path]:
+    """Okunan dosyalar: paketle gelen salt-okunur tohum + yazılabilir kullanıcı dosyası."""
+    seed = _bundled_wordlists_root() / "learned.txt"
+    user = _learned_file_path()
+    out = [seed]
+    try:
+        if user.resolve() != seed.resolve():
+            out.append(user)
+    except OSError:
+        out.append(user)
+    return out
+
+
+# Tek-kullanımlık OAST/collaborator alt alan adları (ör. ``zb8wl5lr.oast.me``).
+# Öğrenilen payload'da bu host'lar KALIRSA sonraki taramalar süresi dolmuş/başka
+# birine ait bir callback adresine istek atar (doğrulanamaz + veri sızıntısı).
+_OAST_HOST_RE = re.compile(
+    r"\b(?:[a-z0-9-]+\.)+(?:oast\.(?:me|pro|fun|live|site|online)|interact\.sh|"
+    r"oastify\.com|burpcollaborator\.net|requestbin\.net|ssrf-xxe-wsp\.invalid|oob\.invalid)\b",
+    re.I,
+)
+
+
+def _normalize_learned_payload(payload: Any) -> str | None:
+    """Kaydedilecek payload'ı satır-tabanlı, yeniden kullanılabilir biçime getirir.
+
+    - dict/list (GraphQL gövdesi vb.) → JSON (eskiden ``str(dict)`` Python repr'i
+      yazılıyordu: ne JSON ne de sorgu olarak yeniden kullanılabiliyordu).
+    - Canlı/eski OAST host'ları → kanonik ``{{OOB}}`` token'ı.
+    - Çok satırlı payload kaydedilmez: dosya satır başına bir payload tutar, satır
+      sonu dosyayı bozar ve payload'ı ikiye böler.
+    """
+    if isinstance(payload, (dict, list)):
+        try:
+            payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            return None
+    s = str(payload or "").strip()
+    if not s or len(s) > 2048 or "\n" in s or "\r" in s:
+        return None
+    active = get_active_oob_domain()
+    if active and active in s:
+        s = s.replace(active, OOB_TOKEN)
+    s = _OAST_HOST_RE.sub(OOB_TOKEN, s)
+    return s
 
 
 def _read_learned_all() -> dict[str, list[str]]:
@@ -472,9 +543,10 @@ def _read_learned_all() -> dict[str, list[str]]:
     if _LEARNED_CACHE is not None:
         return _LEARNED_CACHE
     out: dict[str, list[str]] = {}
-    path = _learned_file_path()
-    try:
-        if path.exists() and path.is_file():
+    for path in _learned_read_paths():
+        try:
+            if not (path.exists() and path.is_file()):
+                continue
             for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
                 s = line.strip()
                 if not s or s.startswith("#"):
@@ -484,10 +556,12 @@ def _read_learned_all() -> dict[str, list[str]]:
                     cat, pl = cat.strip().lower(), pl.strip()
                 else:
                     cat, pl = "generic", s
-                if pl:
+                # Eski sürümlerin yazdığı tek-kullanımlık OAST host'larını da normalize et
+                pl = _OAST_HOST_RE.sub(OOB_TOKEN, pl) if pl else pl
+                if pl and pl not in out.get(cat, ()):
                     out.setdefault(cat, []).append(pl)
-    except Exception as e:
-        _logger.debug("[payloads] learned.txt okunamadı: %r", e)
+        except Exception as e:
+            _logger.debug("[payloads] learned dosyası okunamadı (%s): %r", path, e)
     _LEARNED_CACHE = out
     return out
 
@@ -498,15 +572,15 @@ def load_learned_payloads(category: str) -> list[str]:
     return list(_read_learned_all().get(category, []))
 
 
-def record_learned_payload(category: str, payload: str) -> bool:
+def record_learned_payload(category: str, payload: Any) -> bool:
     """Onaylanmış bir payload'ı learned.txt'ye ekler (config.fuzz.learning.enabled ise).
     Aynı (kategori,payload) zaten varsa tekrar eklemez. Eklendiyse True döner."""
     lc = _learning_cfg()
     if not bool(lc.get("enabled", False)):
         return False
     category = (category or "").lower().strip()
-    payload = (payload or "").strip()
-    if not category or not payload or len(payload) > 2048:
+    payload = _normalize_learned_payload(payload)
+    if not category or not payload:
         return False
     with _LEARNED_LOCK:
         existing = _read_learned_all()
