@@ -1203,7 +1203,11 @@ def _smart_request(self, method, url, **kwargs):
                 record_timing_ms(_rt_ms, _st)
                 # Feed the outcome to the AIMD controller (drives the global cap).
                 if _gate is not None:
-                    _gate.record(_rt_ms, (_st >= 500 or _st in (429, 503)), _st)
+                    # Yük sinyali yalnız geçici altyapı yanıtlarıdır (429/502/503/504).
+                    # 500 = uygulamanın PAYLOAD'a yanıtı (SQL/şablon hatası): enjeksiyon
+                    # fazları rutin üretir; eskiden >%30 hata oranı küresel kapıyı
+                    # min_c=1'e çökertip TÜM fazları (keşif dahil) seri hale getiriyordu.
+                    _gate.record(_rt_ms, _st in TRANSIENT_RETRY_STATUSES, _st)
             except Exception as _mx:
                 _logger.debug(f"[HTTP] metrics record failed: {_mx!r}")
 
@@ -1213,7 +1217,14 @@ def _smart_request(self, method, url, **kwargs):
             # "target unreachable" streak so a transient blip never alarms.
             note_target_response()
 
-            if status in (403, 429):
+            # Yalnız GERÇEK blok (429/Retry-After, WAF challenge, CAPTCHA) yeniden
+            # denenir. Düz 401/403 (auth_required) bir İÇERİK sonucudur (/.env,
+            # /admin) — eskiden her 403 3×(rotasyon|5s uyku)+4 istek harcıyordu;
+            # keşif fazı 403 veren yollarda boşta bekleyip bütçesini tüketiyordu.
+            # 403 yoğunluğu (gerçek ban) circuit breaker'ın 403-oranı eşiğindedir.
+            if status in (403, 429) and classify_access_block(
+                status, resp.headers, resp.text if status == 403 else ""
+            ) != "auth_required":
                 _logger.debug(f"[Autopilot] Block detected ({status}) on attempt {attempt}/{max_retries + 1}…")
                 # Live monitor: ban detected
                 try:
