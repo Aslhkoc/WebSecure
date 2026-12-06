@@ -25,6 +25,27 @@ from websecure.scanners.base import BaseScanner
 _logger = logging.getLogger(__name__)
 
 
+def _new_browser_loop() -> asyncio.AbstractEventLoop:
+    """Tarayıcı aşamaları için olay döngüsü.
+
+    Bütçe dolunca _within_deadline bir sayfa işlemini iptal eder; tarayıcı kapanırken
+    Playwright'ın içindeki sahipsiz future TargetClosedError ile biter ve asyncio
+    bunu "Future exception was never retrieved" ERROR'u olarak basıyordu. Bu
+    BEKLENEN kapanış gürültüsü debug'a indirilir; diğer tüm hatalar aynen raporlanır.
+    """
+    loop = asyncio.new_event_loop()
+
+    def _handler(lp, context):
+        exc = context.get("exception")
+        if exc is not None and type(exc).__name__ == "TargetClosedError":
+            _logger.debug("[dom_xss] Kapanışta iptal edilen sayfa işlemi: %r", exc)
+            return
+        lp.default_exception_handler(context)
+
+    loop.set_exception_handler(_handler)
+    return loop
+
+
 async def _within_deadline(coro, deadline: Optional[float]) -> bool:
     """coro'yu kalan bütçeyle sınırla. Bütçe bittiyse False (çağıran döngüyü keser).
 
@@ -149,7 +170,7 @@ class DOMXSSScanner(BaseScanner):
         endpoints = kwargs.get("endpoints") or [target]
         self._deadline = time.monotonic() + self._SCAN_BUDGET_S
         try:
-            loop = asyncio.new_event_loop()
+            loop = _new_browser_loop()
             loop.run_until_complete(self._async_scan_all(endpoints))
             loop.close()
         except Exception as exc:
@@ -801,7 +822,7 @@ class DOMXSSMonkeyPatchProber(BaseScanner):
         endpoints = kwargs.get("endpoints") or [target]
         self._deadline = kwargs.get("deadline")
         try:
-            loop = asyncio.new_event_loop()
+            loop = _new_browser_loop()
             loop.run_until_complete(self._async_run(endpoints))
             loop.close()
         except Exception as exc:
@@ -948,7 +969,7 @@ class PostMessageInterceptionProber(BaseScanner):
         endpoints = kwargs.get("endpoints") or [target]
         self._deadline = kwargs.get("deadline")
         try:
-            loop = asyncio.new_event_loop()
+            loop = _new_browser_loop()
             loop.run_until_complete(self._async_run(endpoints))
             loop.close()
         except Exception as exc:
@@ -1196,7 +1217,7 @@ class StoredXSSCorrelator:
             _logger.warning("[StoredXSSCorrelator] Playwright not available — skipping")
             return []
         try:
-            loop = asyncio.new_event_loop()
+            loop = _new_browser_loop()
             result = loop.run_until_complete(
                 self._async_correlate(write_endpoints, read_endpoints, session)
             )

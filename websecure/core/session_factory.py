@@ -267,7 +267,7 @@ def _setup_session_from_config(config: dict):
         if backoff < 0.0:
             backoff = 0.0
 
-        status_list = _to_int_list(cfg.get("retry_status_forcelist"), [429, 500, 502, 503, 504])
+        status_list = _to_int_list(cfg.get("retry_status_forcelist"), [429, 502, 503, 504])  # 500 = saldırı sinyali, yeniden denenmez
         allowed = cfg.get("retry_allowed_methods")
         allowed_methods = _to_upper_methods(allowed, ["HEAD", "GET", "OPTIONS"])
 

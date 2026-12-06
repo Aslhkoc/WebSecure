@@ -633,8 +633,6 @@ _IDENTITY_POOLS = {
 _HTTP_POLICY = {
     "phase_profiles": {},
     "rate_limit": {
-        "min_rps": 1,
-        "backoff_multiplier": 0.5,
         "recover_step": 1,
         "canary_interval_seconds": 15,
         "respect_retry_after": True
@@ -668,7 +666,43 @@ except ImportError:
     class _CircuitBreakerTripped(Exception): pass
 # ---- /Circuit Breaker ----
 
-_CURRENT_RPS = contextvars.ContextVar("CURRENT_RPS", default=2)
+# Thread başına istek hızı (SmartSession._smart_request her gönderimden önce
+# 1/rps uyur). Taban hız MODÜL düzeyindedir: ContextVar varsayılanı faz/işçi
+# thread'lerine miras KALMAZ — eski sabit `default=2` bu yüzden profilden
+# bağımsız her thread'i 2 istek/sn'ye (istek başına ~0.5 sn) kilitliyordu
+# (anti_blocking.http.rps config-ghost'tu). ContextVar yalnız faz-profili
+# (http.phase_profiles.<faz>.initial_rps/max_rps) override'ını taşır.
+_DEFAULT_BASE_RPS: float = 10.0
+_BASE_RPS: float = _DEFAULT_BASE_RPS
+_CURRENT_RPS = contextvars.ContextVar("CURRENT_RPS", default=None)
+
+
+def configure_request_rate(cfg: Mapping[str, Any] | None) -> float:
+    """Profil uygulanmış SON config'ten thread başına taban hızı çöz.
+
+    Öncelik: ``anti_blocking.http.rps`` (scan_profile her profilde yazar:
+    stealth 1, aggressive 15) → ``network.rate_limits.default_rps`` → 10.
+    """
+    global _BASE_RPS
+    c = cfg if isinstance(cfg, Mapping) else {}
+    candidates = (
+        ((c.get("anti_blocking") or {}).get("http") or {}).get("rps"),
+        ((c.get("network") or {}).get("rate_limits") or {}).get("default_rps"),
+    )
+    rps = _DEFAULT_BASE_RPS
+    for cand in candidates:
+        val = _to_float(cand, None)
+        if val is not None and val > 0:
+            rps = val
+            break
+    _BASE_RPS = max(0.1, float(rps))
+    return _BASE_RPS
+
+
+def _current_rps() -> float:
+    override = _CURRENT_RPS.get()
+    return float(override) if override else _BASE_RPS
+
 _LAST_IDENTITY = contextvars.ContextVar("LAST_IDENTITY", default=None)
 _LAST_CANARY_TS = 0.0
 _LAST_CANARY_TS_LOCK = threading.Lock()
@@ -803,8 +837,8 @@ def set_active_phase(name: str) -> None:
     clear_phase_abandoned(name)
     ACTIVE_PHASE.set(name)
     prof = _HTTP_POLICY["phase_profiles"].get(name, {})
-    rps = int(prof.get("initial_rps", _CURRENT_RPS.get()))
-    _CURRENT_RPS.set(max(1, rps))
+    initial = _to_float(prof.get("initial_rps"), None)
+    _CURRENT_RPS.set(max(0.1, initial) if initial else None)
 
 def install_http_phase_policies(cfg: dict) -> None:
     http_cfg = cfg.get("http", {}) if isinstance(cfg, dict) else {}
@@ -958,8 +992,7 @@ def _respect_idempotent_first(phase: str, method: str, post_ratio_ok: bool) -> b
 
 
 def _sleep_for_rps():
-    rps = max(1, int(_CURRENT_RPS.get()))
-    base = 1.0 / float(rps)
+    base = 1.0 / _current_rps()
     # ±30% jitter: trafik deseni insan gibi görünsün
     jitter = base * random.uniform(-0.30, 0.30)
     time.sleep(max(0.0, base + jitter))
@@ -1042,9 +1075,9 @@ def _maybe_recover_from_backoff() -> None:
         if now - _LAST_CANARY_TS < canary_gap:
             return
         _LAST_CANARY_TS = now
-    rps = int(_CURRENT_RPS.get())
+    rps = _current_rps()
     prof = _HTTP_POLICY["phase_profiles"].get(ACTIVE_PHASE.get(), {})
-    max_rps = int(prof.get("max_rps", rps))
+    max_rps = _to_float(prof.get("max_rps"), None) or rps
     step = int(_HTTP_POLICY["rate_limit"]["recover_step"])
     if rps < max_rps:
         _CURRENT_RPS.set(min(max_rps, rps + max(1, step)))
@@ -1801,12 +1834,19 @@ class UnifiedResponse:
 # Retry Politikası
 # ---------------------------------------------------------------------------
 
+# Yalnız geçici altyapı yanıtları yeniden denenir. 500 BİLİNÇLİ OLARAK yok:
+# tarayıcıda 500 bir saldırı sinyalidir (SQL/şablon hatası) — yeniden denemek
+# istek sayısını katlar, urllib3 raise_on_status ile de yanıtı RetryError'a
+# çevirip tarayıcıdan gizler.
+TRANSIENT_RETRY_STATUSES: tuple[int, ...] = (429, 502, 503, 504)
+
+
 @dataclass
 class RetryPolicy:
     total: int = 2
     base_backoff: float = 0.4
     max_backoff: float = 10.0
-    status_forcelist: tuple[int, ...] = (429, 500, 502, 503, 504)
+    status_forcelist: tuple[int, ...] = TRANSIENT_RETRY_STATUSES
     allowed_methods: frozenset[str] = IDEMPOTENT_DEFAULT
     jitter: bool = True
     respect_retry_after_header: bool = True
@@ -2144,7 +2184,7 @@ class HttpClient:
             total=int(http_cfg.get("retries", 2)),
             base_backoff=float(http_cfg.get("backoff_factor", 0.4)),
             max_backoff=float(http_cfg.get("max_backoff", 10.0)),
-            status_forcelist=tuple(http_cfg.get("status_forcelist", (429, 500, 502, 503, 504))),
+            status_forcelist=tuple(http_cfg.get("status_forcelist", TRANSIENT_RETRY_STATUSES)),
             allowed_methods=allowed,
             jitter=bool(http_cfg.get("jitter", True)),
         )
@@ -2197,16 +2237,6 @@ class HttpClient:
         # Kimliksiz mod idempotent kısıtı
         kz = self.cfg.get("kimliksiz_mod") or {}
         self._kimliksiz_idempotent = bool(kz.get("idempotent_only", False))
-
-    @staticmethod
-    def _build_urllib3_retry(http_cfg: Mapping[str, Any]) -> Urllib3Retry:
-        allowed = set(http_cfg.get("retry_allowed_methods", list(IDEMPOTENT_DEFAULT)))
-        return Urllib3Retry(
-            total=int(http_cfg.get("retries", 2)),
-            backoff_factor=float(http_cfg.get("backoff_factor", 0.4)),
-            status_forcelist=tuple(http_cfg.get("status_forcelist", (429, 500, 502, 503, 504))),
-            allowed_methods=allowed,
-        )
 
     # ----- pacing -----
     def _pace_before(self, method: str = "GET") -> None:
@@ -2593,8 +2623,9 @@ def hardened_session(cfg: Optional[Mapping[str, Any]] = None) -> requests.Sessio
         retry = Urllib3Retry(
             total=3,
             backoff_factor=0.5,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=["GET", "POST", "HEAD", "OPTIONS"]
+            status_forcelist=TRANSIENT_RETRY_STATUSES,
+            allowed_methods=["GET", "POST", "HEAD", "OPTIONS"],
+            raise_on_status=False,  # tükenince son yanıtı döndür, RetryError fırlatma
         )
         # Use larger pool sizes to prevent "Connection pool full" warnings under Tor/concurrent scans
         adapter = HTTPAdapter(max_retries=retry, pool_connections=100, pool_maxsize=100)

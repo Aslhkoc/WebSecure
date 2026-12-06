@@ -38,14 +38,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from websecure.core import paths as _paths
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Proje kökleri
 # ---------------------------------------------------------------------------
 
-_PKG_ROOT = Path(__file__).resolve().parent.parent.parent
-_DATA_DIR = _PKG_ROOT / "websecure" / "data"
+# Kullanıcı katmanı (harici CVE DB + WordlistUpdater indirmeleri) — YAZILABİLİR
+# olmalı: dondurulmuş exe'de paket dizini (_MEIPASS) salt-okunur/geçicidir, bu
+# yüzden kanonik paths.py üzerinden çözülür (kaynak modda websecure/data).
+_DATA_DIR = (_paths.user_data_dir() / "data") if _paths.is_frozen() else (_paths.package_root() / "data")
 _SCORE_DB_PATH = Path.home() / ".websecure" / "payload_scores.json"
 _CVE_PAYLOAD_PATH = _DATA_DIR / "cve_payloads.json"
 

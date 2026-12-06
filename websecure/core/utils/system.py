@@ -37,6 +37,9 @@ def setup_logging(level: str = "INFO", log_file: str = None):
     # Bunlar kullanıcı için eyleme dönük değil (uygulama nihai sonucu zaten
     # loglar); retry telemetrisini ERROR'a çekerek seli kes, gerçek hataları tut.
     logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
+    # main.py `logger = setup_logging(...)` ile alıp ctx.logger olarak tarama
+    # bağlamına veriyor; eskiden None dönüyordu (ctx.logger.info → AttributeError).
+    return logging.getLogger("websecure")
 
 # ========================== WebDriver ==========================
 # Açılan her WebDriver'ı merkezî olarak izle ve interpreter çıkışında GARANTİ

@@ -291,23 +291,32 @@ class OpenRedirectScanner(BaseScanner):
         # kalır; MAX_PROBE_REQUESTS bütçesi ilk path'te (/login: 15 param × 20 payload
         # = 300 > 120) dolduğundan /redirect probe fazında HİÇ denenmez → gerçek open
         # redirect yalnız FP-üreten chain dallarına kalırdı.
-        crawler_tasks: List[Tuple] = []
+        # (yol, param) başına TEK grup: /redirect?url=/home ile /redirect?url=test
+        # aynı enjeksiyon noktasıdır. Grup ilk doğrulanan payload'da durur — eskiden
+        # her başarılı payload ayrı bulgu oluyordu (tek açık için ~180 rapor/istek).
+        groups: Dict[Tuple[str, str], List[Tuple]] = {}
         candidate_urls = [base_url] + [u for u in (urls or []) if u != base_url]
         for url in candidate_urls:
+            pu = urlparse(url)
             for param in _find_redirect_params(url):
+                gkey = (f"{pu.netloc}{pu.path}", param)
+                if gkey in groups:
+                    continue
+                groups[gkey] = []
                 for payload in _PAYLOADS:
-                    key = f"{url}|{param}|{payload}"
-                    if key not in tested:
-                        tested.add(key)
-                        test_url = self.inject_param(url, param, payload)
-                        crawler_tasks.append((test_url, param, payload, url))
+                    tested.add(f"{url}|{param}|{payload}")
+                    test_url = self.inject_param(url, param, payload)
+                    groups[gkey].append((test_url, param, payload, url))
 
-        if crawler_tasks:
+        reported: Set[Tuple[str, str]] = set()   # bulgu VERMİŞ (yol, param) grupları
+        for gkey, tasks in groups.items():
             hits = self.run_parallel_probes(
-                self._probe_task, crawler_tasks,
-                max_workers=MAX_WORKERS, stop_on_first=False,
+                self._probe_task, tasks,
+                max_workers=MAX_WORKERS, stop_on_first=True,
             )
-            for hit in hits:
+            if hits:
+                reported.add(gkey)
+            for hit in hits[:1]:
                 extra = hit.pop("extra", None)
                 self.report_finding(**hit, extra=extra)
                 findings.append(hit)
@@ -346,7 +355,10 @@ class OpenRedirectScanner(BaseScanner):
             try:
                 for f in as_completed(futures, timeout=PROBE_PHASE_TIMEOUT):
                     result = f.result()
-                    if result:
+                    rkey = (urlparse(result["url"]).netloc + urlparse(result["url"]).path,
+                            result["param"]) if result else None
+                    if result and rkey not in reported:
+                        reported.add(rkey)
                         extra = result.pop("extra", None)
                         self.report_finding(**result, extra=extra)
                         findings.append(result)

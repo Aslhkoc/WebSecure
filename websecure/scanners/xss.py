@@ -1619,6 +1619,17 @@ class XSSToATOChain:
             ss = parse_storage_str(raw.get("ss", ""))
             origin = raw.get("u", xss_url)
 
+            # Callback = JS GERÇEKTEN çalıştı; ama çalınacak oturum verisi yoksa
+            # (çerezsiz / HttpOnly, boş storage) "session yakalandı" DEĞİLDİR.
+            # Eskiden boş oturum 'sessions' kovasına yazılıp raporda sahte ATO gibi
+            # görünüyordu.
+            if not (cookies or ls or ss):
+                logger.info(
+                    f"[ATO] XSS yürütmesi doğrulandı (callback geldi) ama çalınacak oturum "
+                    f"verisi yok (çerez yok/HttpOnly, storage boş) — {xss_url} param={param}"
+                )
+                return None
+
             # Session oluştur
             sess = CapturedSession(
                 token=token,

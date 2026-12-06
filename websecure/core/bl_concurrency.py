@@ -1,5 +1,5 @@
 from __future__ import annotations
-from websecure.core.http import hardened_session
+from websecure.core.http import TRANSIENT_RETRY_STATUSES, hardened_session
 import asyncio
 import hashlib
 import logging
@@ -202,7 +202,7 @@ class AsyncRateGate:
 @dataclass
 class RetryPolicy:
     retry_max: int = 1
-    retry_for: Tuple[int, ...] = (429, 500, 502, 503, 504)
+    retry_for: Tuple[int, ...] = TRANSIENT_RETRY_STATUSES  # 500 = yarış sinyali, yeniden denenmez
     backoff_factor: float = 0.5  # saniye
     jitter_ms: int = 5
     respect_retry_after: bool = True
@@ -565,7 +565,7 @@ def run_race_conditions(session: requests.Session, base_url: str, cfg: Dict[str,
         retry_cfg = test.get("retry") or {}
         policy = RetryPolicy(
             retry_max=int(retry_cfg.get("max", 1)),
-            retry_for=tuple(int(x) for x in (retry_cfg.get("for") or (429, 500, 502, 503, 504))),
+            retry_for=tuple(int(x) for x in (retry_cfg.get("for") or TRANSIENT_RETRY_STATUSES)),
             backoff_factor=float(retry_cfg.get("backoff_factor", 0.5)),
             jitter_ms=int(retry_cfg.get("jitter_ms", jitter_ms)),
             respect_retry_after=bool(retry_cfg.get("respect_retry_after", True)),

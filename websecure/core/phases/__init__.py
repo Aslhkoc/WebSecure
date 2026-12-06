@@ -7628,8 +7628,11 @@ def run(target, cfg, *, session=None, debug=False, event_cb=None):
     Aksi halde çağıran süreç kapanırken hâlâ istek atan daemon thread'ler stdout
     kilidinde çöküp başarılı taramayı sıfırdan farklı çıkış koduyla bitirir.
     """
-    from websecure.core.http import clear_scan_over, signal_scan_over
+    from websecure.core.http import clear_scan_over, configure_request_rate, signal_scan_over
     clear_scan_over()            # aynı süreçte ardışık taramalar (run_many)
+    # Profil uygulanmış SON config'ten istek hızı (main'de profil, HTTP politika
+    # kurulumundan SONRA seçilir → hız burada, config kesinleşince çözülür).
+    configure_request_rate(cfg)
     ctx = _build_ctx(target, cfg, session=session, debug=debug)
     _ensure_session(ctx)
     try:
