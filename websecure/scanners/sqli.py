@@ -88,6 +88,10 @@ class SQLInjectionScanner(BaseScanner):
         # Plan B: Nessus-style response behaviour analysis + statistical timing
         self._rba = ResponseBehaviorAnalyzer(self.session)
         self._timing = TimingAnalyzer(self.session, baseline_n=4)
+        # İşbirlikçi süre sınırı (time.monotonic tabanlı mutlak an; None = sınırsız).
+        # Faz watchdog'u fazı ZORLA terk etmeden ÖNCE tarayıcı kendi bitirsin:
+        # gerçek uçlar + formlar önce, pahalı ek alt-taramalar kalan sürede.
+        self._deadline: Optional[float] = None
 
     def _load_payloads(self) -> List[str]:
         """Loads SQLi payloads. Falls back to built-in list if wordlist unavailable."""
@@ -614,9 +618,24 @@ class SQLInjectionScanner(BaseScanner):
             return False
         return hits >= min_hits
 
+    def _time_up(self, reserve: float = 0.0) -> bool:
+        """Süre sınırı (reserve sn önceden) doldu mu? Sınır yoksa hep False."""
+        return self._deadline is not None and time.monotonic() + reserve >= self._deadline
+
     def run(self, url, **kwargs):
         urls = url if isinstance(url, list) else [url]
-        for u in urls:
+        _dl = kwargs.get("deadline")
+        self._deadline = float(_dl) if isinstance(_dl, (int, float)) else None
+        # Formlar (login/arama POST gövdeleri) çoğu hedefte en değerli SQLi yüzeyidir;
+        # URL taraması bütçeyi tüketip formları AÇ bırakmasın → sürenin ~%35'i ayrılır.
+        _form_reserve = 0.0
+        if self._deadline is not None:
+            _form_reserve = max(0.0, (self._deadline - time.monotonic()) * 0.35)
+        for i, u in enumerate(urls):
+            if self._time_up(reserve=_form_reserve):
+                logger.info("[SQLi] Süre bütçesi: %d/%d URL tarandı, kalanlar atlandı "
+                            "(öncelik sırası korunarak)", i, len(urls))
+                break
             self.scan_url(u)
         # CMDi burada DEĞİL — kendi `cmdi` fazı (CmdiScanner) tek kaynaktır.
 
@@ -630,20 +649,24 @@ class SQLInjectionScanner(BaseScanner):
                 all_forms.extend(f for f in page["forms"] if isinstance(f, dict))
             elif "action" in page or "inputs" in page:
                 all_forms.append(page)
-        if all_forms:
+        if all_forms and not self._time_up():
             self.scan_forms(all_forms)
 
         # --- Adım 3 eklentileri: OOB / Stacked / Adaptive / SQLMap ---------
-        self._run_oob_phase(urls)
-        self._run_stacked_query_phase(urls)
-        self._run_adaptive_scan(urls)
-
         # --- Adım 4: Second-order & Stored SQLi probing ----------------------
-        self._run_second_order_phase(urls)
-        self._run_stored_sqli_phase(urls)
+        # Her alt-tarama kalan süreyi kendi döngüsünde de kontrol eder.
+        for _extra in (self._run_oob_phase, self._run_stacked_query_phase,
+                       self._run_adaptive_scan, self._run_second_order_phase,
+                       self._run_stored_sqli_phase):
+            if self._time_up():
+                logger.info("[SQLi] Süre bütçesi doldu — ek alt-taramalar atlandı")
+                return
+            _extra(urls)
 
         # --- XPath Injection & ReDoS ----------------------------------------
         for u in urls:
+            if self._time_up():
+                return
             self._run_xpath_injection(u)
             self._run_redos(u)
 
@@ -1054,6 +1077,9 @@ class SQLInjectionScanner(BaseScanner):
     def scan_forms(self, forms: List[Dict]):
         logger.info(f"[SQLi] Scanning {len(forms)} forms...")
         for form in forms:
+            if self._time_up():
+                logger.info("[SQLi] Süre bütçesi doldu — kalan formlar atlandı")
+                break
             action = form.get("action")
             method = (form.get("method") or "GET").upper()
             inputs = form.get("inputs", [])
@@ -1350,6 +1376,8 @@ class SQLInjectionScanner(BaseScanner):
 
         prober = OOBSQLiProber()
         for url in urls:
+            if self._time_up():
+                return
             parsed = urlparse(url)
             for param, _ in parse_qsl(parsed.query):
                 sent = prober.probe(url, param, self.session, self.inject_param, oob_host)
@@ -1372,6 +1400,8 @@ class SQLInjectionScanner(BaseScanner):
         """Stacked query (multi-statement) tespiti — time-based cross-validation."""
         prober = StackedQueryProber()
         for url in urls:
+            if self._time_up():
+                return
             parsed = urlparse(url)
             params = parse_qsl(parsed.query)
             if not params:
@@ -1421,6 +1451,8 @@ class SQLInjectionScanner(BaseScanner):
         """WAF-aware adaptive scanning: polyglot payloads + variant mutation."""
         mutator = AdaptivePayloadMutator()
         for url in urls:
+            if self._time_up():
+                return
             parsed = urlparse(url)
             params = parse_qsl(parsed.query)
             if not params:
@@ -1467,6 +1499,8 @@ class SQLInjectionScanner(BaseScanner):
             return
         prober = SecondOrderSQLiProber()
         for i, write_url in enumerate(urls):
+            if self._time_up():
+                return
             parsed = urlparse(write_url)
             params = parse_qsl(parsed.query)
             if not params:
@@ -1514,6 +1548,8 @@ class SQLInjectionScanner(BaseScanner):
             return
         prober = StoredSQLiProber()
         for i, write_url in enumerate(urls):
+            if self._time_up():
+                return
             parsed = urlparse(write_url)
             params = parse_qsl(parsed.query)
             if not params:
@@ -1547,7 +1583,7 @@ class SQLInjectionScanner(BaseScanner):
 
 def run(url, session=None, results=None, debug=False, **kwargs):
     scanner = SQLInjectionScanner(session, results, debug)
-    scanner.run(url)
+    scanner.run(url, deadline=kwargs.get("deadline"))
 
 
 # =============================================================================

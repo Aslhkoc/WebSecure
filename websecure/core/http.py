@@ -2612,7 +2612,20 @@ def hardened_session(cfg: Optional[Mapping[str, Any]] = None) -> requests.Sessio
     if WAFBypassAdapter and c.get("waf", {}).get("enabled"):
         # Mount WAFBypassAdapter on a SmartSession (preserves circuit-breaker + identity rotation)
         s = SmartSession()
-        adapter = WAFBypassAdapter()
+        # Retry + havuz, WAF'sız dal ile aynı: varsayılan HTTPAdapter havuzu 10'luk
+        # ve retry'sız → eşzamanlı fazlarda "Connection pool is full" + geçici
+        # 502/503/504'te kayıp istek (keşif sayfası düşüyordu).
+        adapter = WAFBypassAdapter(
+            max_retries=Urllib3Retry(
+                total=3,
+                backoff_factor=0.5,
+                status_forcelist=TRANSIENT_RETRY_STATUSES,
+                allowed_methods=["GET", "POST", "HEAD", "OPTIONS"],
+                raise_on_status=False,
+            ),
+            pool_connections=100,
+            pool_maxsize=100,
+        )
         s.mount("https://", adapter)
         s.mount("http://", adapter)
         # Add basic headers

@@ -182,8 +182,15 @@ class WAFBypassAdapter(HTTPAdapter):
             elif self._get_flag("_bypass_case"):
                 path = _case_randomize_path(path)
 
-            # 3d. Structural obfuscation — round-robin through all tactics
-            elif random.random() < 0.2 and path.startswith("/"):
+            # 3d. Structural obfuscation — round-robin through all tactics.
+            # YALNIZ özel bypass oturumunda (WAFBypassSession → session_ref var).
+            # hardened_session() bu adapter'ı session_ref'siz bağlar (waf.enabled
+            # config varsayılanı) → eskiden HER isteğin ~%20'si rastgele
+            # '/./x', 'x;.css', 'x%00.html' oluyordu: WAF olmayan hedefte 404 →
+            # keşif aynı hedefte bir koşuda 6, ötekinde 0 form buluyor, saldırı
+            # istekleri sessizce kayboluyordu (deterministik olmayan FN).
+            elif (self._session_ref is not None and random.random() < 0.2
+                  and path.startswith("/")):
                 _ALL_TACTICS = ["double_slash", "current_dir", "semicolon", "null_byte_ext"]
                 sess = self._session_ref
                 if sess is not None:
@@ -247,8 +254,11 @@ class WAFBypassAdapter(HTTPAdapter):
         if "Sec-Fetch-User" not in request.headers:
             request.headers["Sec-Fetch-User"] = "?1"
 
-        # 6. HPP — duplicate a real parameter to confuse WAF parsers
-        if self._get_flag("_bypass_hpp") or random.random() < 0.15:
+        # 6. HPP — duplicate a real parameter to confuse WAF parsers. Rastgele
+        # HPP de yalnız özel bypass oturumunda (bkz. 3d): genel oturumda enjekte
+        # edilen parametreyi ikilemek payload'ı/yanıtı rastgele bozuyordu.
+        if self._get_flag("_bypass_hpp") or (
+                self._session_ref is not None and random.random() < 0.15):
             try:
                 parsed2 = urlparse(request.url)
                 if parsed2.query:

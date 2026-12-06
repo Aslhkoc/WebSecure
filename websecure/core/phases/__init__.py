@@ -25,7 +25,7 @@ import time as _t
 import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 try:
     from websecure.core.reporting import _phase_rec
 except ImportError:
@@ -1287,6 +1287,11 @@ _BACKGROUND_PHASES: List[str] = [
 # Aşama 3 — finalizer'lar: TÜM bulgular (background dahil) tamamlandıktan SONRA,
 # SIRAYLA koşar (exploit found-vuln'leri sömürür → oast OOB doğrular → skorla → rapor).
 _FINALIZER_PHASES: List[str] = [
+    # polyglot_probe bir TRİYAJ sinyalidir (onaylı zafiyet değil): dedike
+    # tarayıcılar (sqli/lfi/xss…) BİTTİKTEN sonra koşar ve onların zaten
+    # doğruladığı parametreleri atlar → aynı açık iki bulgu olmaz. Eskiden
+    # Aşama-2'de yarışıyordu; sonuç hangi fazın önce bittiğine bağlıydı.
+    "polyglot_probe",
     "exploit_orchestrator", "oast_verification", "verify_and_score", "reporting",
 ]
 
@@ -1478,6 +1483,24 @@ def _resolve_sqlmap_budget(ctx) -> int:
     return 2700 if _proxied else 1800
 
 
+# Faz thread'i başına watchdog son anı (time.monotonic). _safe her faz için
+# kendi thread'inde ayarlar; thread-local olduğundan eşzamanlı fazlar karışmaz.
+_PHASE_WATCHDOG_DEADLINE = threading.local()
+
+
+def _phase_deadline(margin_frac: float = 0.15, min_margin: float = 30.0) -> Optional[float]:
+    """Bu faz için İŞBİRLİKÇİ son an: watchdog son anından pay düşülmüş monotonic
+    zaman. Watchdog yoksa/sınırsızsa None. Runner'lar bunu tarayıcıya geçirip
+    öncelik sırasıyla çalışır ve fazı watchdog terk etmeden bitirir."""
+    dl = getattr(_PHASE_WATCHDOG_DEADLINE, "value", None)
+    if not isinstance(dl, (int, float)):
+        return None
+    total = dl - _t.monotonic()
+    if total <= 0:
+        return dl
+    return dl - max(min_margin, total * margin_frac)
+
+
 def _safe(ctx, fn: Callable[[], None], phase_id: str) -> None:
     """
     Her fazı ayrı bir thread'de çalıştırır. İstisnalar main thread'i bozmaz.
@@ -1565,6 +1588,15 @@ def _safe(ctx, fn: Callable[[], None], phase_id: str) -> None:
             pass
 
     def _phase_fn():
+        # Faz watchdog'unun SONLU süresini faz thread'ine ilan et → runner'lar
+        # (_phase_deadline) işlerini watchdog'dan ÖNCE bitecek şekilde bütçeler.
+        try:
+            if phase_timeout != float("inf"):
+                _PHASE_WATCHDOG_DEADLINE.value = _t.monotonic() + float(phase_timeout)
+            else:
+                _PHASE_WATCHDOG_DEADLINE.value = None
+        except Exception:
+            pass
         # Each phase thread sets its own active-phase context so that http.py's
         # idempotent-first policy uses the correct phase name (not a stale one
         # from a previously executed phase, e.g. "discovery").
@@ -1741,16 +1773,8 @@ def _runner_katana(ctx) -> None:
         # ~45s asılı kalıyor, yansıma imkânsız = verimsiz). ws_fuzz bunları kendi
         # keşfedip test eder → kapsam kaybı yok.
         if unique_urls:
-            ctx_results = getattr(ctx, "results", None)
-            if ctx_results is None:
-                ctx_results = {}
-                try:
-                    ctx.results = ctx_results
-                except AttributeError:
-                    pass
-            existing = set(ctx_results.get("endpoints", []))
-            existing.update(u for u in unique_urls if not _is_junk(u) and not _is_stream(u))
-            ctx_results["endpoints"] = list(existing)
+            _merge_endpoints(_results_dict(ctx), (
+                u for u in unique_urls if not _is_junk(u) and not _is_stream(u)))
         # endpoints bucket'a yaz
         for ep_dict in endpoints_data:
             ep_url = ep_dict.get("url", "")
@@ -1886,16 +1910,8 @@ def _runner_browser_crawler(ctx) -> None:
             }
         except Exception:
             new_urls = set(result.endpoints + result.api_endpoints + result.spa_routes)
-        ctx_results = getattr(ctx, "results", None)
-        if ctx_results is None:
-            ctx_results = {}
-            try:
-                ctx.results = ctx_results
-            except AttributeError:
-                pass
-        existing_eps = set(ctx_results.get("endpoints", []))
-        existing_eps.update(new_urls)
-        ctx_results["endpoints"] = list(existing_eps)
+        ctx_results = _results_dict(ctx)
+        _merge_endpoints(ctx_results, sorted(new_urls))
 
         # Keşfedilen FORM'ları (SPA login/register/ödeme alanları) scanner'lara
         # ulaştır. BU MERGE EKSİKTİ: browser_crawler formları buluyor
@@ -1907,26 +1923,11 @@ def _runner_browser_crawler(ctx) -> None:
         bc_forms = getattr(result, "forms_meta", None) or []
         _bc_forms_added = 0
         if bc_forms:
-            fm = ctx_results.get("forms_meta", [])
-            if not isinstance(fm, list):
-                fm = []
-            _by_url = {p.get("url"): p for p in fm
-                       if isinstance(p, dict) and p.get("url")}
-            for page in bc_forms:
-                if not isinstance(page, dict):
-                    continue
-                p_url = page.get("url") or url
-                p_forms = page.get("forms") or []
-                if not p_forms:
-                    continue
-                if p_url in _by_url:
-                    _by_url[p_url].setdefault("forms", []).extend(p_forms)
-                else:
-                    entry = {"url": p_url, "forms": list(p_forms)}
-                    fm.append(entry)
-                    _by_url[p_url] = entry
-                _bc_forms_added += len(p_forms)
-            ctx_results["forms_meta"] = fm
+            _bc_forms_added = _merge_forms_meta(ctx_results, [
+                {"url": page.get("url") or url, "forms": list(page.get("forms") or [])}
+                for page in bc_forms
+                if isinstance(page, dict) and page.get("forms")
+            ])
             _logger.info(
                 "[phases] BrowserCrawler: %d form (SPA dahil) forms_meta'ya eklendi "
                 "→ input alanları (name/email/password/kart) artık POST/JSON ile "
@@ -2118,7 +2119,6 @@ def _runner_http_crawler_orchestrator(ctx) -> None:
     Core crawler pipeline for endpoint discovery beyond Katana.
     """
     try:
-        from websecure.core.crawler import CrawlerOrchestrator
         url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or ""
         if not url:
             return
@@ -2128,80 +2128,87 @@ def _runner_http_crawler_orchestrator(ctx) -> None:
         # israf; Tor'da en pahalı crawl'ı (binlerce yavaş istek) İKİYE KATLAYIP
         # discovery aşamasının bütçesini yiyor, offensive fazları geç başlatıyordu.
         # Bir kez koştuysa tekrar etme (kısmi de olsa sonuç ctx.results'ta).
-        _cr = getattr(ctx, "results", None)
-        if isinstance(_cr, dict) and _cr.get("_http_crawler_orchestrator_done"):
-            return
-        session = getattr(ctx, "session", None) or hardened_session()
-        cfg = getattr(ctx, "config", {}) or {}
-        disc_cfg = cfg.get("discovery") or {}
-        orchestrator = CrawlerOrchestrator(
-            max_pages=int(disc_cfg.get("max_pages", 200)),
-            enable_openapi=bool(disc_cfg.get("enable_openapi", True)),
-            enable_graphql=bool(disc_cfg.get("enable_graphql", True)),
-            enable_grpc=bool(disc_cfg.get("enable_grpc", False)),
-            enable_version_scan=bool(disc_cfg.get("enable_version_scan", True)),
-            enable_param_mining=bool(disc_cfg.get("enable_param_mining", True)),
-            param_mine_limit=int(disc_cfg.get("param_mine_limit", 20)),
-        )
-        result = orchestrator.run(url, session)
-        # Merge discovered endpoints into ctx.results
-        ctx_results = getattr(ctx, "results", None)
-        if ctx_results is None:
-            ctx_results = {}
-            try:
-                ctx.results = ctx_results
-            except AttributeError:
-                pass
-        # B1 FIX: CrawlResult.api_endpoints = List[EndpointMeta] (hashable DEĞİL —
-        # plain @dataclass + mutable `params: List` → __hash__ = None). Eskiden bu
-        # nesneler doğrudan set'e ekleniyordu:
-        #   (a) `existing.update(result.api_endpoints)` → TypeError: unhashable type:
-        #       'EndpointMeta' → TÜM http_crawler fazı çöküyordu (API/OpenAPI/GraphQL
-        #       endpoint keşfi KAYBOLUYORDU — kimlikli taramada enjeksiyon hedefleri
-        #       eksik kalıyordu),
-        #   (b) çökmese bile `endpoints` (URL-string havuzu) içine nesne karışıp
-        #       downstream urlparse/is_static_asset'i bozardı.
-        # Çözüm: EndpointMeta'dan .url çıkar; api_endpoints'i url-string olarak
-        # (url'e göre tekilleştirilmiş) sakla.
-        def _ep_url(e):
-            if hasattr(e, "url"):
-                return e.url
-            if isinstance(e, dict):
-                return e.get("url")
-            return str(e)
-
-        existing = set(ctx_results.get("endpoints", []))
-        existing.update(result.endpoints)
-        existing.update(_ep_url(e) for e in result.api_endpoints if _ep_url(e))
-        ctx_results["endpoints"] = list(existing)
-        if result.discovered_params:
-            ctx_results.setdefault("discovered_params", {}).update(result.discovered_params)
-        if result.sitemap:
-            ctx_results["sitemap"] = result.sitemap
-        if result.api_endpoints:
-            ctx_results.setdefault("api_endpoints", [])
-            _api_seen = {_ep_url(e) for e in ctx_results["api_endpoints"]}
-            for _e in result.api_endpoints:
-                _u = _ep_url(_e)
-                if _u and _u not in _api_seen:
-                    _api_seen.add(_u)
-                    ctx_results["api_endpoints"].append(_u)
-        add_result("meta", {
-            "stage": "http_crawler",
-            "status": "ok",
-            "endpoints": len(result.endpoints),
-            "api_endpoints": len(result.api_endpoints),
-            "grpc_services": len(result.grpc_services),
-        })
-        _logger.info(
-            "[phases] CrawlerOrchestrator: %d endpoints, %d API, %d gRPC",
-            len(result.endpoints), len(result.api_endpoints), len(result.grpc_services),
-        )
-        if isinstance(ctx_results, dict):
-            ctx_results["_http_crawler_orchestrator_done"] = True
+        # Bayrak yalnız BİTİŞTE yazıldığından iki çağıran (Aşama-1'de EŞZAMANLI
+        # koşan bağımsız faz + discovery) ikisi de kontrolü geçip orkestratörü
+        # paralel İKİ KEZ koşuyordu (log: iki ParameterMiner turu). Kilit: ikinci
+        # çağıran ilki bitene dek bekler, sonra bayrağı görüp döner.
+        with _HTTP_ORCH_LOCK:
+            _cr = getattr(ctx, "results", None)
+            if isinstance(_cr, dict) and _cr.get("_http_crawler_orchestrator_done"):
+                return
+            _run_http_crawler_orchestrator_once(ctx)
     except Exception as exc:
         _logger.debug(f"[phases] CrawlerOrchestrator error: {exc!r}")
         _report_phase_error("http_crawler", "phases._runner_http_crawler_orchestrator", exc)
+
+
+_HTTP_ORCH_LOCK = threading.Lock()
+
+
+def _run_http_crawler_orchestrator_once(ctx) -> None:
+    """CrawlerOrchestrator'ı koşup sonucunu ctx.results'a birleştirir (kilit altında çağrılır)."""
+    from websecure.core.crawler import CrawlerOrchestrator
+    url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or ""
+    session = getattr(ctx, "session", None) or hardened_session()
+    cfg = getattr(ctx, "config", {}) or {}
+    disc_cfg = cfg.get("discovery") or {}
+    orchestrator = CrawlerOrchestrator(
+        max_pages=int(disc_cfg.get("max_pages", 200)),
+        enable_openapi=bool(disc_cfg.get("enable_openapi", True)),
+        enable_graphql=bool(disc_cfg.get("enable_graphql", True)),
+        enable_grpc=bool(disc_cfg.get("enable_grpc", False)),
+        enable_version_scan=bool(disc_cfg.get("enable_version_scan", True)),
+        enable_param_mining=bool(disc_cfg.get("enable_param_mining", True)),
+        param_mine_limit=int(disc_cfg.get("param_mine_limit", 20)),
+    )
+    result = orchestrator.run(url, session)
+    # Merge discovered endpoints into ctx.results
+    ctx_results = _results_dict(ctx)
+    # B1 FIX: CrawlResult.api_endpoints = List[EndpointMeta] (hashable DEĞİL —
+    # plain @dataclass + mutable `params: List` → __hash__ = None). Eskiden bu
+    # nesneler doğrudan set'e ekleniyordu:
+    #   (a) `existing.update(result.api_endpoints)` → TypeError: unhashable type:
+    #       'EndpointMeta' → TÜM http_crawler fazı çöküyordu (API/OpenAPI/GraphQL
+    #       endpoint keşfi KAYBOLUYORDU — kimlikli taramada enjeksiyon hedefleri
+    #       eksik kalıyordu),
+    #   (b) çökmese bile `endpoints` (URL-string havuzu) içine nesne karışıp
+    #       downstream urlparse/is_static_asset'i bozardı.
+    # Çözüm: EndpointMeta'dan .url çıkar; api_endpoints'i url-string olarak
+    # (url'e göre tekilleştirilmiş) sakla.
+    def _ep_url(e):
+        if hasattr(e, "url"):
+            return e.url
+        if isinstance(e, dict):
+            return e.get("url")
+        return str(e)
+
+    _merge_endpoints(ctx_results, list(result.endpoints) + [
+        _ep_url(e) for e in result.api_endpoints if _ep_url(e)])
+    if result.discovered_params:
+        ctx_results.setdefault("discovered_params", {}).update(result.discovered_params)
+    if result.sitemap:
+        ctx_results["sitemap"] = result.sitemap
+    if result.api_endpoints:
+        ctx_results.setdefault("api_endpoints", [])
+        _api_seen = {_ep_url(e) for e in ctx_results["api_endpoints"]}
+        for _e in result.api_endpoints:
+            _u = _ep_url(_e)
+            if _u and _u not in _api_seen:
+                _api_seen.add(_u)
+                ctx_results["api_endpoints"].append(_u)
+    add_result("meta", {
+        "stage": "http_crawler",
+        "status": "ok",
+        "endpoints": len(result.endpoints),
+        "api_endpoints": len(result.api_endpoints),
+        "grpc_services": len(result.grpc_services),
+    })
+    _logger.info(
+        "[phases] CrawlerOrchestrator: %d endpoints, %d API, %d gRPC",
+        len(result.endpoints), len(result.api_endpoints), len(result.grpc_services),
+    )
+    if isinstance(ctx_results, dict):
+        ctx_results["_http_crawler_orchestrator_done"] = True
 
 
 def _runner_discovery(ctx) -> None:
@@ -2282,6 +2289,112 @@ def _runner_subdomain(ctx) -> None:
     except Exception as e:
         _logger.warning(f"[phases] Subdomain tarama hatası: {e}")
         _report_phase_error("subdomain", "phases._runner_subdomain", e)
+
+# ---------------------------------------------------------------------------
+# KEŞİF SONUÇ BİRLEŞTİRME — tek, kilitli, sıra-koruyan yol (2026-12-06)
+# ---------------------------------------------------------------------------
+# Aşama-1 fazları (discovery / http_crawler_orchestrator / fuzz_param_discovery)
+# ve background fazlar (ffuf/feroxbuster) AYNI ctx.results'a eşzamanlı yazar.
+# Eskiden her yazıcı "oku → set() → yaz" yapıyordu: (a) araya giren yazımlar
+# kayboluyordu (lost update), (b) set() sırası PYTHONHASHSEED'e bağlı olduğundan
+# sonraki [:40] kesimleri koşudan koşuya FARKLI uçları seçiyordu, (c) legacy
+# crawler forms_meta'yı toptan ÜZERİNE yazıyordu. Hepsi bu iki yardımcıdan geçer.
+_RESULTS_MERGE_LOCK = threading.RLock()
+
+
+def _results_dict(ctx) -> Dict[str, Any]:
+    """ctx.results'ı (yoksa oluşturup) döndür — boş dict'i ASLA yenisiyle değiştirme."""
+    with _RESULTS_MERGE_LOCK:
+        res = getattr(ctx, "results", None)
+        if not isinstance(res, dict):
+            res = {}
+            try:
+                ctx.results = res
+            except AttributeError:
+                pass
+        return res
+
+
+def _merge_endpoints(results: Dict[str, Any], urls) -> int:
+    """URL'leri results['endpoints']'e sıra koruyarak, tekrarsız ekle (kilitli).
+    Eklenen yeni URL sayısını döndürür."""
+    if not isinstance(results, dict):
+        return 0
+    added = 0
+    with _RESULTS_MERGE_LOCK:
+        cur = results.get("endpoints")
+        cur = list(cur) if isinstance(cur, (list, tuple, set)) else []
+        seen = set(cur)
+        for u in urls or ():
+            if isinstance(u, str) and u and u not in seen:
+                seen.add(u)
+                cur.append(u)
+                added += 1
+        results["endpoints"] = cur
+    return added
+
+
+def _form_signature(form: Dict[str, Any]) -> tuple:
+    names = tuple(sorted(
+        str(i.get("name")) for i in (form.get("inputs") or form.get("fields") or [])
+        if isinstance(i, dict) and i.get("name")
+    ))
+    return (str(form.get("action") or ""), str(form.get("method") or "").upper(), names)
+
+
+def _merge_forms_meta(results: Dict[str, Any], pages) -> int:
+    """forms_meta sayfa kayıtlarını birleştir (kilitli, tekrarsız).
+
+    İki biçim desteklenir: sayfa sarmalayıcı {"url","forms":[...]} → aynı url'in
+    sarmalayıcısına form imzasıyla (action, method, alan adları) tekrarsız eklenir;
+    düz/sentetik kayıt {"url","action","inputs",...} → imzasıyla tekrarsız eklenir.
+    Eklenen form/kayıt sayısını döndürür."""
+    if not isinstance(results, dict):
+        return 0
+    added = 0
+    with _RESULTS_MERGE_LOCK:
+        fm = results.get("forms_meta")
+        fm = fm if isinstance(fm, list) else []
+        wrappers: Dict[str, Dict[str, Any]] = {}
+        flat_sigs: set = set()
+        for p in fm:
+            if not isinstance(p, dict):
+                continue
+            if isinstance(p.get("forms"), list):
+                wrappers.setdefault(str(p.get("url") or ""), p)
+            else:
+                flat_sigs.add((str(p.get("url") or ""), p.get("synthetic", False), _form_signature(p)))
+        for page in pages or ():
+            if not isinstance(page, dict):
+                continue
+            p_url = str(page.get("url") or "")
+            if isinstance(page.get("forms"), list):
+                tgt = wrappers.get(p_url)
+                if tgt is None:
+                    tgt = {k: v for k, v in page.items() if k != "forms"}
+                    tgt["forms"] = []
+                    fm.append(tgt)
+                    wrappers[p_url] = tgt
+                sigs = {_form_signature(f) for f in tgt["forms"] if isinstance(f, dict)}
+                for f in page["forms"]:
+                    if not isinstance(f, dict):
+                        continue
+                    sig = _form_signature(f)
+                    if sig not in sigs:
+                        sigs.add(sig)
+                        tgt["forms"].append(f)
+                        added += 1
+                if "count" in tgt:
+                    tgt["count"] = len(tgt["forms"])
+            else:
+                key = (p_url, page.get("synthetic", False), _form_signature(page))
+                if key not in flat_sigs:
+                    flat_sigs.add(key)
+                    fm.append(page)
+                    added += 1
+        results["forms_meta"] = fm
+    return added
+
 
 def _ctx_endpoints(ctx) -> List[str]:
     """Keşfedilen uç noktalar — KANONİK kaynak ctx.results['endpoints'].
@@ -2897,7 +3010,9 @@ def _runner_ssti(ctx) -> None:
     url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
     sess = getattr(ctx, "session", None)
     results = _ensure_results_bucket(ctx)
-    endpoints = results.get("endpoints", [url]) if results else [url]
+    # Tarayıcı ilk 5 ucu alır: ham (keşif sırası) liste yerine öncelikli
+    # parametreli uçlar → sentetik kök şablonları gerçek uçların yerini almaz.
+    endpoints = _param_targets(ctx) or [url]
     run_fn = getattr(mod, "run", None) or getattr(mod, "SSTIScanner", None)
     if callable(run_fn):
         try:
@@ -2905,7 +3020,8 @@ def _runner_ssti(ctx) -> None:
             if scanner_cls:
                 all_forms = _ctx_forms(results)
                 scanner_cls(session=sess, results=results).run(
-                    url, endpoints=endpoints, forms=all_forms
+                    url, endpoints=endpoints, forms=all_forms,
+                    deadline=_phase_deadline(),
                 )
             else:
                 run_fn(url, session=sess, results=results)
@@ -3113,10 +3229,19 @@ def _runner_lfi(ctx) -> None:
     # Eskiden YALNIZ kök URL geçiliyordu → keşfedilen /download?file= gibi gerçek
     # dosya parametreleri pipeline'da hiç test edilmiyordu. Kök bir kez (tahmini
     # file/path/page param'ları + nginx alias), ardından parametreli uç noktalar.
-    _targets = [url] + [u for u in _prioritize_urls(_ctx_endpoints(ctx)) if "?" in u][:40]
-    for _lfi_t in dict.fromkeys(_targets):
+    # Gerçek parametreli uçlar ÖNCE (kök şablon kotası _param_targets'ta), kök
+    # URL (tahmini param + nginx alias) en sona; işbirlikçi son anla sınırlı.
+    _targets = _param_targets(ctx) + [url]
+    _deadline = _phase_deadline()
+    for _i, _lfi_t in enumerate(dict.fromkeys(_targets)):
+        if _deadline is not None and _t.monotonic() >= _deadline:
+            _logger.info("[phases] LFI süre bütçesi: %d/%d hedef tarandı, kalanlar atlandı",
+                         _i, len(_targets))
+            break
         try:
-            run_fn(_lfi_t, session=sess, results=results, debug=False)
+            # nginx alias traversal host-düzeyidir: hedef başına değil bir kez.
+            run_fn(_lfi_t, session=sess, results=results, debug=False,
+                   skip_host_probes=_i > 0)
         except Exception as e:
             _logger.warning(f"[phases] LFI runner error ({_lfi_t}): {e}")
             _report_phase_error("lfi", "phases._runner_lfi", e)
@@ -4948,7 +5073,7 @@ def run_discovery_extended(ctx) -> None:
     
     # Update Context Results
     if isinstance(res, dict):
-        current_res = getattr(ctx, "results", {}) or {}
+        current_res = _results_dict(ctx)
         # Merge carefully
         found_endpoints = res.get("endpoints", [])
         
@@ -4981,14 +5106,9 @@ def run_discovery_extended(ctx) -> None:
              if t_html:
                   all_inputs = extract_all_inputs(t_html, url, cookie_header=t_cookie)
                   new_forms = all_inputs.get("forms", [])
-                  existing_forms = current_res.get("forms_meta", [])
                   if new_forms:
                         _logger.info(f"[FormParser] Extracted {len(new_forms)} forms (including dynamic script inputs).")
-                        existing_forms.append({
-                             "url": url,
-                             "forms": new_forms
-                        })
-                        current_res["forms_meta"] = existing_forms
+                        _merge_forms_meta(current_res, [{"url": url, "forms": new_forms}])
                   # Store additional extracted input vectors for scanners
                   for _key in ("url_params", "json_fields", "cookies", "headers"):
                         _vals = all_inputs.get(_key, [])
@@ -4999,14 +5119,26 @@ def run_discovery_extended(ctx) -> None:
         except Exception as e:
              _logger.error(f"Form parsing failed: {e}")
 
-        existing = set(current_res.get("endpoints", []))
-        existing.update(found_endpoints)
-        current_res["endpoints"] = list(existing)
-        
-        # Merge other keys
-        for k, v in res.items():
-            if k != "endpoints":
-                current_res[k] = v
+        _merge_endpoints(current_res, found_endpoints)
+
+        # Diğer anahtarlar: forms_meta BİRLEŞTİRİLİR (eskiden toptan üzerine
+        # yazılıyordu → FormParser'ın/diğer fazların formları kayboluyordu);
+        # liste/sözlük olanlar genişletilir, yalnız skalerler atanır.
+        with _RESULTS_MERGE_LOCK:
+            for k, v in res.items():
+                if k == "endpoints":
+                    continue
+                if k == "forms_meta":
+                    _merge_forms_meta(current_res, v or [])
+                elif isinstance(v, list) and isinstance(current_res.get(k), list):
+                    _cur_list = current_res[k]
+                    for _item in v:
+                        if _item not in _cur_list:
+                            _cur_list.append(_item)
+                elif isinstance(v, dict) and isinstance(current_res.get(k), dict):
+                    current_res[k].update(v)
+                else:
+                    current_res[k] = v
         
         ctx.results = current_res
 
@@ -5326,7 +5458,7 @@ def _seed_parameterized_endpoints(ctx) -> None:
     if not base_url:
         return
 
-    current_res = getattr(ctx, "results", {}) or {}
+    current_res = _results_dict(ctx)
     existing_eps = current_res.get("endpoints", [])
     param_eps = [u for u in existing_eps if "?" in u]
 
@@ -5374,12 +5506,54 @@ def _seed_parameterized_endpoints(ctx) -> None:
 
     _SKIP_CODES = {404, 405, 410, 501, 502, 503, 504}
 
+    # CATCH-ALL FARKINDALIĞI (2026-12-06): parametreyi yok sayan bir yol (ör. kök
+    # sayfa her sorguya aynı 200'ü döner) eskiden TÜM şablonları "var" sayıyordu →
+    # tek bir yola ~37 sentetik /?q=,/?id=,… URL'si; bunlar sqli/lfi/ssti/ssrf'in
+    # hedef bütçesini doldurup faz watchdog'larını aşırıyordu. Aynı yoldaki
+    # şablonlar, o yola RASTGELE adlı bir parametreyle atılan KONTROL isteğiyle
+    # karşılaştırılır: yanıt (durum + canary'siz gövde boyu) kontrolle AYNIYSA
+    # parametrenin varlığına dair kanıt yoktur → yol başına en fazla
+    # _SEED_UNCONFIRMED_PER_PATH tanesi (şablon sırasıyla, deterministik) tutulur.
+    # Yanıtı farklı olanlar (gerçek parametre izi) sınırsız eklenir.
+    _SEED_UNCONFIRMED_PER_PATH = 3
+
+    def _fingerprint(resp) -> tuple:
+        try:
+            body = (resp.text or "").replace(_PARAM_CANARY, "")
+        except Exception:
+            body = ""
+        return (int(getattr(resp, "status_code", 0) or 0), len(body))
+
+    def _tpl_path(template: str) -> Optional[str]:
+        return template.split("?", 1)[0] if "?" in template else None
+
+    import secrets as _secrets
+    from collections import Counter as _Counter
+    _controls: Dict[str, tuple] = {}
+    for _pth, _cnt in _Counter(_tpl_path(t) for t in templates).items():
+        if not _pth or _cnt < 2:
+            continue
+        _ctl_url = f"{origin}{_pth}?wsctl{_secrets.token_hex(3)}={_PARAM_CANARY}"
+        try:
+            _controls[_pth] = _fingerprint(sess.get(_ctl_url, timeout=4, allow_redirects=True))
+        except Exception as exc:
+            _logger.debug(f"[seed] control probe failed for {_ctl_url}: {exc!r}")
+
     def _probe(template: str):
+        """(full_url, unconfirmed) ya da None. unconfirmed=True → yanıt, rastgele
+        parametreli kontrol isteğiyle aynı (catch-all; parametre kanıtı yok)."""
         path = (template
                 .replace("{val}", _PARAM_CANARY)
                 .replace("{id}", "1"))
         full_url = origin + path
+        ctl = _controls.get(_tpl_path(template) or "")
         try:
+            if ctl is not None:
+                # Karşılaştırma gövde ister → doğrudan GET.
+                r = sess.get(full_url, timeout=4, allow_redirects=True)
+                if r.status_code in _SKIP_CODES:
+                    return None
+                return full_url, _fingerprint(r) == ctl
             # HEAD first (faster), fallback to GET
             try:
                 r = sess.head(full_url, timeout=4, allow_redirects=True)
@@ -5387,29 +5561,49 @@ def _seed_parameterized_endpoints(ctx) -> None:
                 _logger.debug(f"[seed] HEAD failed for {full_url}, falling back to GET: {exc!r}")
                 r = sess.get(full_url, timeout=4, allow_redirects=True)
             if r.status_code not in _SKIP_CODES:
-                return full_url
+                return full_url, False
         except Exception as exc:
             _logger.debug(f"[seed] Probe failed for {full_url}: {exc!r}")
         return None
 
     new_eps: List[str] = []
     existing_set = set(existing_eps)
+    _hits: Dict[int, tuple] = {}   # şablon sırası → (url, unconfirmed)
 
     with _TPE(max_workers=15) as pool:
-        futs = {pool.submit(_probe, t): t for t in templates}
+        futs = {pool.submit(_probe, t): i for i, t in enumerate(templates)}
         try:
             for f in _asc(futs, timeout=45):
                 result = f.result()
-                if result and result not in existing_set and result not in new_eps:
-                    new_eps.append(result)
+                if result:
+                    _hits[futs[f]] = result
         except Exception as exc:
             _logger.debug(f"[seed] Probe phase timed out — partial results collected: {exc!r}")
 
+    # Şablon sırasıyla (deterministik) topla; catch-all yolları kotala.
+    _unconfirmed_per_path: Dict[str, int] = {}
+    _dropped_catchall = 0
+    for _i in sorted(_hits):
+        _url, _unconfirmed = _hits[_i]
+        if _url in existing_set or _url in new_eps:
+            continue
+        if _unconfirmed:
+            _pk = _tpl_path(templates[_i]) or ""
+            if _unconfirmed_per_path.get(_pk, 0) >= _SEED_UNCONFIRMED_PER_PATH:
+                _dropped_catchall += 1
+                continue
+            _unconfirmed_per_path[_pk] = _unconfirmed_per_path.get(_pk, 0) + 1
+        new_eps.append(_url)
+    if _dropped_catchall:
+        _logger.info("[seed] %d şablon elendi: yol parametreyi yok sayıyor (catch-all, "
+                     "yanıt rastgele-parametreli kontrolle aynı)", _dropped_catchall)
+
     if new_eps:
         _logger.info(f"[seed] Added {len(new_eps)} endpoint(s) to offensive scan list")
-        existing_set.update(new_eps)
-        current_res["endpoints"] = list(existing_set)
-        ctx.results = current_res
+        # Kilitli, sıra-koruyan ekleme: eskiden probe ÖNCESİ alınan anlık görüntü
+        # (existing_set) 45sn sonra geri yazılıyordu → arada eşzamanlı fazların
+        # eklediği uçlar SİLİNİYORDU (lost update).
+        _merge_endpoints(current_res, new_eps)
         add_result("meta", {
             "stage": "endpoint_seeding",
             "new_endpoints": len(new_eps),
@@ -5427,25 +5621,73 @@ def _prioritize_urls(urls: List[str]) -> List[str]:
     Low Priority: Deep nesting, Static-looking, Logout
     """
     if not urls: return []
-    
+
     def _score(u: str) -> int:
         s = 0
         ul = u.lower()
+        try:
+            _p = urlparse(ul)
+            path, query = _p.path or "/", _p.query
+        except ValueError:
+            path, query = ul, ""
         if "?" in ul: s += 20
         if any(k in ul for k in ("login", "signin", "auth", "admin", "account", "register", "signup")): s += 50
         if any(k in ul for k in ("pay", "checkout", "cart", "buy", "order")): s += 40
         if "password" in ul or "reset" in ul: s += 30
-        
-        # Penalize deep nesting (often irrelevant content)
-        s -= (ul.count("/") * 2)
-        
+
+        # Penalize deep nesting (often irrelevant content) — yalnız YOLDAKİ '/'
+        # sayılır (eskiden şema '//' ve sorgudaki '/' de sayılıyordu: ?url=/home
+        # gibi gerçek bir uç kök şablonların ARKASINA düşüyordu).
+        s -= (path.count("/") * 2)
+
+        # Kök-yol sorguları (/?q=, /?id=…) çoğunlukla seeder/param-miner'ın
+        # SENTETİK şablonlarıdır; keşfedilmiş gerçek parametreli uçların önüne
+        # geçip [:40] bütçesini doldurmasın (gerçek uçlar ÖNCE test edilir).
+        if query and path in ("", "/"):
+            s -= 25
+
         # Avoid destructive/logout
         if "logout" in ul or "signout" in ul: s -= 500
-        
-        return s
-        
-    return sorted(list(set(urls)), key=_score, reverse=True)
 
+        return s
+
+    # DETERMİNİSTİK: sorted(set(...)) eşit puanlıları PYTHONHASHSEED'e göre
+    # rastgele sıralıyordu → [:40] kesimi koşudan koşuya FARKLI uçları seçiyordu.
+    # Geliş sırası korunarak tekilleştir; eşitlikte URL ile kararlı sırala.
+    uniq = [u for u in dict.fromkeys(urls) if isinstance(u, str) and u]
+    return sorted(uniq, key=lambda u: (-_score(u), u))
+
+
+
+def _is_root_query_url(u: str) -> bool:
+    """Kök yolda sorgu taşıyan URL (/?q=…) — çoğunlukla seeder/param-miner şablonu."""
+    try:
+        _p = urlparse(u)
+    except ValueError:
+        return False
+    return bool(_p.query) and (_p.path or "/") in ("", "/")
+
+
+def _param_targets(ctx, limit: int = 40, max_root: int = 8) -> List[str]:
+    """Ağır enjeksiyon fazları (sqli/lfi) için parametreli hedef listesi.
+
+    Öncelik sırası deterministiktir (_prioritize_urls): keşfedilmiş GERÇEK
+    parametreli uçlar önce, kök-yol şablonları (/?q=, /?id=, …) sonra ve en
+    fazla `max_root` tane. Eskiden ~33 sentetik kök URL [:40] bütçesini
+    doldurup URL başına ~20-30sn'lik taramalarla faz watchdog'unu aşıyordu."""
+    out: List[str] = []
+    n_root = 0
+    for u in _prioritize_urls(_ctx_endpoints(ctx)):
+        if "?" not in u:
+            continue
+        if _is_root_query_url(u):
+            if n_root >= max_root:
+                continue
+            n_root += 1
+        out.append(u)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _detect_csrf_token_name(results: dict) -> str | None:
@@ -5801,7 +6043,7 @@ def run_sqli_scan(ctx) -> None:
     base = getattr(ctx, "base_url", None) or getattr(ctx, "url", None) or ""
     # URL-enjeksiyonu yalnız parametreli uçlarda anlamlı (formlar forms_meta'dan
     # ayrıca taranır); cmdi/lfi ile aynı 40 tavanı — sınırsız liste fazı aşıyordu.
-    endpoints = [u for u in _prioritize_urls(_ctx_endpoints(ctx)) if "?" in u][:40]
+    endpoints = _param_targets(ctx)
     endpoints = endpoints or ([base] if base else [])
     if not endpoints:
         return
@@ -5810,6 +6052,9 @@ def run_sqli_scan(ctx) -> None:
         getattr(ctx, "session", None),
         results=results,
         debug=bool(getattr(ctx, "debug", False)),
+        # İşbirlikçi son an: tarayıcı öncelik sırasıyla çalışıp watchdog'dan
+        # ÖNCE biter (eskiden 360s'te zorla terk ediliyordu → kısmi + hata kaydı).
+        deadline=_phase_deadline(),
     )
 
 
@@ -6390,14 +6635,46 @@ def run_feroxbuster_scan(ctx) -> None:
 
     # [WS3] FEEDBACK LOOP: Add to endpoints for offensive tools
     if new_eps:
-        current_res = getattr(ctx, "results", {}) or {}
-        existing = set(current_res.get("endpoints", []))
-        before_count = len(existing)
-        existing.update(new_eps)
-        current_res["endpoints"] = list(existing)
-        if len(existing) > before_count:
-             _logger.info(f"[Feroxbuster] Added {len(existing) - before_count} new endpoints to offensive context.")
-        ctx.results = current_res
+        _n_added = _merge_endpoints(_results_dict(ctx), new_eps)
+        if _n_added:
+             _logger.info(f"[Feroxbuster] Added {_n_added} new endpoints to offensive context.")
+
+
+_CONFIRMED_SEVERITIES = {"critical", "high", "medium", "low"}
+
+
+def _confirmed_param_slots() -> set:
+    """Dedike tarayıcıların raporladığı (netloc, yol, parametre) kümesi.
+
+    Bulgu `param` taşımıyorsa (bazı tarayıcılar yalnız URL yazar) URL'in sorgu
+    parametrelerinin tamamı o bulguya ait sayılır."""
+    slots: set = set()
+    try:
+        from websecure.core.reporting import get_global_results
+        buckets = get_global_results()
+    except Exception:
+        return slots
+    for items in buckets.values():
+        if not isinstance(items, list):
+            continue
+        for f in items:
+            if not isinstance(f, dict) or f.get("tool") == "polyglot_probe":
+                continue
+            sev = str(f.get("severity") or "").lower()
+            if sev not in _CONFIRMED_SEVERITIES:
+                continue
+            try:
+                pr = urlparse(str(f.get("url") or ""))
+            except ValueError:
+                continue
+            if not pr.netloc:
+                continue
+            path = pr.path.rstrip("/") or "/"
+            param = f.get("param") or f.get("parameter")
+            names = [str(param)] if param else [k for k, _ in parse_qsl(pr.query, keep_blank_values=True)]
+            for n in names:
+                slots.add((pr.netloc, path, n))
+    return slots
 
 
 def run_polyglot_probe(ctx) -> None:
@@ -6442,6 +6719,11 @@ def run_polyglot_probe(ctx) -> None:
         if url not in endpoints:
             endpoints.insert(0, url)
 
+        # Dedike bir tarayıcının ZATEN raporladığı (yol, parametre) çiftleri:
+        # triyaj sinyali orada yeni bilgi taşımaz, yalnız aynı açığı ikinci kez
+        # (doğrulanmamış) bulgu olarak yazar → atlanır.
+        confirmed = _confirmed_param_slots()
+
         # Aday (endpoint, param) çiftleri — yalnız query parametresi olanlar
         candidates = []
         seen_pairs = set()
@@ -6451,6 +6733,9 @@ def run_polyglot_probe(ctx) -> None:
                 for (k, _v) in parse_qsl(pr.query, keep_blank_values=True):
                     key = (pr.scheme, pr.netloc, pr.path, k)
                     if key in seen_pairs:
+                        continue
+                    if (pr.netloc, pr.path.rstrip("/") or "/", k) in confirmed:
+                        seen_pairs.add(key)
                         continue
                     seen_pairs.add(key)
                     candidates.append((ep, k))

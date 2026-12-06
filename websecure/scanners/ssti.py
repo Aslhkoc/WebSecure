@@ -233,8 +233,14 @@ class SSTIScanner(BaseScanner):
         # Hard cap — prevent excessive runtime on large endpoint lists
         endpoints = endpoints[:5]
 
-        # Absolute deadline so the scanner never blocks the phase watchdog
+        # Absolute deadline so the scanner never blocks the phase watchdog.
+        # Çağıran (faz runner'ı) watchdog'a göre işbirlikçi bir son an verirse
+        # ikisinden ERKEN olanı geçerlidir (240s iç bütçe 260s watchdog'a çok
+        # yakındı; tek bir form/URL turu aradaki payı aşıp fazı terk ettiriyordu).
         deadline = _time.monotonic() + self._SCAN_BUDGET_S
+        _ext_dl = kwargs.get("deadline")
+        if isinstance(_ext_dl, (int, float)):
+            deadline = min(deadline, float(_ext_dl))
 
         for url in endpoints:
             if _time.monotonic() > deadline:

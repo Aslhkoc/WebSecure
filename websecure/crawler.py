@@ -203,6 +203,8 @@ def _fetch_resp(session, url: str, timeout: int = 10):
         fake.content = cached.get("content", b"")
         fake.url = url
         fake.ok = bool(fake.status_code) and fake.status_code < 400
+        # İstenen URL yönlendirdiyse (_process_url gerçek-uç kararı için) koru.
+        fake.history = [None] if cached.get("redirected") else []
         # P6/P11 fix: fake object lacked a json() method; _analyze_content calls
         # resp.json() for application/json responses. Without it, the call raised
         # AttributeError that was silently swallowed — JSON API keys never extracted
@@ -247,6 +249,7 @@ def _fetch_resp(session, url: str, timeout: int = 10):
         "headers": dict(r.headers or {}),
         "text": text,
         "content": bytes(buf),
+        "redirected": bool(getattr(r, "history", None)),
     })
     counters_add_bytes(len(buf))
     r._content = bytes(buf)
@@ -574,8 +577,16 @@ class WebCrawler:
 
     def _process_url(self, url: str, depth: int, queue: Deque, queued: Set[str]):
         resp = _fetch_resp(self.sess, url, timeout=self.cfg.timeout_http)
-        if not resp: return
-        
+        # `if not resp` YANLIŞTI: requests.Response.__bool__ == .ok → yönlendirme
+        # zinciri 4xx'te biten GERÇEK bir uç (/redirect?url=/home → 302 → /home 404)
+        # sessizce düşüyordu → open_redirect fazı o ucu hiç görmüyordu. İstenen URL'in
+        # kendisi yanıt verdiyse (<400 ya da yönlendirdiyse) uç gerçektir.
+        if resp is None:
+            return
+        _status = int(getattr(resp, "status_code", 0) or 0)
+        if not (0 < _status < 400 or getattr(resp, "history", None)):
+            return
+
         # Harvest content
         self._analyze_content(url, resp)
         
@@ -714,6 +725,13 @@ class WebCrawler:
                     if inputs:
                         loose_inputs = []
                         for i in inputs:
+                            # Yalnız GERÇEKTEN serbest (form DIŞI) girdiler: <form>
+                            # içindekiler zaten forms_data'da action/method'larıyla
+                            # var; onları sayfa URL'ine POST'lanan sentetik ikinci bir
+                            # "form" yapmak her enjeksiyon fazının form işini ikiye
+                            # katlıyordu (SSTI/SQLi watchdog aşımı).
+                            if i.find_parent("form") is not None:
+                                continue
                             name = i.get("name") or i.get("id")
                             if name:
                                 loose_inputs.append({

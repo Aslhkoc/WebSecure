@@ -885,12 +885,14 @@ class LFIScanner(_LFIProberBase):
             except Exception as exc:
                 logger.warning("[LFIScanner] %s failed: %s", prober.name, exc)
 
-        # nginx alias traversal + client-side path traversal
-        try:
-            nginx_results = self._test_nginx_alias_traversal(target)
-            all_results.extend(nginx_results)
-        except Exception as exc:
-            logger.debug("[LFIScanner] nginx alias probe failed: %s", exc)
+        # nginx alias traversal + client-side path traversal — host düzeyi:
+        # çağıran aynı host'ta birden çok hedef tararken yalnız bir kez koşar.
+        if not kwargs.get("skip_host_probes"):
+            try:
+                nginx_results = self._test_nginx_alias_traversal(target)
+                all_results.extend(nginx_results)
+            except Exception as exc:
+                logger.debug("[LFIScanner] nginx alias probe failed: %s", exc)
 
         return all_results
 

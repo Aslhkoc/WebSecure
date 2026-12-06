@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 import logging
@@ -535,7 +536,15 @@ class BaseScanner:
 
         cb_tripped = False
         with ThreadPoolExecutor(max_workers=max_workers) as exe:
-            futures = {exe.submit(probe_fn, p): p for p in payloads}
+            # Her işçi, çağıran thread'in contextvars'ını (ACTIVE_PHASE, RPS…)
+            # devralmalı: ContextVar'lar yeni thread'e GEÇMEZ → işçide faz
+            # varsayılan "discovery" görünüyor ve idempotent-first politikası
+            # TÜM POST probe'larını ("Non-idempotent method blocked … 'discovery'")
+            # sessizce engelliyordu (form-alanı NoSQLi/SQLi probe'ları hiç gitmiyordu).
+            futures = {
+                exe.submit(contextvars.copy_context().run, probe_fn, p): p
+                for p in payloads
+            }
             for fut in as_completed(futures):
                 try:
                     result = fut.result()
