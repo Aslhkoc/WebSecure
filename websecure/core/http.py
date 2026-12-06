@@ -1253,7 +1253,7 @@ import json
 import subprocess as _subp
 import uuid
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping
 from urllib.parse import urlparse as _urlparse
 from websecure.core.utils import (
     allowed_http_methods,

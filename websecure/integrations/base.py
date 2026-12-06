@@ -17,13 +17,12 @@ import hashlib
 import logging
 import os
 import shutil
-import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Set
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -323,36 +322,6 @@ class ToolIntegration(ABC):
         """ToolResult'u WebSecure native finding listesine dönüştür."""
         return [f.to_dict() for f in result.findings]
 
-    def correlate(
-        self,
-        result: ToolResult,
-        existing_fingerprints: FrozenSet[str],
-    ) -> ToolResult:
-        """
-        Mevcut bulgularla çakışanları filtrele (deduplication).
-
-        Parametreler
-        ------------
-        result               : Araç çalışma sonucu
-        existing_fingerprints: Zaten bilinen parmak izleri
-
-        Döndürür
-        --------
-        Yeni bulgular içeren ToolResult (kopyası).
-        """
-        new_findings = [
-            f for f in result.findings
-            if f.fingerprint() not in existing_fingerprints
-        ]
-        dedup_count = len(result.findings) - len(new_findings)
-        if dedup_count:
-            logger.debug(
-                f"[{self.tool_name}] {dedup_count} tekrar bulgu çıkarıldı "
-                f"({len(new_findings)} yeni kaldı)"
-            )
-        result.findings = new_findings
-        return result
-
     def version(self) -> Optional[str]:
         """Araç versiyonunu döndür (opsiyonel)."""
         return None
@@ -406,150 +375,6 @@ class ToolIntegration(ABC):
         return f"<{self.__class__.__name__} [{avail}] binary={self.binary!r}>"
 
 
-# ---------------------------------------------------------------------------
-# FindingCorrelator — araçlar arası tekilleştirme
-# ---------------------------------------------------------------------------
-
-class FindingCorrelator:
-    """
-    Birden fazla araçtan gelen bulguları tekilleştirir.
-
-    Kullanım
-    --------
-    ```python
-    correlator = FindingCorrelator()
-    nuclei_result = correlator.add(nuclei_result)   # yeni bulgular işaretlendi
-    dalfox_result = correlator.add(dalfox_result)   # çakışanlar çıkarıldı
-    all_new = correlator.all_findings()
-    ```
-    """
-
-    def __init__(self) -> None:
-        self._seen: Set[str] = set()
-        self._all_findings: List[ToolFinding] = []
-
-    def add(self, result: ToolResult, tool: ToolIntegration) -> ToolResult:
-        """Sonucu ekle, mevcut bulgularla çakışanları filtrele."""
-        result = tool.correlate(result, frozenset(self._seen))
-        for f in result.findings:
-            fp = f.fingerprint()
-            self._seen.add(fp)
-            self._all_findings.append(f)
-        return result
-
-    def seed(self, fingerprints: Set[str]) -> None:
-        """Mevcut WebSecure bulgu parmak izlerini ekle (başlangıç noktası)."""
-        self._seen.update(fingerprints)
-
-    def all_findings(self) -> List[ToolFinding]:
-        return list(self._all_findings)
-
-    def seen_count(self) -> int:
-        return len(self._seen)
-
-
-# ---------------------------------------------------------------------------
-# ToolRegistry — Singleton araç kayıt sistemi
-# ---------------------------------------------------------------------------
-
-class ToolRegistry:
-    """
-    Mevcut tüm araç entegrasyonlarını yöneten singleton kayıt.
-
-    Kullanım
-    --------
-    ```python
-    registry = ToolRegistry.instance()
-    registry.register(NucleiIntegration())
-    available = registry.available_tools()
-    result = registry.run("nuclei", target="https://example.com")
-    ```
-    """
-
-    _instance: Optional["ToolRegistry"] = None
-    _instance_lock: threading.Lock = threading.Lock()
-
-    def __init__(self) -> None:
-        self._tools: Dict[str, ToolIntegration] = {}
-
-    @classmethod
-    def instance(cls) -> "ToolRegistry":
-        if cls._instance is None:
-            with cls._instance_lock:
-                if cls._instance is None:
-                    cls._instance = cls()
-        return cls._instance
-
-    def register(self, tool: ToolIntegration) -> None:
-        self._tools[tool.tool_name] = tool
-        # is_available() bazı araçlarda PAHALIDIR (httpx → 'httpx -version' subprocess;
-        # nmap → winreg/FS taraması). Bu satır __init__._auto_register_tools() içinde
-        # import anında 11 araç için çağrılıyordu; f-string log-seviyesinden BAĞIMSIZ
-        # eager değerlendiğinden, paketi import etmek varsayılan (WARNING) seviyede bile
-        # bir subprocess doğurup ×11 availability probe yapıyordu (boşa iş — madde 10).
-        # isEnabledFor ile yalnız debug açıkken hesaplanır.
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(f"[ToolRegistry] Kayıtlı: {tool.tool_name} (mevcut={tool.is_available()})")
-
-    def get(self, name: str) -> Optional[ToolIntegration]:
-        return self._tools.get(name)
-
-    def available_tools(self) -> List[str]:
-        return [n for n, t in self._tools.items() if t.is_available()]
-
-    def all_tools(self) -> List[str]:
-        return list(self._tools.keys())
-
-    def run(self, name: str, target: str, **kwargs) -> Optional[ToolResult]:
-        tool = self._tools.get(name)
-        if tool is None:
-            logger.warning(f"[ToolRegistry] Araç bulunamadı: {name!r}")
-            return None
-        if not tool.is_available():
-            logger.info(f"[ToolRegistry] Araç mevcut değil (atlanıyor): {name}")
-            return ToolResult(
-                tool=name, target=target, status=ToolStatus.NOT_FOUND
-            )
-        return tool.run(target, **kwargs)
-
-    def run_all(
-        self,
-        target: str,
-        tools: Optional[List[str]] = None,
-        correlator: Optional[FindingCorrelator] = None,
-        **kwargs,
-    ) -> Dict[str, ToolResult]:
-        """
-        Tüm (veya seçili) araçları çalıştır.
-
-        Parametreler
-        ------------
-        target     : Hedef URL
-        tools      : None -> tüm mevcut araçlar
-        correlator : Varsa tekilleştirme yapılır
-        """
-        names = tools or self.available_tools()
-        results: Dict[str, ToolResult] = {}
-
-        for name in names:
-            tool = self._tools.get(name)
-            if tool is None or not tool.is_available():
-                continue
-            try:
-                result = tool.run(target, **kwargs)
-                if correlator is not None:
-                    result = correlator.add(result, tool)
-                results[name] = result
-                logger.info(
-                    f"[ToolRegistry] {name}: {result.status.value}  "
-                    f"{result.finding_count} bulgu  "
-                    f"{result.duration_s:.1f}s"
-                )
-            except Exception as exc:
-                logger.error(f"[ToolRegistry] {name} hata: {exc!r}", exc_info=True)
-
-        return results
-
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -561,6 +386,4 @@ __all__ = [
     "ToolFinding",
     "ToolResult",
     "ToolIntegration",
-    "FindingCorrelator",
-    "ToolRegistry",
 ]
