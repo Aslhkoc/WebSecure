@@ -98,22 +98,64 @@ def _is_http_url(u: str) -> bool:
     p = urlparse(u)
     return p.scheme in ("http", "https") and bool(p.netloc)
 
+_INPUT_TAG_RX = re.compile(r"<input\b[^>]*>", re.I)
+_ATTR_QUOTED_RX = re.compile(r"""([\w:-]+)\s*=\s*(["'])(.*?)\2""", re.S)
+_ATTR_BARE_RX = re.compile(r"""([\w:-]+)\s*=\s*([^\s"'>]+)""")
+_USER_NAME_HINTS = ("user", "login", "email", "mail", "account", "kullanici", "eposta")
+
+
+def _input_attrs(tag: str) -> Dict[str, str]:
+    """Bir <input> etiketinin özniteliklerini SIRADAN BAĞIMSIZ çıkar."""
+    attrs = {k.lower(): v for k, _q, v in _ATTR_QUOTED_RX.findall(tag)}
+    for k, v in _ATTR_BARE_RX.findall(tag):
+        attrs.setdefault(k.lower(), v)
+    return attrs
+
+
 def _infer_login_fields(html: str) -> tuple[Optional[str], Optional[str]]:
+    """Login formundaki gerçek (kullanıcı, parola) alan ADLARINI çıkar.
+
+    [Fix] Eski regex ``type``'ın ``name``'den ÖNCE yazılmasını şart koşuyordu;
+    ``<input name="pwd" type="password">`` gibi yaygın sırayı hiç yakalamıyordu.
+    Artık öznitelikler sıradan bağımsız ayrıştırılır.
+    """
     if not html:
         return (None, None)
-    m = re.search(r'<input[^>]+type=["\']password["\'][^>]*name=["\']([^"\']+)["\']', html, re.I)
-    pwd_name = m.group(1) if m else None
-    u = re.search(r'<input[^>]+type=["\']email["\'][^>]*name=["\']([^"\']+)["\']', html, re.I)
-    if not u:
-        u = re.search(r'<input[^>]+type=["\']text["\'][^>]*name=["\']([^"\']+)["\']', html, re.I)
-    user_name = u.group(1) if u else None
-    for pat in ("user", "login", "email"):
-        u2 = re.search(rf'<input[^>]+name=["\']([^"\']*{pat}[^"\']*)["\']', html, re.I)
-        if u2:
-            cand = u2.group(1)
-            if not user_name or len(cand) <= len(user_name):
-                user_name = cand
-    return (user_name, pwd_name)
+    inputs = [_input_attrs(t) for t in _INPUT_TAG_RX.findall(html)]
+    pwd_name = next(
+        (a["name"] for a in inputs
+         if a.get("name") and (a.get("type") or "").lower() == "password"),
+        None,
+    )
+    best: Optional[str] = None
+    best_score = 0
+    for a in inputs:
+        name = a.get("name")
+        typ = (a.get("type") or "text").lower()
+        if not name or name == pwd_name or typ not in ("text", "email", "tel"):
+            continue
+        score = 1
+        if typ == "email":
+            score = 3
+        elif any(h in name.lower() for h in _USER_NAME_HINTS):
+            score = 2
+        if score > best_score:
+            best, best_score = name, score
+    return (best, pwd_name)
+
+
+def _profile_credentials(cfg: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """auth.profiles[0] → (kullanıcı, parola); yoksa auth.username/password."""
+    auth = (cfg or {}).get("auth") or {}
+    profs = auth.get("profiles") if isinstance(auth.get("profiles"), list) else []
+    p0 = profs[0] if profs and isinstance(profs[0], dict) else {}
+    user = p0.get("username") or auth.get("username")
+    pwd = p0.get("password") or auth.get("password")
+    return (str(user) if user else None, str(pwd) if pwd else None)
+
+
+def _has_password_key(data: Dict[str, Any]) -> bool:
+    return any(("pass" in str(k).lower() or "pwd" in str(k).lower()) for k in (data or {}))
 
 # -----------------------------------------------------------------------------
 # Başarı göstergeleri
@@ -324,34 +366,61 @@ def _type_safe(el, text: str) -> bool:
         return True
     return False
 
-def _run_flow_dsl(driver, config: Dict[str, Any], debug: bool = False) -> None:
+def _flow_dsl_steps(config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Login akış adımları: ``auth.flow_dsl`` (öncelikli) ya da ``settings.flow_dsl``."""
+    cfg = config or {}
+    steps = ((cfg.get("auth") or {}).get("flow_dsl")
+             or (cfg.get("settings") or {}).get("flow_dsl") or [])
+    return [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
+
+
+def _run_flow_dsl(driver, config: Dict[str, Any], debug: bool = False) -> int:
+    """Config'teki çok-adımlı login akışını (navigate/type/click/wait) çalıştır.
+
+    ``type`` değerlerinde ``{username}`` / ``{password}`` yer tutucuları profil
+    kimlik bilgileriyle doldurulur (parolayı adımlara düz yazmak gerekmez).
+    Çalıştırılan adım sayısını döndürür.
+    """
     if not (driver and _has_selenium):
-        return
-    settings = (config or {}).get("settings", {})
-    flow_steps = (settings or {}).get("flow_dsl", []) or []
+        return 0
+    flow_steps = _flow_dsl_steps(config)
+    p_user, p_pass = _profile_credentials(config)
+    executed = 0
     for step in flow_steps:
-        if "navigate" in step and hasattr(driver, "get"):
-            url = step["navigate"]
-            base = getattr(driver, "current_url", "")
-            driver.get(url if _is_http_url(str(url)) else urljoin(str(base), str(url)))
-            if debug:
-                logging.debug(f"[flow_dsl] Navigate -> {url}")
-        elif "type" in step:
-            selector = step["type"]["selector"]
-            el = _find_first(driver, [(By.CSS_SELECTOR, selector)], timeout=6) if _has_selenium else None  # type: ignore[arg-type]
-            if _type_safe(el, step["type"]["value"]) and debug:
-                logging.debug(f"[flow_dsl] Type -> {selector}")
-        elif "click" in step:
-            selector = step["click"]["selector"]
-            el = _find_first(driver, [(By.CSS_SELECTOR, selector)], timeout=6) if _has_selenium else None  # type: ignore[arg-type]
-            if _click_safe(el) and debug:
-                logging.debug(f"[flow_dsl] Click -> {selector}")
-        elif "wait" in step:
-            # İstisnasız bekleme: element görünüp görünmediğine hızlı bak ve geç
-            selector = step["wait"]["selector"]
-            _ = _find_first(driver, [(By.CSS_SELECTOR, selector)], timeout=int(step["wait"].get("timeout", 8))) if _has_selenium else None  # type: ignore[arg-type]
-            if debug:
-                logging.debug(f"[flow_dsl] Wait-ish -> {selector}")
+        executed += 1
+        if "type" in step and isinstance(step.get("type"), dict):
+            raw_val = str(step["type"].get("value", ""))
+            step = {"type": {**step["type"],
+                             "value": raw_val.replace("{username}", p_user or "")
+                                             .replace("{password}", p_pass or "")}}
+        try:
+            if "navigate" in step and hasattr(driver, "get"):
+                url = step["navigate"]
+                base = getattr(driver, "current_url", "")
+                driver.get(url if _is_http_url(str(url)) else urljoin(str(base), str(url)))
+                if debug:
+                    logging.debug(f"[flow_dsl] Navigate -> {url}")
+            elif "type" in step:
+                selector = step["type"]["selector"]
+                el = _find_first(driver, [(By.CSS_SELECTOR, selector)], timeout=6)  # type: ignore[arg-type]
+                if _type_safe(el, step["type"]["value"]) and debug:
+                    logging.debug(f"[flow_dsl] Type -> {selector}")
+            elif "click" in step:
+                selector = step["click"]["selector"]
+                el = _find_first(driver, [(By.CSS_SELECTOR, selector)], timeout=6)  # type: ignore[arg-type]
+                if _click_safe(el) and debug:
+                    logging.debug(f"[flow_dsl] Click -> {selector}")
+            elif "wait" in step:
+                # İstisnasız bekleme: element görünüp görünmediğine hızlı bak ve geç
+                selector = step["wait"]["selector"]
+                _ = _find_first(driver, [(By.CSS_SELECTOR, selector)], timeout=int(step["wait"].get("timeout", 8)))  # type: ignore[arg-type]
+                if debug:
+                    logging.debug(f"[flow_dsl] Wait-ish -> {selector}")
+        except Exception as exc:
+            # Bozuk/eksik adım (selector yok, sayfa açılamadı...) tüm login'i
+            # çökertmesin — uyar ve sıradaki adıma geç.
+            logging.warning(f"[flow_dsl] Adım {executed} atlandı ({type(exc).__name__}): {step!r:.120}")
+    return executed
 
 # -----------------------------------------------------------------------------
 # WebDriver ile sezgisel form login
@@ -591,6 +660,20 @@ class RequestsLoginStrategy(LoginStrategy):
         r0 = self.session.get(ln, timeout=int(self.cfg.get("timeout", 12)), allow_redirects=True, verify=getattr(self.session, "verify", True))
         token = extract_csrf(getattr(r0, "text", "") or "") or extract_csrf_legacy(getattr(r0, "text", "") or "")
         data = dict(login_cfg.get("data") or {})
+        # Profil kimlik bilgileri verilmiş ama login.data'da parola alanı yoksa:
+        # login sayfasından GERÇEK alan adlarını çıkar ve doldur. (Eskiden profil
+        # bilgisi bu stratejide hiç kullanılmıyordu → yalnız CSRF POST ediliyordu.)
+        p_user, p_pass = _profile_credentials(self.cfg)
+        if p_user and p_pass and not _has_password_key(data):
+            uf = login_cfg.get("username_field")
+            pf = login_cfg.get("password_field")
+            if not (uf and pf):
+                iu, ip = _infer_login_fields(getattr(r0, "text", "") or "")
+                uf, pf = uf or iu, pf or ip
+            if uf and pf:
+                data.setdefault(uf, p_user)
+                data[pf] = p_pass
+                self._emit("auth.fields_inferred", {"username_field": uf, "password_field": pf})
         if token and not any(k in data for k in _CSRF_NAMES):
             data["_csrf"] = token
         method = (login_cfg.get("method") or "POST").upper()
@@ -622,6 +705,18 @@ class WebDriverLoginStrategy(LoginStrategy):
     def run(self) -> bool:
         if not self.driver:
             return False
+        # Kullanıcı tanımlı çok-adımlı login akışı (auth.flow_dsl / settings.flow_dsl)
+        # varsa önce onu çalıştır — SSO/2-adımlı/JS-ağırlıklı login'ler sezgisel
+        # tek-form yaklaşımıyla açılamaz. Başarısızsa sezgisele düşülür.
+        if _flow_dsl_steps(self.cfg):
+            n = _run_flow_dsl(self.driver, self.cfg, debug=bool(self.cfg.get("debug")))
+            page = getattr(self.driver, "page_source", "") or ""
+            ok_dsl = _looks_authenticated(page, None, self.hints)
+            self._emit("auth.flow_dsl_login", {"ok": bool(ok_dsl), "steps": n})
+            if ok_dsl:
+                base_dsl = self.base_url or (self.cfg.get("base_url") or self.cfg.get("target") or "")
+                _sync_driver_cookies_to_session(self.driver, self.session, str(base_dsl) or None)
+                return True
         auth = (self.cfg.get("auth") or {})
         login_cfg = (auth.get("login") or {})
         profs = ((auth.get("profiles") or []) if isinstance(auth.get("profiles"), list) else [])
@@ -727,9 +822,26 @@ def _login_with_form(session: requests.Session, login_cfg: Dict[str, Any],
         return {"ok": False, "code": 0, "text": ""}
 
     method = (login_cfg.get("method") or "POST").upper()
-    uf = login_cfg.get("username_field", "username")
-    pf = login_cfg.get("password_field", "password")
-    extra = login_cfg.get("extra", {}) or {}
+    uf = login_cfg.get("username_field")
+    pf = login_cfg.get("password_field")
+    extra = dict(login_cfg.get("extra", {}) or {})
+    # Alan adları açıkça verilmediyse login sayfasından çıkar (+ CSRF).
+    # Eskiden körlemesine "username"/"password" varsayılıyordu → farklı adlı
+    # formlarda (user_email, pwd...) rol oturumu sessizce açılmıyordu.
+    if not (uf and pf) or not any(k in extra for k in _CSRF_NAMES):
+        try:
+            r0 = session.get(url, allow_redirects=True, timeout=30)
+            page = getattr(r0, "text", "") or ""
+            if not (uf and pf):
+                iu, ip = _infer_login_fields(page)
+                uf, pf = uf or iu, pf or ip
+            tok = extract_csrf(page)
+            if tok and not any(k in extra for k in _CSRF_NAMES):
+                extra["_csrf"] = tok
+        except Exception as exc:
+            logging.debug(f"[auth_flow] login sayfası alınamadı ({exc!r}) — varsayılan alan adları")
+    uf = uf or "username"
+    pf = pf or "password"
     data = {uf: username, pf: password, **extra}
 
     r = session.post(url, data=data, allow_redirects=True, timeout=30) if method == "POST" else \
