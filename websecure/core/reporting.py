@@ -350,6 +350,18 @@ def finalize_reports(ctx: dict, cfg: dict) -> dict:
     # Attack-attempt telemetry → results (per-input "denenen payloadlar" log)
     _attach_runtime_telemetry(results)
 
+    # [AI] İSTEĞE BAĞLI LLM analiz katmanı (opt-in; config.llm.enabled + API anahtarı).
+    # TÜM bulgular toplandıktan SONRA, rapor üretiminden ÖNCE çalışır; sonucu
+    # results["llm_analysis"]'e yazar. Kapalıysa/hazır değilse sessizce atlanır ve
+    # raporlama hiçbir şekilde etkilenmez.
+    try:
+        from websecure.llm import run_llm_analysis
+        _ai = run_llm_analysis(results, cfg)
+        if _ai:
+            results["llm_analysis"] = _ai
+    except Exception as _ai_exc:
+        log_warn(f"[reporting] LLM analiz katmanı atlandı: {_ai_exc!r}")
+
     # Ensure output dir exists
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
