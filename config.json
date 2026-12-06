@@ -1186,18 +1186,6 @@
   "ssrf": {
     "echo_endpoint": "/ssrf/echo"
   },
-  "llm": {
-    "enabled": false,
-    "_note": "ISTEGE BAGLI yapay zeka analiz katmani. VARSAYILAN KAPALI. enabled=true VE bir API anahtari (api_key veya WEBSECURE_LLM_API_KEY/ANTHROPIC_API_KEY ortam degiskeni) oldugunda calisir. Tarama MOTORUNA DOKUNMAZ; yalniz toplanmis bulgulari okuyup saldiri zinciri/triyaj/PoC onerisi uretir ve rapora 'AI Analizi' bolumu ekler. DIKKAT: acildiginda hedef URL/payload/kanit ozetleri secilen LLM saglayicisina GONDERILIR.",
-    "provider": "anthropic",
-    "model": "",
-    "api_key": "",
-    "base_url": "",
-    "timeout": 60,
-    "max_tokens": 2048,
-    "temperature": 0.2,
-    "max_findings": 60
-  },
   "output_dir": "output",
   "nmap": {
     "enabled": true,

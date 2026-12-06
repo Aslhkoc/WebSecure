@@ -225,96 +225,6 @@ def _max_finding_bucket_len(results: dict, exclude: str = "final") -> int:
     return _mx
 
 
-def _render_llm_analysis(results: dict) -> str:
-    """AI (LLM) analiz bölümü — saldırı zincirleri, triyaj ve öneriler.
-
-    ``results['llm_analysis']`` (reporting.finalize_reports içinde opt-in LLM
-    katmanınca yazılır) yoksa boş string döner → rapor hiç değişmez.
-    """
-    import html as _html
-    data = results.get("llm_analysis") if isinstance(results, dict) else None
-    if not isinstance(data, dict):
-        return ""
-
-    def esc(v) -> str:
-        return _html.escape("" if v is None else str(v))
-
-    _sev_cls = {"critical": "c-critical", "high": "c-high", "medium": "c-medium",
-                "low": "c-low", "info": "c-info"}
-
-    def badge(sev) -> str:
-        cls = _sev_cls.get(str(sev or "").lower(), "c-info")
-        return f'<span class="stat-value {cls}" style="font-size:0.78rem">{esc(sev or "—")}</span>'
-
-    meta = data.get("_meta") or {}
-    summary = esc(data.get("summary"))
-    risk = esc(data.get("risk_assessment"))
-    chains = data.get("attack_chains") or []
-    prioritized = data.get("prioritized_findings") or []
-    recs = data.get("recommendations") or []
-
-    chains_html = ""
-    for ch in chains:
-        if not isinstance(ch, dict):
-            continue
-        steps = ch.get("steps") or []
-        steps_html = "".join(f"<li>{esc(s)}</li>" for s in steps if s)
-        used = ch.get("findings_used") or []
-        used_html = ""
-        if used:
-            used_html = ("<div style='color:var(--text-muted);font-size:0.82rem;margin-top:4px'>"
-                         "İlgili bulgular: " + esc(", ".join(str(u) for u in used)) + "</div>")
-        chains_html += f"""
-        <div style="border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin:10px 0;background:var(--bg-alt,#1a1a2e0a)">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-            <strong>{esc(ch.get('title'))}</strong>{badge(ch.get('severity'))}
-          </div>
-          <ol style="margin:8px 0 6px 18px;padding:0">{steps_html}</ol>
-          <div style="font-size:0.88rem"><em>Etki:</em> {esc(ch.get('impact'))}</div>
-          {used_html}
-        </div>"""
-    if not chains_html:
-        chains_html = "<p style='color:var(--text-muted)'>Birden fazla bulguyu birleştiren saldırı zinciri önerilmedi.</p>"
-
-    prio_html = ""
-    for p in prioritized:
-        if not isinstance(p, dict):
-            continue
-        prio_html += (f"<tr><td>{esc(p.get('title'))}</td><td>{badge(p.get('severity'))}</td>"
-                      f"<td>{esc(p.get('why'))}</td></tr>")
-    prio_table = (f"""<table style="width:100%;border-collapse:collapse;margin:8px 0">
-        <thead><tr><th style="text-align:left">Bulgu</th><th style="text-align:left">Önem</th>
-        <th style="text-align:left">Neden öncelikli</th></tr></thead><tbody>{prio_html}</tbody></table>"""
-        if prio_html else "")
-
-    recs_html = "".join(f"<li>{esc(r)}</li>" for r in recs if r)
-    recs_block = f"<h3>Öneriler</h3><ul>{recs_html}</ul>" if recs_html else ""
-
-    model_line = esc(f"{meta.get('provider','?')} / {meta.get('model','?')}")
-    usage = meta.get("usage") or {}
-    tok = ""
-    if usage.get("input_tokens") or usage.get("output_tokens"):
-        tok = f" · {esc(usage.get('input_tokens'))}→{esc(usage.get('output_tokens'))} token"
-    trunc = ""
-    if meta.get("truncated"):
-        trunc = (f" · en kritik {esc(meta.get('analyzed_count'))}/{esc(meta.get('finding_count'))} "
-                 "bulgu analiz edildi")
-
-    return f"""
-    <h2>[AI] Yapay Zeka Analizi</h2>
-    <p style="color:var(--text-muted);font-size:0.82rem;margin:-0.4rem 0 0.8rem">
-        Model: {model_line}{tok}{trunc}. Bu bölüm danışmanlık amaçlıdır; tarama motoru üretmez.
-    </p>
-    <div style="border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:14px">
-        {f'<p style="font-size:0.98rem">{summary}</p>' if summary else ''}
-        {f'<p><strong>Risk değerlendirmesi:</strong> {risk}</p>' if risk else ''}
-        <h3>Saldırı Zincirleri</h3>
-        {chains_html}
-        {('<h3>Önceliklendirilmiş Bulgular</h3>' + prio_table) if prio_table else ''}
-        {recs_block}
-    </div>"""
-
-
 def _render_attack_attempts(results: dict) -> str:
     """Collapsed per-input log of injection attempts (which payload was tried at
     which input, and what came back). Successful/confirmed attempts also appear in
@@ -1696,9 +1606,6 @@ def render_html_dashboard(results: dict) -> str:
         </div>
         """
 
-    # --- AI (LLM) analiz bölümü (opt-in; yoksa boş) ---
-    llm_html = _render_llm_analysis(results)
-
     # --- Attack-attempt log (denenen payloadlar + yanıtlar, collapsed) ---
     attempts_html = _render_attack_attempts(results)
 
@@ -2176,9 +2083,6 @@ def render_html_dashboard(results: dict) -> str:
 
     <!-- Charts -->
     { charts_html }
-
-    <!-- AI (LLM) Analysis -->
-    { llm_html }
 
     <!-- Network & SSL Info -->
     { ssl_html }
