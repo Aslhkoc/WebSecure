@@ -4326,17 +4326,6 @@ def build_plan(ctx) -> List[Dict[str, Any]]:
     out = [p for p in out if str(p.get('id') or '').lower() not in ('report','reporting') and 'report' not in (p.get('tags') or [])]
     return out
 
-def plan_visible(plan: Dict) -> Dict:
-    out = {"visible": []}
-    for name, entry in (plan or {}).items():
-        if isinstance(entry, dict) and entry.get("enabled"):
-            out["visible"].append({
-                "id": entry.get("id") or name,
-                "title": entry.get("title") or name,
-                "enabled": True
-            })
-    return out
-
 def _mk_result(name, status, metrics=None, errors=None):
     return {
         "name": name,
@@ -4346,67 +4335,6 @@ def _mk_result(name, status, metrics=None, errors=None):
         "metrics": metrics or {},
         "errors": errors or [],
     }
-
-
-def run_discovery(ctx):
-
-    url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None)
-
-    if not isinstance(getattr(ctx, "results", None), dict):
-        setattr(ctx, "results", {})
-    results = ctx.results  # type: ignore[attr-defined]  # ctx shape varies (dict or ScanContext)
-
-    if url:
-        from websecure.crawler import WebCrawler
-        try:
-            _wc = WebCrawler(getattr(ctx, "session", None), url, debug=bool(getattr(ctx, "debug", False)))
-            _res = _wc.start()
-            if isinstance(_res, dict):
-                results.update(_res)
-        except Exception as e:
-            add_result("errors", {"stage": "discovery_fallback", "error": str(e)})
-
-    # --- Smart Tactics Analysis: header + body + endpoint-based detection ---
-    if isinstance(results, dict):
-        techs = set(getattr(ctx, "technologies", []) or [])
-        endpoints = results.get("endpoints", []) or []
-
-        # Endpoint URL pattern detection
-        if any("graphql" in u or "/gql" in u for u in endpoints):
-            techs.add("graphql")
-        if any("/api/" in u for u in endpoints) or any(u.endswith(".json") for u in endpoints):
-            techs.add("rest_api")
-        if any("wp-content" in u or "wp-json" in u or "wp-admin" in u for u in endpoints):
-            techs.add("wordpress"); techs.add("php")
-        if any(".jsp" in u or ".do" in u for u in endpoints):
-            techs.add("java")
-        if any(".php" in u for u in endpoints):
-            techs.add("php")
-        if any(".aspx" in u or ".ashx" in u for u in endpoints):
-            techs.add("aspnet")
-        if any("websocket" in u or "/ws/" in u for u in endpoints):
-            techs.add("websocket")
-        if any("socket.io" in u for u in endpoints):
-            techs.add("websocket"); techs.add("nodejs")
-
-        # Also do a fresh header probe if we haven't done it yet
-        if url and not getattr(ctx, "_tech_probe_done", False):
-            try:
-                from websecure.core.http import hardened_session as _hs
-                _resp = _hs({}).get(url, timeout=8, allow_redirects=True)
-                techs |= _detect_technologies(_resp)
-                ctx._tech_probe_done = True
-            except Exception as exc:
-                _logger.debug(f"[phases] Header tech probe failed for {url}: {exc!r}")
-
-        ctx.technologies = list(techs)
-        if techs:
-            add_result("meta", {"stage": "smart_analysis", "detected_technologies": list(techs)})
-            _logger.info(f"[SmartTactics] Teknolojiler: {', '.join(sorted(techs))}")
-
-    eps = len((results.get("endpoints") or [])) if isinstance(results, dict) else 0
-    add_result("phase_event", {"phase": "discovery", "checked": eps})
-    return _mk_result("discovery", "ok", {"endpoints": eps})
 
 
 def run_portscan(ctx):
@@ -4665,106 +4593,6 @@ def run_portscan(ctx):
 
     return _mk_result("portscan", "ok", {"scanned": nmap_mode, "open": len(open_ports)})
 
-
-def run_tls(ctx):
-    """TLS taraması: scan_tls_quick(url|[url])"""
-    from websecure.scanners.tls import scan_tls_quick as _scan_tls_quick
-    url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None)
-    if not url:
-        return _mk_result("tls", "skipped:no-url")
-    _scan_tls_quick(url)
-    return _mk_result("tls", "ok")
-
-
-def run_security_headers(ctx):
-    """Güvenlik başlıkları taraması."""
-    from websecure.scanners.infrastructure import get_security_headers as _scan_headers
-    session = getattr(ctx, "session", None)
-    url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None)
-    if not url:
-        return _mk_result("security_headers", "skipped:no-url")
-    results = getattr(ctx, "results", None) or {}
-    _scan_headers(url, results, session=session, debug=False)
-    return _mk_result("security_headers", "ok")
-
-
-def run_offensive(ctx):
-    """Offensive umbrella: discovery çıktısını tüm modüllere geçir.
-    Boşsa bile modüller 'checked_none' kanıtı üretmeli.
-    """
-    results = getattr(ctx, "results", {}) or {}
-    endpoints = list(dict.fromkeys((results.get("endpoints") or [])))
-
-    metrics = {}
-
-    if endpoints:
-        add_result("offensive", {"type": "discovery_feed", "count": len(endpoints)})
-    else:
-        add_result("offensive", {"type": "discovery_feed", "count": 0, "note": "checked_none"})
-
-    # Consolidated Offensive Phase
-    from websecure.scanners.jwt import JWTScanner
-    from websecure.scanners.graphql import GraphQLScanner
-    from websecure.scanners.ssrf_xxe import SSRFScanner
-    
-    url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None)
-    if not url:
-        return _mk_result("offensive", "skipped:no-url")
-
-    # Run JWT
-    jwt_s = JWTScanner(ctx.session, getattr(ctx, "results", None))
-    jwt_s.run(url) 
-    metrics["jwt"] = 1
-
-    # Run GraphQL
-    gql_s = GraphQLScanner(ctx.session, getattr(ctx, "results", None))
-    gql_s.run(url)
-    metrics["graphql"] = 1
-
-    # Run SSRF
-    # SSRFScanner expects endpoints in init and run() takes no args
-    ssrf_s = SSRFScanner(ctx.session, [url])
-    # Manually inject results dict because SSRFScanner creates its own if not passed (and it doesn't take it in init)
-    if getattr(ctx, "results", None) is not None:
-        ssrf_s.results = ctx.results
-    ssrf_s.run(url)
-    metrics["ssrf"] = 1
-
-    return _mk_result("offensive", "ok", metrics)
-def run_finalize(ctx):
-    # Final aggregation/report generation, if any
-    return _mk_result("finalize", "ok")
-
-
-def run_security_headers_basic(ctx, *, event_cb=None):
-    from websecure.scanners.infrastructure import get_security_headers as _scan_headers
-    from websecure.core.reporting import add_result
-    sess = getattr(ctx, "session", None)
-    base_url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None) or getattr(ctx, "target", None)
-    results = getattr(ctx, "results", {})
-    _scan_headers(base_url, results, session=sess, debug=bool(getattr(ctx, "debug", False)))
-    add_result("meta", {"stage": "headers_checked", "base_url": base_url})
-    return results.get("headers", {})
-
-
-def run_tls_basic(ctx, *, event_cb=None):
-    from websecure.scanners.tls import scan_tls as _scan_tls
-    from websecure.core.reporting import add_result
-
-    base_url = getattr(ctx, "base_url", None) or ""
-    results = getattr(ctx, "results", {}) or {}
-    session = getattr(ctx, "session", None)
-    config = getattr(ctx, "config", {}) or {}
-
-    _scan_tls(
-        base_url,
-        results=results,
-        session=session,
-        config=config,
-        debug=bool(getattr(ctx, "debug", False)),
-    )
-    add_result("meta", {"stage": "tls_checked", "base_url": base_url})
-    return results.get("tls", {})
 
 def run_plan_if_needed(ctx: dict):
     """

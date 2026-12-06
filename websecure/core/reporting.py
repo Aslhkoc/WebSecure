@@ -989,10 +989,6 @@ def get_bucket_results() -> Dict[str, List[Dict[str, Any]]]:
 
 
 # -------------------- Grafik Üretimi (Matplotlib) --------------------
-def _safe_norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
-
-
 def _generate_charts(results: Dict, out_dir: str) -> List[Dict[str, str]]:
     """
     3 pasta grafik üretir ve yan yana galeride gösterilir:
@@ -1120,65 +1116,6 @@ def _generate_charts(results: Dict, out_dir: str) -> List[Dict[str, str]]:
 
 
 # -------------------- Markdown Render --------------------
-def _percentile(arr, p):
-    # Guard: boş veya sayıya indirgenemeyen dizi -> 0.0
-    if not arr:
-        return 0.0
-
-    # Sayıya güvenli dönüştürücü (istisnasız)
-    def _to_float(x):
-        s = str(x).strip()
-        # ±12, 12.3, .5, 1e3, -2.5E-2 vb.
-        if re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", s):
-            return float(s)
-        return None
-
-    vals = [v for v in (_to_float(x) for x in arr) if v is not None]
-    if not vals:
-        return 0.0
-
-    # p aralığını [0,100] içine sıkıştır
-    pf = _to_float(p)
-    p = 0.0 if pf is None else max(0.0, min(100.0, pf))
-
-    arr2 = sorted(vals)
-    k = (len(arr2) - 1) * (p / 100.0)
-    f = int(k)
-    c = min(f + 1, len(arr2) - 1)
-    if f == c:
-        return float(arr2[f])
-    d0 = arr2[f] * (c - k)
-    d1 = arr2[c] * (k - f)
-    return float(d0 + d1)
-
-
-def _rt_histogram(ms_list):
-    buckets = [
-        (0, 100, '<100ms'),
-        (100, 300, '100–300ms'),
-        (300, 1000, '300ms–1s'),
-        (1000, 3000, '1–3s'),
-        (3000, 999999999, '>3s'),
-    ]
-    out = {label: 0 for _, _, label in buckets}
-
-    def _to_float(x):
-        s = str(x).strip()
-        if re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", s):
-            return float(s)
-        return None
-
-    for x in (ms_list or []):
-        v = _to_float(x)
-        if v is None:
-            continue
-        for lo, hi, label in buckets:
-            if lo <= v < hi:
-                out[label] += 1
-                break
-    return out
-
-
 MAX_POC_LEN = 4000
 
 
@@ -2480,33 +2417,6 @@ def _rule_ns(cfg: dict | None) -> str:
     return ns if isinstance(ns, str) and ns.strip() else "websecure"
 
 
-def _mk_rule_id(rtype: str, cfg: dict | None) -> str:
-    base = (rtype or "GEN").upper().replace(" ", "_").replace("-", "_")
-    return f"{_rule_ns(cfg)}/{base}"
-
-
-def _build_registry(items: list[dict], cfg: dict | None) -> dict:
-    reg = {k.upper(): dict(v) for k, v in RULE_REGISTRY_DEFAULTS.items()}
-    for it in items or []:
-        t = str(it.get("type") or it.get("title") or "GEN").upper().replace(" ", "_").replace("-", "_")
-        if t not in reg:
-            reg[t] = {
-                "name": t.title().replace("_", " "),
-                "description": it.get("description") or it.get("reason") or "",
-                "recommendation": it.get("recommendation") or "",
-            }
-    return reg
-
-
-def _map_severity_to_level(sev: str) -> str:
-    s = (sev or "").lower()
-    if s in ("Critical", "critical"): return "error"
-    if s in ("High", "high"):     return "error"
-    if s in ("Medium", "medium"):     return "warning"
-    if s in ("Low", "low"):       return "note"
-    return "note"
-
-
 def _diff_findings(base: Dict, cur: Dict) -> Dict:
     def _key(x: Dict) -> str:
         return f"{x.get('type')}|{x.get('url')}|{x.get('param')}|{x.get('location')}"
@@ -2671,18 +2581,6 @@ def summarize_by_severity(results: Dict) -> Dict[str, int]:
         else:
             counts["Informational"] += 1
     return counts
-
-
-def to_markdown_summary(results: Dict) -> str:
-    c = summarize_by_severity(results)
-    return (
-        "| Severity | Count |\n|---|---:|\n"
-        f"| Critical | {c['Critical']} |\n"
-        f"| High | {c['High']} |\n"
-        f"| Medium | {c['Medium']} |\n"
-        f"| Low | {c['Low']} |\n"
-        f"| Informational | {c['Informational']} |\n"
-    )
 
 
 # ===================== SARIF / JUnit Export =====================
@@ -2971,14 +2869,6 @@ def to_junit(results: Dict, suite_name: str = "websec") -> str:
 _plan_logs = []
 
 
-def add_plan_log(phase_id: str, step: str, data: dict):
-    _plan_logs.append({"phase": phase_id, "step": step, "data": data, "ts": datetime.now(timezone.utc).isoformat() + "Z"})
-
-
-def get_plan_logs():
-    return list(_plan_logs)
-
-
 def attach_oast_evidence(result: dict, events):
     if not events:
         return result
@@ -3000,22 +2890,6 @@ def _path_bucket(u: str) -> str:
     # İlk segmenti al ("/foo/bar" -> "/foo", "foo" -> "/")
     seg = path.split("/", 2)[1] if "/" in path[1:] else ""
     return "/" + (seg or "")
-
-
-def _group_paths_for_auth_gap(items: list[dict]) -> list[dict]:
-    if not items: return []
-    buckets = {}
-    for it in items:
-        u = str(it.get("url") or "")
-        st = int(it.get("status") or 0)
-        b = _path_bucket(u)
-        k = (b, st)
-        buckets.setdefault(k, 0)
-        buckets[k] += 1
-    out = []
-    for (b, st), cnt in sorted(buckets.items(), key=lambda x: (-x[1], x[0])):
-        out.append({"bucket": b, "status": st, "count": cnt})
-    return out
 
 
 def _summarize_auth_gap(results: Dict[str, Any]) -> Dict[str, Any]:
@@ -3094,11 +2968,6 @@ def get_counters() -> Dict[str, int]:
     return counters_snapshot()
 
 
-def counters_reset() -> None:
-    with _counters_lock:
-        _counters.clear()
-
-
 def _build_type_counts(items: List[Dict]) -> Dict[str, Dict[str, int]]:
     by_type: Dict[str, Dict[str, int]] = {}
     for it in (items or []):
@@ -3149,27 +3018,6 @@ def _gen_curl_for_finding(it: Dict) -> str:
         return f"curl -i -X {method} '{url}'"
     body = '' if payload is None else str(payload).replace("'", "'\\''")
     return f"curl -i -X {method} '{url}' -d '{body}'"
-
-
-def _render_risk_matrix(items: List[Dict]) -> str:
-    by_type = _build_type_counts(items)
-    totals = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Info": 0}
-    for d in by_type.values():
-        for k in list(totals.keys()):
-            totals[k] += int(d.get(k, 0) or 0)
-    lines = []
-    lines.append("## Risk Matrix")
-    lines.append("| Type | Critical | High | Medium | Low | Info | Total |")
-    lines.append("|-|-:|-:|-:|-:|-:|-:|")
-    for t, d in sorted(by_type.items(), key=lambda kv: (-kv[1].get("Critical", 0), -kv[1].get("High", 0), kv[0])):
-        tot = sum(int(d.get(k, 0) or 0) for k in ("Critical", "High", "Medium", "Low", "Info"))
-        lines.append(
-            f"| {t} | {d.get('Critical', 0)} | {d.get('High', 0)} | {d.get('Medium', 0)} | {d.get('Low', 0)} | {d.get('Info', 0)} | {tot} |")
-    lines.append(
-        f"| **Total** | **{totals['Critical']}** | **{totals['High']}** | **{totals['Medium']}** | **{totals['Low']}** | **{totals['Info']}** | **{sum(totals.values())}** |")
-    lines.append("")
-    lines.append(_gen_mermaid_pie("Findings by Severity", totals))
-    return "\n".join(lines)
 
 
 def _render_scanned_areas(results: Dict) -> str:
@@ -3829,10 +3677,6 @@ def export_sarif(results: dict, out_path: str) -> None:
     _gen_export_sarif(results, out_path)
 
 
-def phase_summary(ctx, results):
-    _ = (ctx and results); return None
-
-
 
 # === Finalize & Teardown (single-shot) =======================================
 try:
@@ -3940,14 +3784,6 @@ def finalize(session=None, cfg: Dict | None = None, results: Dict | None = None,
 
     _WS_FINALIZED = True
     return written or {}
-
-
-def _pull_metrics(ctx) -> dict:
-    d = {}
-    for k in ("http_metrics","coverage","engagement"):
-        if hasattr(ctx, k):
-            d[k] = getattr(ctx,k)
-    return d
 
 
 # ===========================================================================
