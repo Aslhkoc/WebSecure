@@ -642,170 +642,6 @@ def _phase_httpx_port_fallback(ctx, host: str) -> None:
     print(f"[PortScan/Python] Tamamlandı — {len(open_ports)} açık port bulundu.")
 
 
-def phase_portscan(ctx: dict):
-    """
-    Nmap port taraması.
-    Tarama modu config'deki scan_profile'a göre otomatik seçilir:
-      STEALTH  -> stealth mod (SYN -T2)
-      NORMAL   -> standard (servis+script)
-      AGGRESSIVE -> deep (OS+script+aggressive)
-    """
-    nmap_cfg = ctx.get("config", {}).get("nmap", {}) or {}
-    if not nmap_cfg.get("enabled", True):
-        add_result("meta", {"stage": "portscan", "severity": "note", "message": "nmap disabled"})
-        return
-
-    from websecure.integrations.nmap import NmapWrapper
-    host = ctx.get("host")
-    if not host:
-        u = ctx.get("url") or ctx.get("target") or ""
-        if u:
-            host = _host_from_url(u)
-    if not host:
-        return
-
-    nmap = NmapWrapper()
-    if not nmap.is_available():
-        add_result("meta", {"stage": "portscan", "severity": "warning", "message": "Nmap binary bulunamadı — httpx fallback ile HTTP portları taranıyor."})
-        _phase_httpx_port_fallback(ctx, host)
-        return
-
-    # Mode selection: _nmap config > scan_profile
-    _cfg_top = ctx.get("config") or {}
-    _nmap_profile = _cfg_top.get("_nmap", {})
-    nmap_mode = nmap_cfg.get("mode") or _nmap_profile.get("mode")
-    if not nmap_mode:
-        scan_profile = str(_cfg_top.get("scan_profile", "NORMAL")).upper()
-        nmap_mode = {"STEALTH": "stealth", "NORMAL": "standard", "AGGRESSIVE": "deep"}.get(scan_profile, "standard")
-
-    # Port override
-    ports_cfg = nmap_cfg.get("ports", [])
-    ports_arg = ",".join(map(str, ports_cfg)) if ports_cfg else None
-
-    # Extra args: config + profil ek argümanları
-    extra_args = list(nmap_cfg.get("arguments", []))
-    extra_args += _nmap_profile.get("extra_args", [])
-
-    # Vuln script mode if explicitly configured
-    vuln_mode = nmap_cfg.get("vuln_scripts", False)
-    if vuln_mode:
-        extra_args = extra_args + ["--script", "vuln,auth,default", "--script-timeout", "30s"]
-
-    # Akıllı port tarama stratejisi: hedefe göre mod seç
-    import socket as _socket
-    try:
-        resolved_ip = _socket.gethostbyname(host)
-        # RFC-1918 private ranges: 10.x.x.x, 172.16–31.x.x, 192.168.x.x
-        _parts = resolved_ip.split(".")
-        _second = int(_parts[1]) if len(_parts) >= 2 else 0
-        _private = (
-            resolved_ip.startswith("10.") or
-            resolved_ip.startswith("192.168.") or
-            (resolved_ip.startswith("172.") and 16 <= _second <= 31)
-        )
-        if _private and nmap_mode == "aggressive":
-            nmap_mode = "deep"  # iç ağda aggressive çok gürültülü
-    except Exception:
-        resolved_ip = None
-
-    _nmap_proxy = _cfg_top.get("_tor_proxy")
-
-    # [CDN/origin] CDN/WAF arkasındaysa nmap edge'i tarar → origin'i keşfetmeye
-    # çalış; bulunursa origin'i tam güç tara, bulunamazsa port taramasını
-    # 80/443 ile sınırla (tüm port taraması CDN üzerinde anlamsızdır).
-    _scan_target = host
-    try:
-        from websecure.integrations.nmap import assess_cdn_origin
-        _do_origin = bool(nmap_cfg.get("origin_discovery", True))
-        _cdn = assess_cdn_origin(host, url=ctx.get("url") or ctx.get("target"),
-                                 do_origin_discovery=_do_origin)
-        add_result("nmap_recon", _cdn)
-        if _cdn.get("is_cdn"):
-            add_result("meta", {"stage": "portscan", "severity": "note",
-                                "message": _cdn.get("note", "")})
-            if _cdn.get("origin_ip") and _cdn.get("origin_verified"):
-                _scan_target = _cdn["origin_ip"]
-                _logger.info(f"[Nmap] CDN bypass — gerçek origin taranıyor: {_scan_target}")
-            elif _cdn.get("limit_ports") and nmap_cfg.get("cdn_limit_to_web", True):
-                ports_arg = _cdn["limit_ports"]
-                _logger.info(f"[Nmap] CDN edge — port taraması {ports_arg} ile sınırlandı")
-    except Exception as _ce:
-        _logger.debug(f"[Nmap] CDN/origin değerlendirmesi atlandı: {_ce!r}")
-
-    _logger.info(f"[Nmap] Tarama modu: {nmap_mode}, hedef: {_scan_target}")
-    res = nmap.scan(_scan_target, ports=ports_arg, mode=nmap_mode, extra_args=extra_args or None, proxy=_nmap_proxy)
-
-    # Store OS guess in ctx for use by other phases
-    os_guesses = list({item["os_guess"] for item in res if item.get("os_guess")})
-    if os_guesses and isinstance(ctx, dict):
-        ctx.setdefault("os_guess", os_guesses[0])
-
-    for item in res:
-        p = item.get("port")
-        if not p:
-            continue
-        svc = item.get("service", "?")
-        product = item.get("product", "")
-        version = item.get("version", "")
-        scripts = item.get("scripts", {})
-        add_result("nmap", {
-            "severity": "info",
-            "message": f"Açık port: {p}/{item.get('protocol', 'tcp')} ({svc} {product} {version})".strip(),
-            "host": item.get("ip") or item.get("hostname") or host,
-            "port": p,
-            "proto": item.get("protocol", "tcp"),
-            "service": svc,
-            "product": product,
-            "version": version,
-            "cpe": item.get("cpe", []),
-            "os_guess": item.get("os_guess", ""),
-            "scripts": scripts,
-            "state": "open",
-        })
-        # Flag interesting services for deeper scanning
-        if svc in ("http", "https", "http-alt", "http-proxy"):
-            ctx_techs = getattr(ctx, "technologies", None)
-            if isinstance(ctx_techs, list) and "web" not in ctx_techs:
-                ctx_techs.append("web")
-        # Flag script findings as separate results
-        for script_id, script_out in scripts.items():
-            if script_out and any(kw in script_out.lower() for kw in ("vuln", "vulnerable", "cve-", "exploit")):
-                add_result("vulnerability", {
-                    "severity": "high",
-                    "tool": "nmap-nse",
-                    "script": script_id,
-                    "host": host,
-                    "port": p,
-                    "evidence": script_out[:500],
-                })
-
-    # ctx["results"] ile de senkronize et (finalize_reports okuyabilsin)
-    port_records = []
-    for item in res:
-        p = item.get("port")
-        if not p:
-            continue
-        port_records.append({
-            "host": item.get("ip") or item.get("hostname") or host,
-            "port": p,
-            "proto": item.get("protocol", "tcp"),
-            "service": item.get("service", ""),
-            "product": item.get("product", ""),
-            "version": item.get("version", ""),
-            "state": "open",
-            "scripts": item.get("scripts", {}),
-            "cpe": item.get("cpe", []),
-            "os_guess": item.get("os_guess", ""),
-        })
-    if isinstance(ctx, dict) and port_records:
-        ctx_results = ctx.setdefault("results", {})
-        ctx_results["nmap"] = port_records
-        ctx_results["port_scan"] = port_records
-
-    if not res:
-        add_result("meta", {"stage": "portscan", "severity": "note", "message": "Açık port bulunamadı (Nmap)."})
-
-
 def get_results() -> dict:
     """Return the central results bucket if available, else an empty dict.
     Prefers core.reporting.get_results when present.
@@ -4413,8 +4249,11 @@ def run_portscan(ctx):
 
     nmap = NmapWrapper()
     if not nmap.is_available():
-        add_result("meta", {"stage": "portscan", "severity": "warning", "message": "Nmap binary bulunamadı — sudo apt install nmap"})
-        return _mk_result("portscan", "failed", {"error": "nmap_missing"})
+        # Nmap binary yok → Python-native port fallback devreye girer (banner
+        # grabbing + HTTP probe). Fail etmek yerine kapsamı korur.
+        add_result("meta", {"stage": "portscan", "severity": "warning", "message": "Nmap binary bulunamadı — Python-native port fallback devrede."})
+        _phase_httpx_port_fallback(ctx, host)
+        return _mk_result("portscan", "ok", {"engine": "python-fallback"})
 
     # --- Mod seçimi: scan_profile'a göre —
     # Config portları veya arguments YOK SAYILIR — en güçlü tarama yapılır

@@ -1089,13 +1089,13 @@ def _run_scan_phases(
                 from websecure.core.phases import (
                     phase_waf_detect,
                     phase_discovery,
-                    phase_portscan,
+                    run_portscan,
                     run_reporting_and_integration,
                 )
                 raw_plan = [
                     {"id": "waf_detect", "title": "WAF Tespiti", "runner": phase_waf_detect, "enabled": True},
                     {"id": "discovery", "title": "Keşif", "runner": phase_discovery, "enabled": True},
-                    {"id": "port_scan", "title": "Port Taraması", "runner": phase_portscan, "enabled": True},
+                    {"id": "port_scan", "title": "Port Taraması", "runner": run_portscan, "enabled": True},
                     {"id": "reporting", "title": "Raporlama",
                      "runner": run_reporting_and_integration, "enabled": True},
                 ]
