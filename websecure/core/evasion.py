@@ -106,41 +106,6 @@ class ChunkedBodyBuilder:
         out.write(b"0\r\n\r\n")
         return out.getvalue()
 
-    def build_split_at(
-        self,
-        payload: bytes | str,
-        split_points: List[int],
-    ) -> bytes:
-        """
-        Build a chunked body with precise byte-offset split points.
-
-        Useful for splitting a known WAF signature across chunk boundaries::
-
-            # "UNION" detected by WAF -> split so "UNI" is chunk 1, "ON" is chunk 2
-            build_split_at(b"UNION SELECT 1", split_points=[3])
-        """
-        if isinstance(payload, str):
-            payload = payload.encode("utf-8", errors="replace")
-
-        out  = io.BytesIO()
-        prev = 0
-        for pt in sorted(split_points):
-            chunk = payload[prev:pt]
-            if chunk:
-                out.write(f"{len(chunk):x}\r\n".encode())
-                out.write(chunk)
-                out.write(b"\r\n")
-            prev = pt
-
-        rem = payload[prev:]
-        if rem:
-            out.write(f"{len(rem):x}\r\n".encode())
-            out.write(rem)
-            out.write(b"\r\n")
-
-        out.write(b"0\r\n\r\n")
-        return out.getvalue()
-
 
 # -----------------------------------------------------------------------------
 # OverlongUTF8Encoder

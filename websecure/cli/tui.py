@@ -81,15 +81,6 @@ class BaseTUI(ABC):
     def add_finding(self, finding: TUIFinding) -> None:
         """Yeni bulgu ekle."""
 
-    @abstractmethod
-    def update_progress(
-        self,
-        completed: int,
-        total: int,
-        current_task: str = "",
-        eta_s: Optional[float] = None,
-    ) -> None:
-        """İlerleme durumunu güncelle."""
 
     @abstractmethod
     def log(self, message: str, level: str = "info") -> None:
@@ -150,26 +141,6 @@ class PlainTUI(BaseTUI):
             f"({finding.tool})  {finding.timestamp}"
         )
 
-    def update_progress(
-        self,
-        completed: int,
-        total: int,
-        current_task: str = "",
-        eta_s: Optional[float] = None,
-    ) -> None:
-        with self._lock:
-            self._completed = completed
-            self._total = total
-
-        pct = int(completed / total * 100) if total else 0
-        bar_len = 30
-        filled = int(bar_len * pct / 100)
-        bar = "#" * filled + "." * (bar_len - filled)
-        eta_str = f"  ETA: {eta_s:.0f}s" if eta_s else ""
-        task_str = f"  {current_task[:35]}" if current_task else ""
-        print(f"\r  [{bar}] {pct:3d}%{task_str}{eta_str}", end="", flush=True)
-        if pct == 100:
-            print()
 
     def log(self, message: str, level: str = "info") -> None:
         prefix = self._LEVEL_PREFIX.get(level.lower(), "[*]")
@@ -291,25 +262,6 @@ class RichTUI(BaseTUI):
         with self._lock:
             self._findings.append(finding)
 
-    def update_progress(
-        self,
-        completed: int,
-        total: int,
-        current_task: str = "",
-        eta_s: Optional[float] = None,
-    ) -> None:
-        with self._lock:
-            self._completed = completed
-            self._total = total
-            self._current_task = current_task
-            self._eta_s = eta_s
-        if total:
-            self._progress.update(
-                self._task_id,
-                completed=completed,
-                total=total,
-                description=current_task or "Taranıyor...",
-            )
 
     def log(self, message: str, level: str = "info") -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -444,7 +396,6 @@ class ScanTUI:
     tui.set_target("https://example.com")
     tui.start()
     tui.add_finding(TUIFinding(title="XSS Found", severity="High", url=url))
-    tui.update_progress(50, 100, "SQL Injection taranıyor")
     tui.stop()
     ```
     """

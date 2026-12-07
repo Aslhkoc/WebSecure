@@ -576,53 +576,8 @@ def setup_all(cfg: dict | None = None) -> dict[str, bool]:
 # run_all_startup_checks — scan başlangıcında çağrılır (hızlı, sessiz)
 # ---------------------------------------------------------------------------
 
-def run_all_startup_checks(cfg: dict) -> dict[str, bool]:
-    """
-    Scan başlamadan önce kritik bağımlılıkları kontrol et:
-    playwright (DOM XSS), curl_cffi (TLS taklidi), nuclei ve interactsh (OAST).
-    Eksik olanlar otomatik kurulmaya çalışılır; başarısızlık scan'i durdurmaz.
-    Tam/ağır kurulum (tüm Go araçları) için websecure --setup kullanın.
-    """
-    return {
-        "playwright": ensure_playwright_chromium(),
-        "curl_cffi":  ensure_curl_cffi(),
-        "nuclei":     ensure_nuclei(cfg),
-        "interactsh": ensure_interactsh(cfg),
-    }
-
 
 # ---------------------------------------------------------------------------
 # initialize_persistence — Adım 20 kalıcılık katmanı
 # ---------------------------------------------------------------------------
 
-def initialize_persistence(cfg: dict = None) -> dict:
-    """DB, FPLearner, ScoreTracker singleton'larını başlatır."""
-    result = {"db": False, "fp_learner": False, "score_tracker": False}
-    cfg    = cfg or {}
-
-    try:
-        from websecure.db import get_db
-        db = get_db()
-        result["db"] = True
-        print("[+] WebSecure DB başlatıldı.")
-    except Exception as exc:
-        print(f"[!] DB başlatılamadı: {exc}")
-        db = None
-
-    try:
-        from websecure.core.fp_learner import get_fp_learner
-        get_fp_learner()
-        result["fp_learner"] = True
-        print("[+] FP öğrenme motoru başlatıldı.")
-    except Exception as exc:
-        print(f"[!] FP learner başlatılamadı: {exc}")
-
-    try:
-        from websecure.core.score_tracker import get_score_tracker
-        get_score_tracker(db=db)
-        result["score_tracker"] = True
-        print("[+] Skor takip motoru başlatıldı.")
-    except Exception as exc:
-        print(f"[!] Score tracker başlatılamadı: {exc}")
-
-    return result

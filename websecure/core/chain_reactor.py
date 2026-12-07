@@ -29,7 +29,7 @@ import logging
 import re
 import time
 from abc import ABC, abstractmethod
-from collections import defaultdict, deque
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Generator, List, Optional, Set
@@ -113,8 +113,6 @@ class ExploitGraph:
 
     - add_node / add_edge : Graf oluşturma
     - find_all_paths      : DFS ile A->B->C yol keşfi (cycle-safe)
-    - find_paths_by_type  : Tip tabanlı yol arama
-    - topological_sort    : Kahn algoritması ile topolojik sıralama
     """
 
     def __init__(self) -> None:
@@ -140,11 +138,6 @@ class ExploitGraph:
     def edges(self) -> List[ChainEdge]:
         return [e for edges in self._adj.values() for e in edges]
 
-    def out_edges(self, node_id: str) -> List[ChainEdge]:
-        return self._adj.get(node_id, [])
-
-    def in_edges(self, node_id: str) -> List[ChainEdge]:
-        return self._rev_adj.get(node_id, [])
 
     # -- DFS multi-hop yol keşfi ------------------------------------------
 
@@ -175,35 +168,6 @@ class ExploitGraph:
         _dfs(source_id, [source_id], {source_id})
         return results
 
-    def find_paths_by_type(
-        self,
-        start_types: List[str],
-        end_types:   List[str],
-        max_depth:   int = 6,
-    ) -> List[ChainPath]:
-        """Başlangıç tipi -> bitiş tipi arasındaki tüm zincir yollarını döner."""
-        sources = [n for n in self._nodes.values() if n.vuln_type in start_types]
-        targets = [n for n in self._nodes.values() if n.vuln_type in end_types]
-        paths: List[ChainPath] = []
-
-        for src in sources:
-            for tgt in targets:
-                if src.node_id == tgt.node_id:
-                    continue
-                for node_ids in self.find_all_paths(src.node_id, tgt.node_id, max_depth):
-                    chain_edges = self._path_edges(node_ids)
-                    cvss = CVSSChainCalculator.combined(
-                        [self._nodes[nid].cvss for nid in node_ids],
-                        [e.weight for e in chain_edges],
-                    )
-                    paths.append(ChainPath(
-                        node_ids=node_ids,
-                        edges=chain_edges,
-                        combined_cvss=cvss,
-                        impact_label=_cvss_to_severity(cvss),
-                    ))
-
-        return sorted(paths, key=lambda p: (-p.combined_cvss, p.length))
 
     def _path_edges(self, node_ids: List[str]) -> List[ChainEdge]:
         result: List[ChainEdge] = []
@@ -216,25 +180,6 @@ class ExploitGraph:
         return result
 
     # -- Kahn topolojik sıralama ------------------------------------------
-
-    def topological_sort(self) -> List[str]:
-        """Kahn algoritması ile topolojik sıralama (döngü toleranslı)."""
-        in_degree: Dict[str, int] = {nid: 0 for nid in self._nodes}
-        for edges in self._adj.values():
-            for e in edges:
-                in_degree[e.target_id] = in_degree.get(e.target_id, 0) + 1
-
-        queue: deque[str] = deque(n for n, d in in_degree.items() if d == 0)
-        order: List[str] = []
-        while queue:
-            nid = queue.popleft()
-            order.append(nid)
-            for edge in self._adj.get(nid, []):
-                in_degree[edge.target_id] -= 1
-                if in_degree[edge.target_id] == 0:
-                    queue.append(edge.target_id)
-
-        return order
 
 
 # -----------------------------------------------------------------------------

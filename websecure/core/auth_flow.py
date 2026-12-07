@@ -1181,49 +1181,6 @@ def run_device_code_flow(session, cfg: Dict[str, Any]) -> bool:
         return True
     return False
 
-# -----------------------------------------------------------------------------
-# Yardımcı: perform_login (opsiyonel importlar korumalı)
-# -----------------------------------------------------------------------------
-
-def perform_login(cfg: dict, session=None):
-    sess = session
-    if sess is None:
-        # Attempt hardened session if available, else plain requests.Session
-        if _mod_available("core.http"):
-            _hs = _import_attr("core.http", "hardened_session")
-            if callable(_hs):
-                sess = _hs(cfg)  # type: ignore[misc]
-        if sess is None:
-            import requests as _rq  # type: ignore
-            sess = _rq.Session()
-            sess.verify = bool((cfg or {}).get("tls_verify", True))
-
-    auth = (cfg.get("auth") or {})
-    base = (cfg.get("base_url") or cfg.get("target") or "").strip()
-    login_url = (auth.get("login_url") or "").strip()
-
-    # 1) Basic login()
-    ok = False
-    if login_url:
-        try:
-            try_res = login(sess, cfg)
-        except Exception as _login_exc:
-            logging.getLogger(__name__).debug("[perform_login] login() error: %s", _login_exc)
-            try_res = None
-        ok = bool(try_res and ensure_session(sess, cfg))
-
-    # 2) Strategy flow (requests + webdriver)
-    if not ok:
-        ok2 = run_auth_flow(sess, cfg, driver=None, base_url=base or None, debug=bool(cfg.get("debug")), event_cb=None)
-        ok = bool(ok2 and ensure_session(sess, cfg))
-
-    if ok:
-        setattr(sess, "_authenticated", True)  # type: ignore[attr-defined]
-        return {"ok": True, "session": sess, "info": {"login_url": login_url or "", "flow": "strategy" if not login_url else "basic"}}
-
-    return {"ok": False, "session": sess, "error": "login failed"}
-
-
 # ===========================================================================
 # MERGED FROM: websecure/core/login_auditor.py
 # Login form bruteforce auditor

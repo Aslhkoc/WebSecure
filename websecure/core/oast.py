@@ -219,8 +219,6 @@ class IOSATClient(Protocol):
     async def poll_async(self, interested_tokens: Iterable[str]) -> List[Dict[str, Any]]: ...
     async def aclose(self) -> None: ...
 
-IOASTClient = IOSATClient
-
 # =========================== Clients ===========================
 
 class _BaseOSAT:
@@ -1440,93 +1438,6 @@ class OASTDataExfiltrator:
             if len(label) <= self._MAX_FQDN:
                 queries.append(label)
         return queries
-
-
-# ---------------------------------------------------------------------------
-# 6. Scanner Integration Mixin
-# ---------------------------------------------------------------------------
-
-class OASTScannerMixin:
-    """
-    Mixin for BaseScanner subclasses to easily use OAST OOB callbacks.
-
-    Usage in scanner:
-        class MyScanner(OASTScannerMixin, BaseScanner):
-            def run(self, target, **kwargs):
-                tok = self.oast_new_token(endpoint=target, param="q")
-                payloads = self.oast_payloads(tok)
-                # inject payloads["http"][0] or payloads["dns"][0]
-                ...
-                events = self.oast_poll(tok, wait=15)
-                findings = self.oast_correlate(events)
-    """
-
-    # Expected to be set by the owning Scanner or injected via __init__
-    _oast_client: Optional["OASTClient"] = None
-    _oast_correlation: Optional[OASTCorrelationEngine] = None
-
-    def _ensure_oast(self) -> bool:
-        if self._oast_client is None:
-            # Try to grab global poller client
-            poller = get_oast_poller()
-            if poller:
-                self._oast_client = poller._client
-        if self._oast_correlation is None:
-            self._oast_correlation = OASTCorrelationEngine()
-        return self._oast_client is not None
-
-    def oast_new_token(
-        self,
-        endpoint: str = "",
-        param: str = "",
-        protocol: str = "http",
-        payload: str = "",
-    ) -> str:
-        tok = gen_token("ws")
-        if self._oast_correlation is None:
-            self._oast_correlation = OASTCorrelationEngine()
-        self._oast_correlation.record_injection(
-            tok, endpoint=endpoint, param=param, protocol=protocol, payload=payload
-        )
-        return tok
-
-    def oast_payloads(self, token: str) -> Dict[str, List[str]]:
-        """Return all protocol payloads for a given token."""
-        if not self._ensure_oast():
-            domain = "oast.example.com"
-        else:
-            cfg = getattr(self._oast_client, "cfg", None)
-            domain = getattr(cfg, "root_domain", "") if cfg else ""
-            domain = domain or "oast.example.com"
-        mp = OASTMultiProtocolProber(self._oast_client, oob_domain=domain)
-        return mp.all_payloads(token)
-
-    def oast_poll(self, token: str, wait: float = 15.0) -> List[Dict[str, Any]]:
-        """Poll for OAST events for the given token."""
-        if not self._ensure_oast():
-            return []
-        try:
-            return poll_events_sync(self._oast_client, [token], timeout=int(wait + 5))
-        except Exception:
-            return []
-
-    def oast_correlate(self, events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Correlate polled events to injections. Returns confirmed findings.
-
-        Her onaylı bulguya ham OAST olaylarını standart ``evidence.oast_events``
-        alanında iliştirir — rapor OOB geri-çağrı kanıtını tutarlı tek yerden okur.
-        """
-        if self._oast_correlation is None:
-            return []
-        findings = self._oast_correlation.correlate_batch(events)
-        try:
-            from websecure.core.reporting import attach_oast_evidence as _attach_oast
-            for _f in findings:
-                if isinstance(_f, dict):
-                    _attach_oast(_f, events)
-        except Exception as _oast_ev_exc:
-            _logger.debug(f"[core.oast] OAST kanıt iliştirme atlandı: {_oast_ev_exc!r}")
-        return findings
 
 
 # ---------------------------------------------------------------------------

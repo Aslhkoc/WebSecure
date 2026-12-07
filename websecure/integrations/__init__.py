@@ -15,7 +15,7 @@ from websecure.integrations import NucleiWrapper
 tool = NucleiWrapper()
 if tool.is_available():
     result = tool.run("https://example.com")
-    findings = tool.to_findings(result)
+    findings = [f.to_dict() for f in result.findings]
 ```
 
 Araçlar (11 araç tam entegreli)

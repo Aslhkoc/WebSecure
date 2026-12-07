@@ -91,7 +91,6 @@ PACKAGES = [
     ("reportlab>=4.0.0",        "reportlab",       False, "PDF raporu (saf Python fallback — sistem kütüphanesi gerekmez)"),
 
     # --- Performans ---
-    ("python-Levenshtein>=0.25.0", "Levenshtein",  False, "Hızlı string benzerliği"),
     ("httpx[http2]>=0.27.0",    "httpx",           False, "HTTP/2 desteği"),
 
     # --- Terminal UI ---

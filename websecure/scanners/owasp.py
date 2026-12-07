@@ -276,7 +276,7 @@ def check_cache_poisoning_and_host_header(url: str, results: Dict[str, Any], ses
         _summary(results, bucket, vulns)
         return
 
-    base_cacheable, base_hints = _cacheable_headers(r0.headers or {})
+    base_cacheable, _ = _cacheable_headers(r0.headers or {})
 
     for name, hdrs, _ in variants:
         hdrs_all = {**req_base_headers, **hdrs}
@@ -852,7 +852,7 @@ def host_header_cache_poison(
             hints.append("vary-miss-host")
         return bool(hints), hints
 
-    base_cacheable, base_hints = _cacheable(getattr(r0, "headers", {}) or {})
+    base_cacheable, _ = _cacheable(getattr(r0, "headers", {}) or {})
 
     for name, hdr in variants:
         r = _hx_safe_req(session, "HEAD", target, allow_redirects=False, headers={**base_headers, **hdr})

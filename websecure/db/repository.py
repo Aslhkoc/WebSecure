@@ -211,13 +211,6 @@ class ProjectRepository(_BaseRepository):
             row = conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         return self._row_to_project(row) if row else None
 
-    def list_by_tenant(self, tenant_id: str) -> List[Project]:
-        with self._db.connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM projects WHERE tenant_id=? ORDER BY created_at DESC",
-                (tenant_id,),
-            ).fetchall()
-        return [self._row_to_project(r) for r in rows]
 
     def delete(self, project_id: str) -> bool:
         with self._db.connection() as conn:
@@ -474,22 +467,6 @@ class FPRuleRepository(_BaseRepository):
             )
         return rule
 
-    def list_by_tenant(
-        self,
-        tenant_id: Optional[str] = None,
-        active_only: bool = True,
-    ) -> List[FPRule]:
-        query = "SELECT * FROM fp_rules WHERE 1=1"
-        params: List[Any] = []
-        if tenant_id:
-            query += " AND (tenant_id=? OR tenant_id IS NULL)"
-            params.append(tenant_id)
-        if active_only:
-            query += " AND active=1"
-        query += " ORDER BY confidence DESC"
-        with self._db.connection() as conn:
-            rows = conn.execute(query, params).fetchall()
-        return [self._row_to_fprule(r) for r in rows]
 
     def delete(self, rule_id: str) -> bool:
         with self._db.connection() as conn:

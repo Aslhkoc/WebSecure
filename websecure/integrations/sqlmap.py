@@ -95,17 +95,6 @@ class SQLMapClient:
             return {}
 
 
-    def start_scan(self, url: str, options: Dict[str, Any] = None) -> bool:
-        """Starts a scan on the current task ID."""
-        if not self.task_id:
-            return False
-            
-        opts = options or {}
-        opts["url"] = url
-        
-        # Start scan
-        r = self._req("POST", f"/scan/{self.task_id}/start", opts)
-        return bool(r.get("success"))
 
     def get_status(self) -> str:
         """Returns scan status: 'running', 'terminated', 'not running'."""
@@ -113,13 +102,6 @@ class SQLMapClient:
             return "unknown"
         r = self._req("GET", f"/scan/{self.task_id}/status")
         return r.get("status", "unknown")
-
-    def get_data(self) -> list:
-        """Retrieves findings data."""
-        if not self.task_id:
-            return []
-        r = self._req("GET", f"/scan/{self.task_id}/data")
-        return r.get("data", [])
 
 
     @staticmethod

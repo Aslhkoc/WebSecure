@@ -686,50 +686,6 @@ __all__ = [
     "OOB_TOKEN",
 ]
 
-# === PATCH: WebSecure Upgrade (auto-applied) @ 2025-09-07T16:43:08.489221 ===
-
-# Genişletilmiş kategori desteği
-ALLOWED_CATEGORIES = {
-    "xss",
-    "sqli",
-    "polyglot_sqli",
-    "rce",
-    "nosqli",
-    "ssti",
-    "redirect",
-    "cmdi",
-    "lfi",
-    "path_traversal",
-    "ssrf",
-    "open_redirect",
-    "xxe",
-    "deserialization",
-    "deser",
-    "log4j",
-    "log4shell",
-    "prototype_pollution",
-    "proto_pollution",
-    "graphql",
-    "gql",
-    "http_smuggling",
-    "smuggling",
-    # Discovery / fuzzing
-    "dirs",
-    "files",
-    "params",
-    "values",
-    "fuzz",
-    "wordlist",
-    "common",
-    # Auth
-    "passwords",
-    "jwt_secrets",
-    "jwt",
-    # Subdomain / path
-    "subdomains",
-    "api_paths",
-}
-
 _PAYLOAD_CACHE: dict[tuple[str, str | None, tuple[str, ...] | None], list[str]] = {}
 _PAYLOAD_CACHE_LOCK = threading.Lock()
 

@@ -111,10 +111,6 @@ class AdaptiveMetrics:
     recommended_rps:  float = 10.0
     recommended_concurrency: int = 5
 
-    @property
-    def is_slow_target(self) -> bool:
-        return self.avg_response_ms > 2000
-
 
 # ---------------------------------------------------------------------------
 # ScanProfile — Soyut Taban Sinifi
@@ -1027,41 +1023,6 @@ class AdaptiveProfileEngine:
     PROBE_COUNT       = 5    # kac probe isteği atilacak
     PROBE_TIMEOUT     = 10   # saniye
 
-
-    def adjust(self, cfg: dict, metrics: AdaptiveMetrics) -> dict:
-        """Metriklere gore cfg parametrelerini canli guncelle."""
-        fz = cfg.setdefault("fuzz", {})
-        fz["rps"] = metrics.recommended_rps
-        fz["concurrency"] = metrics.recommended_concurrency
-
-        ab = cfg.setdefault("anti_blocking", {}).setdefault("http", {})
-        ab["rps"] = metrics.recommended_rps
-
-        if metrics.waf_detected:
-            cfg.setdefault("waf_bypass", {}).update({
-                "enabled": True,
-                "rotate_headers": True,
-                "max_variants_per_payload": 8,
-                "encoding_variants": True,
-            })
-            _logger.info("[AdaptiveEngine] WAF tespit edildi -> bypass etkinlestirildi.")
-
-        if metrics.is_slow_target:
-            cfg.setdefault("http", {})["timeout_seconds"] = 30
-            _logger.info(
-                f"[AdaptiveEngine] Yavas hedef ({metrics.avg_response_ms:.0f}ms) "
-                f"-> timeout=30s, RPS={metrics.recommended_rps}"
-            )
-
-        cfg["_adaptive_metrics"] = {
-            "avg_response_ms":    metrics.avg_response_ms,
-            "p95_response_ms":    metrics.p95_response_ms,
-            "waf_detected":       metrics.waf_detected,
-            "block_rate":         metrics.block_rate,
-            "recommended_rps":    metrics.recommended_rps,
-            "recommended_concurrency": metrics.recommended_concurrency,
-        }
-        return cfg
 
 
 # ---------------------------------------------------------------------------

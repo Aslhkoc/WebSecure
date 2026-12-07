@@ -874,31 +874,6 @@ class ParamDiscoveryResult:
         self.interesting_params: List[str] = interesting_params or []
         self.raw_results: List[Dict] = raw_results or []
 
-    def to_websecure_feed(self) -> List[Dict[str, Any]]:
-        """
-        Keşfedilen parametreleri WebSecure scanner için URL listesine dönüştür.
-
-        Döndürür
-        --------
-        List[Dict] — {url, param, method} formatı
-        """
-        feed: List[Dict[str, Any]] = []
-        separator = "&" if "?" in self.url else "?"
-        for param in self.params:
-            if self.method.upper() == "GET":
-                feed.append({
-                    "url": f"{self.url}{separator}{param}=",
-                    "param": param,
-                    "method": "GET",
-                })
-            else:
-                feed.append({
-                    "url": self.url,
-                    "param": param,
-                    "method": "POST",
-                    "data": f"{param}=",
-                })
-        return feed
 
     def __repr__(self) -> str:
         return (

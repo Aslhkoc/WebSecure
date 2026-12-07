@@ -39,11 +39,6 @@ if _iu.find_spec("tldextract") is not None:
 else:
     _tld_extract = None
 
-try:
-    from websecure.core.analysis import analyze_form_inputs
-except ImportError:
-    analyze_form_inputs = None
-
 logger = logging.getLogger(__name__)
 
 # ============================================================================
@@ -63,18 +58,12 @@ _MAX_BYTES = int(os.getenv("CRAWL_MAX_CONTENT_BYTES", "2500000"))  # 2.5 MiB
 _CACHE_MAX = int(os.getenv("CRAWL_REQ_CACHE_MAX", "512"))
 _CACHE_TTL = int(os.getenv("CRAWL_REQ_CACHE_TTL", "900"))
 
-MAX_PARSE_BYTES = 3_000_000
-SEC_DEFAULT_DENY_PATHS = {"/admin/delete", "/admin/remove", "/admin/purge", "/upload", "/binary/upload"}
 SEC_DEFAULT_DENY_REGEX = [
     r"(?i)/api/.*/(delete|drop|purge)",
     r"(?i)/(bulk|mass)(_)?(delete|remove)",
     r"(?i)/(delete|destroy)\b",
     r"(?i)\b(upload|putObject|put_file)\b",
 ]
-SEC_DANGER_VERBS = {"DELETE", "PATCH"}
-SEC_UNAUTH_EXTRA_DELAY_MS = int(os.getenv("CRAWL_UNAUTH_EXTRA_DELAY_MS", "200"))
-SEC_403_BASE_MS = int(os.getenv("CRAWL_403_COOLDOWN_MS", "800"))
-SEC_429_BASE_MS = int(os.getenv("CRAWL_429_COOLDOWN_MS", "1500"))
 
 # Browser / Dynamic Constants
 _WS_PER_BUCKET_MAX = int(os.getenv("WS_PER_BUCKET_MAX", "5"))
@@ -82,15 +71,6 @@ _WS_MAX_PAGE_PARAM = int(os.getenv("WS_MAX_PAGE_PARAM", "5"))
 _NUMERIC_ID_MINLEN = 5
 _EPISODE_KEYS = ("bolum","bölüm","episode","sezon","season","fragman","part","ep")
 _DENY_RE = re.compile(r"/(logout|signout|cikis|exit)/?", re.I) # Minimal deny list for aggressive scan
-
-NETWORK_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
-BROWSER_MAX_CAPTURE_BYTES = int(os.getenv("BROWSER_MAX_CAPTURE_BYTES", "1048576"))  # 1 MiB
-BROWSER_ALLOWED_CT_PREFIXES = [
-    "text/",
-    "application/json",
-    "application/javascript",
-    "application/x-javascript",
-]
 
 # Yerel fallback — kanonik js_analyzer._SECRET_PATTERNS yüklenemezse kullanılır.
 _JS_KEY_PATTERNS = [
@@ -704,13 +684,6 @@ class WebCrawler:
                         })
                         if len(forms) > 0:
                             print(f"       +[Form Detected] {url} ({len(forms)} forms, {len([i for f in forms_data for i in f['inputs']])} inputs)")
-                        if analyze_form_inputs:
-                            all_inputs = [i for f in forms_data for i in f["inputs"]]
-                            if all_inputs:
-                                analysis = analyze_form_inputs(all_inputs)
-                                if "param_contexts" not in self.results:
-                                    self.results["param_contexts"] = {}
-                                self.results["param_contexts"].update(analysis)
                 except Exception as e:
                     if self.debug:
                         logger.debug(f"Form parsing error on {url}: {e}")

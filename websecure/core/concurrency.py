@@ -14,8 +14,6 @@ Bileşenler (SOLID / OOP):
   ContextThread / bind_context: aynı garanti düz Thread / tekil çağrılabilir için
   AdaptiveThreadPool          : Adaptive concurrency kullanan ThreadPoolExecutor wrapper
   StreamingURLProcessor       : Büyük URL listelerini RAM taşmadan batch işleme
-  DistributedScanCoordinator  : Redis tabanlı çok makineli tarama koordinasyonu
-  NoopCoordinator             : Redis yoksa sessiz fallback koordinatör
 """
 from __future__ import annotations
 
@@ -132,7 +130,7 @@ class PriorityTaskQueue:
 
     - Kritik görevler (TaskPriority.CRITICAL=0) önce çalışır.
     - Aynı öncelikte FIFO (created_at ile tie-break).
-    - put() / get() / qsize() / empty() API.
+    - put() / get() / empty() API.
     - Opsiyonel boyut sınırı (max_size=0 -> sınırsız).
     """
 
@@ -178,9 +176,6 @@ class PriorityTaskQueue:
         return task
 
 
-    def qsize(self) -> int:
-        with self._lock:
-            return len(self._heap)
 
     def empty(self) -> bool:
         with self._lock:
@@ -313,21 +308,6 @@ class ETACalculator:
             self._last_tick  = time.monotonic()
 
 
-    @property
-    def avg_task_s(self) -> float:
-        with self._lock:
-            if not self._task_times:
-                return 0.0
-            return statistics.median(self._task_times)
-
-    @property
-    def eta_seconds(self) -> float:
-        with self._lock:
-            remaining = max(0, self._total - self._completed)
-            if not self._task_times:
-                return 0.0
-            avg = statistics.median(self._task_times)
-            return remaining * avg
 
     @property
     def progress_pct(self) -> float:
@@ -754,235 +734,7 @@ class StreamingURLProcessor:
 
 
 # ---------------------------------------------------------------------------
-# DistributedScanCoordinator — Redis Tabanlı Dağıtık Koordinasyon
-# ---------------------------------------------------------------------------
-
-class _BaseCoordinator:
-    """Tüm koordinatörlerin soyut tabanı."""
-
-    def enqueue(self, task_data: Dict[str, Any]) -> bool:
-        raise NotImplementedError
-
-    def dequeue(self, timeout: int = 5) -> Optional[Dict[str, Any]]:
-        raise NotImplementedError
-
-    def lock_task(self, task_id: str, ttl: int = 60) -> bool:
-        raise NotImplementedError
-
-    def unlock_task(self, task_id: str) -> None:
-        raise NotImplementedError
-
-    def publish_result(self, scan_id: str, result: Dict[str, Any]) -> None:
-        raise NotImplementedError
-
-    def get_results(self, scan_id: str) -> List[Dict[str, Any]]:
-        raise NotImplementedError
-
-    def heartbeat(self, worker_id: str, scan_id: str) -> None:
-        raise NotImplementedError
-
-    def close(self) -> None:
-        pass
-
-
-class NoopCoordinator(_BaseCoordinator):
-    """
-    Redis yoksa devreye giren sessiz fallback koordinatör.
-    Tek makineli çalışmayı engellemez.
-    """
-
-    def __init__(self) -> None:
-        _logger.info("[Coordinator] Redis bulunamadı -> Noop koordinatör kullanılıyor.")
-
-    def enqueue(self, task_data: Dict[str, Any]) -> bool:
-        return True
-
-    def dequeue(self, timeout: int = 5) -> Optional[Dict[str, Any]]:
-        return None
-
-    def lock_task(self, task_id: str, ttl: int = 60) -> bool:
-        return True
-
-    def unlock_task(self, task_id: str) -> None:
-        pass
-
-    def publish_result(self, scan_id: str, result: Dict[str, Any]) -> None:
-        pass
-
-    def get_results(self, scan_id: str) -> List[Dict[str, Any]]:
-        return []
-
-    def heartbeat(self, worker_id: str, scan_id: str) -> None:
-        pass
-
-
-class DistributedScanCoordinator(_BaseCoordinator):
-    """
-    Redis tabanlı çok makineli tarama koordinasyonu.
-
-    Redis veri yapıları:
-      {prefix}:queue:{scan_id}   -> LIST  — bekleyen görev JSON'ları
-      {prefix}:lock:{task_id}    -> STRING (TTL) — görev kilidi
-      {prefix}:results:{scan_id} -> LIST  — tamamlanmış sonuçlar
-      {prefix}:workers:{scan_id} -> HASH  — worker heartbeat'leri
-      {prefix}:meta:{scan_id}    -> HASH  — tarama meta verileri
-
-    Kullanım:
-      coordinator = DistributedScanCoordinator.create(
-          host="localhost", port=6379, scan_id="scan_abc123"
-      )
-      coordinator.enqueue({"url": "...", "module": "sqli"})
-      task = coordinator.dequeue(timeout=5)
-    """
-
-    KEY_PREFIX = "websecure"
-
-    def __init__(self, client: Any, scan_id: str) -> None:
-        self._redis   = client
-        self._scan_id = scan_id
-
-    @classmethod
-    def create(
-        cls,
-        scan_id:  str,
-        host:     str = "localhost",
-        port:     int = 6379,
-        db:       int = 0,
-        password: Optional[str] = None,
-        ssl:      bool = False,
-    ) -> "_BaseCoordinator":
-        """Factory — Redis bağlantısı başarısız olursa NoopCoordinator döner."""
-        if not _REDIS_AVAILABLE:
-            _logger.warning("[Coordinator] redis-py yüklü değil. `pip install redis`")
-            return NoopCoordinator()
-        try:
-            client = _redis_lib.Redis(
-                host=host, port=port, db=db,
-                password=password, ssl=ssl,
-                socket_timeout=5, decode_responses=True,
-            )
-            client.ping()
-            _logger.info(f"[Coordinator] Redis bağlantısı kuruldu: {host}:{port}")
-            return cls(client, scan_id)
-        except Exception as exc:
-            _logger.warning(f"[Coordinator] Redis bağlantısı başarısız: {exc!r} -> Noop")
-            return NoopCoordinator()
-
-    # -- Kuyruk işlemleri ------------------------------------------------
-
-    def _queue_key(self) -> str:
-        return f"{self.KEY_PREFIX}:queue:{self._scan_id}"
-
-    def _lock_key(self, task_id: str) -> str:
-        return f"{self.KEY_PREFIX}:lock:{task_id}"
-
-    def _results_key(self) -> str:
-        return f"{self.KEY_PREFIX}:results:{self._scan_id}"
-
-    def _workers_key(self) -> str:
-        return f"{self.KEY_PREFIX}:workers:{self._scan_id}"
-
-    def _meta_key(self) -> str:
-        return f"{self.KEY_PREFIX}:meta:{self._scan_id}"
-
-    def enqueue(self, task_data: Dict[str, Any]) -> bool:
-        """Görevi Redis kuyruğuna ekle."""
-        import json
-        try:
-            self._redis.rpush(self._queue_key(), json.dumps(task_data))
-            return True
-        except Exception as exc:
-            _logger.error(f"[Coordinator] Enqueue hatası: {exc!r}")
-            return False
-
-
-    def dequeue(self, timeout: int = 5) -> Optional[Dict[str, Any]]:
-        """Kuyruktan bir görev al (blocking, timeout saniyelik)."""
-        import json
-        try:
-            result = self._redis.blpop(self._queue_key(), timeout=timeout)
-            if result:
-                _, data = result
-                return json.loads(data)
-        except Exception as exc:
-            _logger.error(f"[Coordinator] Dequeue hatası: {exc!r}")
-        return None
-
-
-    # -- Görev kilitleme ------------------------------------------------
-
-    def lock_task(self, task_id: str, ttl: int = 60) -> bool:
-        """
-        Görevi kilitle (SET NX EX).
-        True -> kilit alındı (bu worker işleyecek).
-        False -> başka worker zaten işliyor.
-        """
-        try:
-            return bool(self._redis.set(
-                self._lock_key(task_id), "1",
-                nx=True, ex=ttl
-            ))
-        except Exception:
-            return True   # Redis hatasında işlemeye izin ver
-
-    def unlock_task(self, task_id: str) -> None:
-        try:
-            self._redis.delete(self._lock_key(task_id))
-        except Exception as _e:
-            _logger.debug(f"[Coordinator] Redis unlock_task failed: {_e!r}")
-
-    def extend_lock(self, task_id: str, ttl: int = 60) -> None:
-        """Uzun süren görevler için TTL'yi uzat."""
-        try:
-            self._redis.expire(self._lock_key(task_id), ttl)
-        except Exception as _e:
-            _logger.debug(f"[Coordinator] Redis extend_lock failed: {_e!r}")
-
-    # -- Sonuç yönetimi -------------------------------------------------
-
-    def publish_result(self, scan_id: str, result: Dict[str, Any]) -> None:
-        import json
-        try:
-            self._redis.rpush(self._results_key(), json.dumps(result))
-        except Exception as exc:
-            _logger.error(f"[Coordinator] Sonuç yayımlama hatası: {exc!r}")
-
-    def get_results(self, scan_id: str) -> List[Dict[str, Any]]:
-        import json
-        try:
-            items = self._redis.lrange(self._results_key(), 0, -1)
-            return [json.loads(i) for i in items]
-        except Exception:
-            return []
-
-    # -- Worker heartbeat -----------------------------------------------
-
-    def heartbeat(self, worker_id: str, scan_id: str) -> None:
-        try:
-            self._redis.hset(self._workers_key(), worker_id, str(time.time()))
-            self._redis.expire(self._workers_key(), 120)
-        except Exception as _fix_e:
-            _logger.debug(f"[core.concurrency] {type(_fix_e).__name__}: {_fix_e!r}")
-
-
-    # -- Meta yönetimi --------------------------------------------------
-
-
-    def get_meta(self, key: str) -> Optional[str]:
-        try:
-            return self._redis.hget(self._meta_key(), key)
-        except Exception:
-            return None
-
-    def close(self) -> None:
-        try:
-            self._redis.close()
-        except Exception:
-            pass
-
-
-# ---------------------------------------------------------------------------
-# Module-level yardımcı fonksiyonlar (kolay erişim)
+# Factory
 # ---------------------------------------------------------------------------
 
 def make_pool(
@@ -1003,19 +755,6 @@ def make_pool(
         eta=calculator,
     )
 
-
-def make_coordinator(
-    scan_id:  str,
-    host:     str = "localhost",
-    port:     int = 6379,
-    password: Optional[str] = None,
-) -> _BaseCoordinator:
-    """DistributedScanCoordinator factory — Redis yoksa Noop döner."""
-    return DistributedScanCoordinator.create(
-        scan_id=scan_id, host=host, port=port, password=password
-    )
-
-
 __all__ = [
     "TaskPriority",
     "ScanTask",
@@ -1025,8 +764,5 @@ __all__ = [
     "AdaptiveConcurrencyCtrl",
     "AdaptiveThreadPool",
     "StreamingURLProcessor",
-    "DistributedScanCoordinator",
-    "NoopCoordinator",
     "make_pool",
-    "make_coordinator",
 ]

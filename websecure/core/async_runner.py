@@ -25,8 +25,8 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional
-from websecure.core.concurrency import ContextThreadPoolExecutor, bind_context
+from typing import Any, Callable, Dict, List, Optional
+from websecure.core.concurrency import bind_context
 
 logger = logging.getLogger(__name__)
 
@@ -305,62 +305,6 @@ class AsyncScanRunner:
         finally:
             await self._adapter.stop()
 
-    async def run_stream(
-        self,
-        tasks: List[AsyncScanTask],
-    ) -> AsyncIterator[AsyncScanResult]:
-        """
-        Görevleri çalıştır, biter bitmez yield et.
-
-        ```python
-        async for result in runner.run_stream(tasks):
-            print(result.status_code, result.url)
-        ```
-        """
-        if not tasks:
-            return
-
-        self._adapter = self._make_adapter()
-        await self._adapter.start()
-        sem = asyncio.Semaphore(self._max_concurrent)
-
-        queue: asyncio.Queue[Optional[AsyncScanResult]] = asyncio.Queue()
-
-        async def worker(task: AsyncScanTask) -> None:
-            result = await self._run_task(task, sem)
-            await queue.put(result)
-
-        pending = len(tasks)
-        workers = [asyncio.create_task(worker(t)) for t in tasks]
-
-        try:
-            while pending > 0:
-                result = await queue.get()
-                pending -= 1
-                yield result
-        finally:
-            for w in workers:
-                w.cancel()
-            await self._adapter.stop()
-
-    def run_sync(self, tasks: List[AsyncScanTask]) -> List[AsyncScanResult]:
-        """
-        Senkron wrapper — mevcut kod ile uyumluluk için.
-
-        ```python
-        results = runner.run_sync(tasks)
-        ```
-        """
-        try:
-            # Python 3.10+: get_running_loop() raises RuntimeError if no loop is running
-            asyncio.get_running_loop()
-            # Already inside a running loop — run in a separate thread to avoid deadlock
-            with ContextThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(asyncio.run, self.run_all(tasks))
-                return future.result()
-        except RuntimeError:
-            # No running loop — safe to call asyncio.run() directly
-            return asyncio.run(self.run_all(tasks))
 
     # ------------------------------------------------------------------
     # Kolaylık metodları

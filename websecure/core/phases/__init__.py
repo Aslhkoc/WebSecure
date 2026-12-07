@@ -831,28 +831,6 @@ def phase_portscan(ctx: dict):
     if not res:
         add_result("meta", {"stage": "portscan", "severity": "note", "message": "Açık port bulunamadı (Nmap)."})
 
-def phase_tls(ctx: dict):
-    url = ctx.get("url") or ctx.get("target", "")
-    try:
-        from websecure.scanners.tls import scan_tls
-        tls_result = scan_tls(url, session=ctx.get("session"), config=ctx.get("config", {}))
-        if tls_result:
-            # Store certificate details under "tls" bucket for the dashboard
-            add_result("tls", tls_result)
-            # Also push any TLS findings (weak protocols/ciphers) to "offensive"
-            for finding in tls_result.get("new_findings", []):
-                add_result("offensive", finding)
-    except ImportError:
-        add_result("tls", {"severity": "note", "message": "tls scanner not present; skipped"})
-    except Exception as e:
-        add_result("tls", {"severity": "warning", "message": f"TLS scan error: {e}"})
-
-def phase_sec_headers(ctx: dict):
-    url = ctx.get("url") or ctx.get("target") or ""
-    session = ctx.get("session") or hardened_session({})
-    if not _call_if_exists("websecure.scanners.infrastructure", ("run", "scan_tls", "scan"),
-                           url, session=session, results=ctx.get("results", {})):
-        add_result("security_headers", {"severity": "note", "message": "security_headers scanner not present; skipped"})
 
 def phase_offensive(ctx: dict):
     add_result('offensive', {'severity': 'note', 'message': 'offensive_gate_applied'})
@@ -1043,16 +1021,6 @@ def _opt_import(module: str, attr: Optional[str] = None):
         return None
     return getattr(mod, attr) if isinstance(attr, str) and attr else mod
 
-def _resolve_module(primary: str, fallbacks: List[str] | None = None):
-    """Önce tam paket adı, sonra fallbackler, en sonda düz modül ismi."""
-    cands = [primary] + list(fallbacks or []) + [primary.rsplit(".", 1)[-1]]
-    for m in cands:
-        mod = _opt_import(m)
-        if mod:
-            return mod
-    _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return_none')
-
-    return None
 def _get(cfg: Dict[str, Any], path: str, default: Any = None) -> Any:
     cur: Any = cfg
     for part in path.split("."):
@@ -2487,7 +2455,7 @@ def _runner_scanners_ssrf_xxe(ctx) -> None:
 def _runner_scanners_request_smuggling(ctx) -> None:
     """HTTP Request Smuggling (CL.TE / TE.CL / TE.TE / H2.CL / H2.TE / differential)."""
     # B2/P3 FIX: eski runner `probe_te_cl` vb. metotları arıyordu — bunlar mevcut
-    # RequestSmugglingScanner'da YOK (BaseScanner'dan türer, sadece run() var).
+    # sınıf tabanlı tarayıcıda YOKTU (yalnız run() vardı).
     # hasattr guard nedeniyle sessizce hiçbir prob çalışmıyordu.
     # Düzeltme: modül-düzeyi run() kullan (tüm CL.TE/TE.CL/differential/H2 probu yapar).
     mod = _opt_import("websecure.scanners.request_smuggling")

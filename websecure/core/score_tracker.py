@@ -300,11 +300,6 @@ class ScoreTracker:
     # Sorgulama
     # ------------------------------------------------------------------
 
-    def latest(self, target: str) -> Optional[ScoreSnapshot]:
-        """Son tarama skoru."""
-        with self._lock:
-            snaps = [s for s in self._history if s.target == target]
-        return snaps[-1] if snaps else None
 
     def trend(
         self,

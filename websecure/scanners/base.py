@@ -606,9 +606,6 @@ class BaseScanner:
         back to the flat wordlist if the engine is unavailable, so detection (and the
         100%-recall benchmark) never regresses.
         """
-        contexts = self.results.get("param_contexts", {})
-        ctx_result = contexts.get(param_name)
-
         if tech_stack is None:
             tech_stack = set(self.results.get("tech_stack", []))
 
@@ -636,10 +633,9 @@ class BaseScanner:
         if not payloads:
             payloads = get_payloads(category, tech_tags=tech_stack)
 
-        if ctx_result and self.debug:
+        if self.debug:
             self.logger.debug(
-                f"[SmartPayload] {param_name} ({ctx_result.context.name}) "
-                f"fetching {category} payloads ({len(payloads)} adet)."
+                f"[SmartPayload] {param_name}: {category} için {len(payloads)} payload."
             )
         return payloads
 
@@ -837,45 +833,6 @@ class BaseScanner:
     # prepare_injection (unchanged — used by form submission logic)
     # ------------------------------------------------------------------
 
-    def prepare_injection(self, url: str, param: str, payload: str,
-                          method: str = "GET",
-                          data: Optional[Dict] = None,
-                          json_body: Optional[Dict] = None) -> Dict[str, Any]:
-        """
-        Constructs request arguments (params, data, json) with the payload injected.
-        Returns a kwarg dict suitable for session.request(method, url, **kwargs).
-        """
-        req_kwargs: Dict[str, Any] = {}
-
-        if method == "GET" or (param in dict(parse_qsl(urlparse(url).query))):
-            parsed = urlparse(url)
-            curr_params = dict(parse_qsl(parsed.query))
-            curr_params[param] = payload          # add or replace — always inject
-            new_query = urlencode(curr_params)
-            # Fragment (#...) SUNUCUYA HİÇ gönderilmez (yalnız tarayıcı görür).
-            # SPA hedeflerinde kanonik URL '.../#/' biçiminde gelir; bunu korumak
-            # '/?param=payload#/' gibi gürültülü, sunucu tarafında anlamsız istek
-            # URL'leri üretir. Server-side enjeksiyonda fragment'i DÜŞÜR.
-            req_kwargs["url"] = urlunparse((
-                parsed.scheme, parsed.netloc, parsed.path,
-                parsed.params, new_query, "",
-            ))
-        else:
-            req_kwargs["url"] = url
-
-        if method in ("POST", "PUT", "PATCH") and data:
-            new_data = data.copy()
-            if param in new_data:
-                new_data[param] = payload
-            req_kwargs["data"] = new_data
-
-        if method in ("POST", "PUT", "PATCH") and json_body:
-            new_json = json_body.copy()
-            if param in new_json:
-                new_json[param] = payload
-            req_kwargs["json"] = new_json
-
-        return req_kwargs
 
     # ------------------------------------------------------------------
     # Form submission across content types (form-encoded + JSON)

@@ -12,12 +12,6 @@ from .lfi import FILE_CONTENT_RX, param_reads_files
 from websecure.core.payloads import load_external_payloads, substitute_oob
 
 try:
-    from websecure.core.oast import OASTScannerMixin as _OASTScannerMixin
-except ImportError:
-    class _OASTScannerMixin:  # type: ignore[assignment]
-        """Fallback no-op mixin when oast module is unavailable."""
-
-try:
     from websecure.core.utils import random_string
 except ImportError:
     import random as _rand
@@ -267,11 +261,6 @@ _XXE_MARKERS = [
 ]
 
 # Error fingerprints indicating SSRF connectivity
-ERROR_FINGERPRINTS = [
-    "connection refused", "timed out", "no route to host", "invalid host",
-    "host is unreachable", "could not resolve", "failed to connect",
-    "network unreachable", "connection reset",
-]
 
 
 # =============================================================================
@@ -376,13 +365,11 @@ def _identify_service(body: str) -> Optional[str]:
 # SSRFScanner
 # =============================================================================
 
-class SSRFScanner(_OASTScannerMixin, BaseScanner):
+class SSRFScanner(BaseScanner):
     """
     Server-Side Request Forgery (SSRF) Scanner.
 
-    Inherits OASTScannerMixin for out-of-band DNS/HTTP callback verification:
-    use self.oast_new_token(), self.oast_payloads(), self.oast_poll(),
-    self.oast_correlate() for SSRF OOB confirmation.
+    Out-of-band doğrulama ``_test_oast_dns`` (OASTClient/poller) ile yapılır.
 
     Techniques:
     - Cloud metadata endpoint probing (AWS, GCP, Azure, Alibaba)

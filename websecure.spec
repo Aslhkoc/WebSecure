@@ -73,7 +73,7 @@ hiddenimports = [
 hiddenimports += [
     "curl_cffi", "tls_client", "cloudscraper", "socks",
     "bs4", "lxml", "tldextract", "cryptography", "jinja2",
-    "cvss", "regex", "Levenshtein", "httpx", "h2", "yaml", "rich",
+    "cvss", "regex", "httpx", "h2", "yaml", "rich",
     "jsonschema", "reportlab",
 ]
 

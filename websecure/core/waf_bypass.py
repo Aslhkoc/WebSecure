@@ -410,10 +410,6 @@ class WAFBypassSession(requests.Session):
         self._rotate_every  = rotate_every   # rotate proxy after this many requests
         self._req_counter   = 0              # incremented by WAFBypassAdapter.send()
         self._counter_lock  = threading.Lock()
-        # Yanıt istatistikleri — __init__'te kur (lazy init thread-safe değildi:
-        # iki thread aynı anda hasattr kontrolünü geçip iki kilit yaratabilirdi).
-        self._response_stats: dict = {"blocked": 0, "allowed": 0, "total": 0}
-        self._stats_lock    = threading.Lock()
         # Pass self so adapter can read bypass flags from this session
         adapter = WAFBypassAdapter(session_ref=self)
         self.mount("https://", adapter)
@@ -442,49 +438,7 @@ class WAFBypassSession(requests.Session):
                 kwargs["timeout"] = _frt(None)
             except Exception:
                 kwargs["timeout"] = (15.0, 60.0)
-        resp = super().request(method, url, *args, **kwargs)
-        # Feedback loop: track 403/429 and learn which bypass strategies are failing
-        if resp is not None:
-            self._record_response_code(resp.status_code)
-        return resp
-
-    def _record_response_code(self, status_code: int) -> None:
-        """
-        Track WAF block signals (403, 406, 429, 503) vs successes (2xx/3xx).
-        Used by get_bypass_effectiveness() to measure which strategies work.
-        """
-        with self._stats_lock:
-            self._response_stats["total"] += 1
-            if status_code in (403, 406, 429, 503):
-                self._response_stats["blocked"] += 1
-            elif status_code < 400:
-                self._response_stats["allowed"] += 1
-
-    def get_bypass_effectiveness(self) -> dict:
-        """
-        Return a dict with block_rate, allow_rate and applied strategies.
-        Callers can use this to decide whether to switch bypass strategy.
-        """
-        stats = getattr(self, "_response_stats", {"blocked": 0, "allowed": 0, "total": 0})
-        total = max(stats["total"], 1)
-        return {
-            "total_requests":   stats["total"],
-            "blocked":          stats["blocked"],
-            "allowed":          stats["allowed"],
-            "block_rate":       round(stats["blocked"] / total, 3),
-            "allow_rate":       round(stats["allowed"] / total, 3),
-            "applied_strategies": getattr(self, "_applied_strategies", []),
-        }
-
-    def phase_sleep(self) -> None:
-        """
-        Call this ONCE between scanner phases (not between individual requests)
-        when stealth pacing is desired.  Respects self.jitter_range if set.
-        """
-        if self.jitter_range:
-            sleep_time = random.uniform(*self.jitter_range)
-            logger.debug(f"[WAF] Phase jitter sleep: {sleep_time:.2f}s")
-            time.sleep(sleep_time)
+        return super().request(method, url, *args, **kwargs)
 
 
 # ============================================================================
@@ -2193,7 +2147,7 @@ class WAFBypassMLScorer:
     selection: 80% exploit the best-scoring strategy, 20% explore randomly.
 
     Feed outcomes via record_attempt(). Retrieve ranked strategies via
-    rank_strategies() or best_strategy().
+    rank_strategies().
 
     SOLID/SRP: Only responsible for strategy scoring and selection.
     """
@@ -2253,17 +2207,6 @@ class WAFBypassMLScorer:
                 scored.append((name, effective_score))
         scored.sort(key=lambda x: x[1], reverse=True)
         return [name for name, _ in scored]
-
-    def best_strategy(self, candidates: List[str]) -> Optional[str]:
-        """
-        Epsilon-greedy: 80% pick best scored, 20% pick random (exploration).
-        """
-        if not candidates:
-            return None
-        if random.random() < self._epsilon:
-            return random.choice(candidates)
-        ranked = self.rank_strategies(candidates)
-        return ranked[0] if ranked else candidates[0]
 
 
     def summary(self) -> Dict[str, Any]:

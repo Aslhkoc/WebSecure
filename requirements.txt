@@ -26,7 +26,6 @@ cloudscraper>=1.2.71
 PySocks>=1.7.1
 
 # --- Performans / HTTP/2 ---
-python-Levenshtein>=0.25.0
 httpx[http2]>=0.27.0
 
 # --- Terminal UI / ilerleme çubuğu ---

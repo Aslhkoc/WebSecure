@@ -310,9 +310,6 @@ class ToolIntegration(ABC):
             or (self._binary_path is not None and Path(self._binary_path).exists())
         )
 
-    def to_findings(self, result: ToolResult) -> List[Dict[str, Any]]:
-        """ToolResult'u WebSecure native finding listesine dönüştür."""
-        return [f.to_dict() for f in result.findings]
 
     def version(self) -> Optional[str]:
         """Araç versiyonunu döndür (opsiyonel)."""

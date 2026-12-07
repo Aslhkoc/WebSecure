@@ -10,13 +10,11 @@ HProfileManager  — runtime manager with adaptive profile switching based on
 Public singletons and helpers:
   hpm()                   — get/create the global HProfileManager
   hpm_init_from_config()  — initialise from a config dict
-  hpm_bootstrap_from_file()
   hpm_record_status()
   hpm_current_policy()
 """
 from __future__ import annotations
 
-import json
 import re
 import threading
 import time
@@ -209,11 +207,6 @@ class HProfileManager:
 _HPM: HProfileManager | None = None
 _HPM_LOCK = threading.RLock()
 
-
-def hpm_bootstrap_from_file(path: str) -> None:
-    with open(path, 'r', encoding='utf-8') as f:
-        data = json.load(f)
-    hpm_init_from_config(data)
 
 
 def hpm() -> HProfileManager:

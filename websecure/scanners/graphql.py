@@ -12,16 +12,6 @@ logger = logging.getLogger(__name__)
 
 # --- Constants ---
 DEFAULT_HEADERS = {"Content-Type": "application/json"}
-INTROSPECTION_MIN = {
-    "query": (
-        "query IntrospectionQuery { "
-        "__schema { "
-        "  queryType { name fields { name } } "
-        "  mutationType { name fields { name } } "
-        "  subscriptionType { name fields { name } } "
-        "} }"
-    )
-}
 INTROSPECTION_PING = {"query": "query { __schema { queryType { name } } }"}
 FUZZ_QUERIES = [
     {"query": "query Q($n:Int!){ user(id:$n){ id name }}", "variables": {"n": 2147483647}},
@@ -40,7 +30,6 @@ try:
                  FUZZ_QUERIES.append({"query": p.strip()})
 except ImportError:
     pass
-COMMON_GRAPHQL_PATHS = ["/graphql", "/api/graphql", "/graph", "/gql", "/api/gql", "/v1/graphql", "/v2/graphql"]
 
 # --- Client ---
 class GraphQLClient:
@@ -496,7 +485,7 @@ class GraphQLMutationProber(BaseScanner):
                     "query": f"mutation M {{ {name} }}",
                     "variables": null_vars,
                 }
-                p_code, p_j, p_raw, p_dt = client.post(url, probe_q)
+                _, _, p_raw, _ = client.post(url, probe_q)
                 for pat in self._SENSITIVE_PATTERNS:
                     m = re.search(pat, p_raw or "")
                     if m:

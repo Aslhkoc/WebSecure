@@ -34,7 +34,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -125,10 +125,6 @@ class CheckpointState:
             return 0.0
         return min(100.0, self.completed_count / self.total_tasks * 100.0)
 
-    @property
-    def completed_tasks_set(self) -> FrozenSet[str]:
-        """Hızlı arama için frozen set."""
-        return frozenset(self.completed_tasks)
 
     # ------------------------------------------------------------------ #
     # Seri hale getirme
@@ -350,9 +346,6 @@ class ScanCheckpoint:
         with self._lock:
             self._state.findings[key] = finding
 
-    def set_pending_urls(self, urls: List[str]) -> None:
-        with self._lock:
-            self._state.pending_urls = list(urls)
 
     def maybe_autosave(self) -> bool:
         """Otomatik kaydetme aralığı dolduysa kaydet."""
@@ -404,8 +397,6 @@ class NoopCheckpoint:
     def add_finding(self, key: str, finding: Any) -> None:
         pass
 
-    def set_pending_urls(self, urls: List[str]) -> None:
-        pass
 
     def maybe_autosave(self) -> bool:
         return False

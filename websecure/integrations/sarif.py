@@ -328,7 +328,6 @@ class SARIFNormalizer:
     norm = SARIFNormalizer()
     norm.ingest(nuclei_result)
     norm.ingest(dalfox_result)
-    norm.ingest_native(websecure_findings)
     norm.save("report.sarif.json")
     ```
     """
@@ -347,13 +346,6 @@ class SARIFNormalizer:
         """ToolFinding listesini doğrudan SARIF raporuna ekle."""
         return self._report.add_findings(findings)
 
-    def ingest_native(
-        self,
-        findings: List[Dict[str, Any]],
-        tool_source: str = "websecure",
-    ) -> int:
-        """WebSecure native bulgularını SARIF raporuna ekle."""
-        return self._report.add_native_findings(findings, tool_source)
 
     def save(self, path: str | Path) -> Path:
         return self._report.save(path)

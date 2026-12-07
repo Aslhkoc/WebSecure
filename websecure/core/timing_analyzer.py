@@ -228,7 +228,7 @@ class TimingAnalyzer:
         benign_times: List[float] = []
         hits = 1
 
-        for trial in range(self._CV_TRIALS - 1):
+        for _ in range(self._CV_TRIALS - 1):
             # Interleave: benign request before each trial
             bt = self._time_benign(url, timeout=timeout)
             if bt is not None:

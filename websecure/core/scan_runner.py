@@ -190,8 +190,6 @@ class ScanSession:
     --------
     ```python
     session = ScanSession.new("https://example.com", profile="aggressive")
-    # veya devam:
-    session = ScanSession.resume_from("scan-id-abc123")
 
     with session:
         for url in urls:
@@ -311,61 +309,6 @@ class ScanSession:
 
         return session
 
-    @classmethod
-    def resume_from(
-        cls,
-        scan_id: str,
-        deduplicator: Any = None,
-        checkpoint_dir: Optional[Path] = None,
-    ) -> Optional["ScanSession"]:
-        """
-        Mevcut bir taramayı kaldığı yerden devam ettirir.
-
-        Parameters
-        ----------
-        scan_id      : Devam edilecek tarama ID'si
-        deduplicator : ScanDeduplicator (varsa tamamlanan görevler enjekte edilir)
-        checkpoint_dir : Checkpoint dizini
-
-        Returns
-        -------
-        ScanSession veya None (checkpoint bulunamazsa)
-        """
-        _, _, get_mgr = _import_checkpoint()
-        if get_mgr is None:
-            logger.warning("[scan_runner] Checkpoint modülü yüklü değil, resume imkânsız.")
-            return None
-
-        manager = get_mgr(checkpoint_dir=checkpoint_dir)
-        # resume() tamamlanan görevleri deduplicator'a YAN ETKİ olarak enjekte
-        # eder; dönüş değeri kullanılmıyor (önceden 'state'e atanıp atılıyordu).
-        if deduplicator:
-            manager.resume(scan_id, deduplicator)
-
-        cp = manager.get(scan_id)
-        if cp is None:
-            return None
-
-        s = cp.state
-        session = cls(
-            scan_id=scan_id,
-            target=s.target,
-            profile=s.profile,
-            total_tasks=s.total_tasks,
-            checkpoint_enabled=True,
-            checkpoint_dir=checkpoint_dir,
-        )
-        # Mevcut checkpoint'i kullan
-        session._checkpoint = cp  # noqa: SLF001
-        if session._hook is not None:
-            session._hook._cp = cp  # noqa: SLF001
-
-        logger.info(
-            f"[scan_runner] Devam ediliyor: {scan_id}  "
-            f"%{s.progress_pct:.1f} daha önce tamamlandı  "
-            f"({s.completed_count}/{s.total_tasks} görev)"
-        )
-        return session
 
     # ------------------------------------------------------------------
     # Context manager
@@ -400,31 +343,6 @@ class ScanSession:
         if self._checkpoint:
             self._checkpoint.add_finding(key, finding)
 
-    def eta_snapshot(self) -> Dict[str, Any]:
-        """ETA anlık görüntüsü döner (ETA yoksa boş dict)."""
-        if self._eta is None:
-            return {}
-        try:
-            return self._eta.snapshot()
-        except Exception:
-            return {}
-
-    def progress(self) -> Dict[str, Any]:
-        """İlerleme bilgisi döner."""
-        if self._checkpoint is None:
-            return {}
-        s = self._checkpoint.state
-        info: Dict[str, Any] = {
-            "scan_id":         self.scan_id,
-            "target":          self.target,
-            "profile":         self.profile,
-            "progress_pct":    round(s.progress_pct, 1),
-            "completed_count": s.completed_count,
-            "total_tasks":     s.total_tasks,
-            "elapsed_seconds": round(s.elapsed_seconds, 1),
-        }
-        info.update(self.eta_snapshot())
-        return info
 
     # ------------------------------------------------------------------
     # Arka plan tick

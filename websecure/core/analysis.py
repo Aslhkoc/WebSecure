@@ -14,7 +14,6 @@ import os
 import re
 import time
 import json
-import math
 import random
 import logging
 import base64
@@ -32,111 +31,15 @@ try:
 except ImportError:
     BeautifulSoup = None
 
-try:
-    from rapidfuzz import fuzz as rapidfuzz_fuzz
-except ImportError:
-    rapidfuzz_fuzz = None
-
-try:
-    import Levenshtein
-except ImportError:
-    Levenshtein = None
-
-try:
-    from sentence_transformers import SentenceTransformer, util as st_util
-except Exception:  # ImportError + torch/CUDA OSError vb. — ML opsiyonel, asla çökmesin
-    SentenceTransformer = None
-    st_util = None
-
-try:
-    import pytesseract
-    from PIL import Image
-except ImportError:
-    pytesseract = None
-    Image = None
-
 # WebSecure Imports
 from websecure.core.utils import normalize_url
 from websecure.core.reporting import add_result
-from websecure.core.concurrency import ContextThreadPoolExecutor
 
 _logger = logging.getLogger(__name__)
 
 # ============================================================================
-# SECTION 1: SAFE REGEX (formerly safe_regex.py)
-# ============================================================================
-
-_DEFAULT_TIMEOUT_MS = 200
-_current_timeout_ms = _DEFAULT_TIMEOUT_MS
-
-
-def _run_with_timeout(fn, timeout_ms: Optional[int] = None):
-    ms = timeout_ms if timeout_ms is not None else _current_timeout_ms
-    ms = int(ms) if ms else _DEFAULT_TIMEOUT_MS
-    
-    with ContextThreadPoolExecutor(max_workers=1) as ex:
-        fut = ex.submit(fn)
-        if ms > 0:
-            deadline = time.time() + (ms / 1000.0)
-            sleep_step = max(0.005, min(0.05, ms / 1000.0 / 10.0))
-            while True:
-                if fut.done():
-                    return fut.result()
-                if time.time() >= deadline:
-                    fut.cancel()
-                    _logger.warning(f"Regex timed out after {ms}ms")
-                    raise TimeoutError(f"Regex timed out ({ms} ms)")
-                time.sleep(sleep_step)
-        else:
-            return fut.result()
-
-
-def safe_search(pattern: str, string: str, flags: int = 0, timeout_ms: int = None):
-    return _run_with_timeout(lambda: re.search(pattern, string, flags), timeout_ms)
-
-# ============================================================================
 # SECTION 3: ANOMALY DETECTION (formerly detect.py)
 # ============================================================================
-
-
-def size_delta(baseline_len: int, current_len: int) -> int:
-    return abs(int(current_len) - int(baseline_len))
-
-def levenshtein_ratio(a: str, b: str) -> float:
-    if a is None or b is None: return 0.0
-    a, b = str(a), str(b)
-    if rapidfuzz_fuzz: return float(rapidfuzz_fuzz.ratio(a, b)) / 100.0
-    if Levenshtein: return float(Levenshtein.ratio(a, b))
-    from difflib import SequenceMatcher
-    return float(SequenceMatcher(None, a, b).ratio())
-
-def time_stddev(samples_ms: List[float]) -> float:
-    n = max(1, len(samples_ms))
-    if n < 2: return 0.0
-    mean = sum(samples_ms) / n
-    var = sum((x - mean) ** 2 for x in samples_ms) / (n - 1)
-    return math.sqrt(var)
-
-_sem_model = None
-def _get_semantic_model():
-    global _sem_model
-    if _sem_model: return _sem_model
-    if SentenceTransformer:
-        _sem_model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
-    return _sem_model
-
-def semantic_ratio(a: str, b: str, html_aware: bool = True) -> float:
-    if not (a and b): return 0.0
-    if html_aware and BeautifulSoup:
-        a = BeautifulSoup(a, "html.parser").get_text(" ")
-        b = BeautifulSoup(b, "html.parser").get_text(" ")
-    
-    model = _get_semantic_model()
-    if model and st_util:
-        emb = model.encode([a, b], convert_to_tensor=True, show_progress_bar=False)
-        score = float(st_util.cos_sim(emb[0], emb[1]).cpu().numpy())
-        return (score + 1.0) / 2.0
-    return levenshtein_ratio(a, b)
 
 
 _SENSITIVE_ACTION_HINTS = (
@@ -971,13 +874,6 @@ COMMON_LOGIN_PATHS = (
     "/login", "/signin", "/account/login", "/auth/login", "/admin", "/wp-login.php"
 )
 
-TECH_LOGIN_HINTS = {
-    "WordPress": ["/wp-login.php", "/wp-admin/"],
-    "Joomla": ["/administrator/"],
-    "Drupal": ["/user/login"],
-    "Django": ["/admin/login", "/accounts/login/"]
-}
-
 class LoginDiscovery:
     def __init__(self, session: requests.Session):
         self.session = session
@@ -1205,18 +1101,16 @@ def _is_jwt(s: str) -> bool:
 
 def analyze_input_context(
     name: str,
-    input_type: Optional[str] = None,
     value: Optional[str] = None,
-    url_path: Optional[str] = None,
     source: Optional[str] = None,
-    tech_stack: Optional[Set[str]] = None
 ) -> ContextAnalysisResult:
-    """
-    Enhanced Context Analyzer Phase 2
-    
-    Args:
-        tech_stack: Detected technologies (e.g. {'php', 'mysql', 'linux'})
-    """
+    """Parametre bağlamı: değer sezgileri (JWT/JSON/XML/serialize) → kaynak →
+    ad kalıbı → değer geri-dönüşü → GENERIC.
+
+    HTML ``<input type>`` bilinçli olarak KULLANILMAZ: istemci tarafı bir ipucudur,
+    sunucu her değeri kabul eder (``type=number`` alanı klasik SQLi noktasıdır) —
+    saldırı atlamaya dayanak olursa recall düşer. Teknoloji filtresi
+    ``should_skip_payload_category``'dedir."""
     name_lower = (name or "").lower().strip()
     value_str = str(value) if value else ""
     
@@ -1322,13 +1216,3 @@ def should_skip_payload_category(context: InputContext, category: str, tech_stac
                      return True # Language Mismatch! Skip.
 
     return False
-
-# Compatibility Wrappers for existing scanners
-def analyze_form_inputs(inputs: List[Dict[str, Any]]) -> Dict[str, ContextAnalysisResult]:
-    # ... Same as before ...
-    results = {}
-    for inp in inputs:
-        name = inp.get("name")
-        if name:
-            results[name] = analyze_input_context(name, input_type=inp.get("type"), value=inp.get("value"), source="form")
-    return results

@@ -1234,40 +1234,6 @@ class NmapWrapper(ToolIntegration):
             args.append("-n")
 
 
-    def quick_web_scan(self, target: str) -> List[Dict[str, Any]]:
-        """Web odaklı hızlı tarama — sadece web portları, T4, web scriptleri."""
-        on_windows = _is_windows()
-        root = _is_root()
-        _npcap_ok = on_windows and root and _has_npcap()
-        raw = (root and not on_windows) or _npcap_ok
-
-        scan_t = "-sS" if raw else "-sT"
-        args = [
-            scan_t, "-Pn", "--open",
-            "-p", "80,443,8080,8443,8000,8888,9090,3000,4000,5000",
-            "-T4",
-            "-sV", "--version-intensity", "7",
-            "-sC",
-            "--script",
-            "http-title,http-headers,http-methods,http-auth-finder,"
-            "http-server-header,http-robots.txt,http-git,http-backup-finder,"
-            "ssl-cert,ssl-enum-ciphers,banner",
-            "--script-args", "http.useragent=Mozilla/5.0",
-            "--script-timeout", "30s",
-            "--host-timeout", "120s",
-        ]
-        if on_windows and not raw:
-            args += ["--unprivileged"]
-
-        self._inject_proxy(args, None)
-        _, xml, _, _ = _run_nmap(self.binary, args, target, timeout=120)
-        results = NmapParser.parse_xml(xml)
-        _rm_xml(xml)
-
-        if results:
-            print(f"\033[32m[Nmap quick_web_scan]\033[0m {len(results)} web portu bulundu.")
-        return results
-
 
 # ---------------------------------------------------------------------------
 # Parser

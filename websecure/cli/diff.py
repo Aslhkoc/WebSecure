@@ -157,7 +157,6 @@ class ScanDiff:
     diff = ScanDiff.compare("scan_old.json", "scan_new.json")
     print(diff.summary)
     DiffRenderer.print_terminal(diff)
-    DiffRenderer.save_json(diff, "diff.json")
     ```
     """
 
@@ -358,11 +357,6 @@ class DiffRenderer:
     def to_json(diff: DiffResult, indent: int = 2) -> str:
         return json.dumps(diff.to_dict(), ensure_ascii=False, indent=indent)
 
-    @staticmethod
-    def save_json(diff: DiffResult, path: str | Path) -> Path:
-        p = Path(path)
-        p.write_text(DiffRenderer.to_json(diff), encoding="utf-8")
-        return p
 
     # ------------------------------------------------------------------
     # Markdown

@@ -204,12 +204,6 @@ class WebhookDispatcher:
     dispatcher.add_endpoint("https://hooks.slack.com/...", events=["finding"])
     dispatcher.start()
 
-    # Bulgu oluştuğunda:
-    dispatcher.dispatch_finding(
-        scan_id="abc123", target="https://example.com",
-        title="SQLi Found", severity="Critical", url="https://example.com/login"
-    )
-
     dispatcher.stop()
     ```
     """
@@ -278,34 +272,6 @@ class WebhookDispatcher:
     # Dispatch API
     # ------------------------------------------------------------------
 
-    def dispatch_finding(
-        self,
-        scan_id: str,
-        target: str,
-        title: str,
-        severity: str,
-        url: str,
-        tool: str = "websecure",
-        description: str = "",
-        **extra: Any,
-    ) -> None:
-        """Yeni bulgu olayını kuyruğa ekle."""
-        event = WebhookEvent(
-            event_type="finding",
-            scan_id=scan_id,
-            target=target,
-            payload={
-                "finding": {
-                    "title": title,
-                    "severity": severity,
-                    "url": url,
-                    "tool": tool,
-                    "description": description,
-                    **extra,
-                }
-            },
-        )
-        self._enqueue(event)
 
     def dispatch_scan_start(self, scan_id: str, target: str, **meta: Any) -> None:
         event = WebhookEvent(

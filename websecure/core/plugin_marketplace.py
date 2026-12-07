@@ -32,10 +32,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
-import shutil
-import subprocess
 import sys
-import datetime
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, asdict
@@ -216,9 +213,6 @@ class PluginMarketplace:
     # Mevcut plugin'leri listele:
     plugins = market.list_plugins()
 
-    # Git'ten kur:
-    market.install_from_git("https://github.com/user/my-scanner")
-
     # Tarama:
     findings = market.run("my-scanner", "https://example.com")
     ```
@@ -262,74 +256,6 @@ class PluginMarketplace:
     # Kurulum
     # ------------------------------------------------------------------
 
-    def install_from_git(
-        self,
-        repo_url: str,
-        branch: str = "main",
-        plugin_name: Optional[str] = None,
-    ) -> Optional[PluginMeta]:
-        """
-        Git reposundan plugin kur.
-
-        Parametreler
-        ------------
-        repo_url    : HTTPS git URL
-        branch      : Branch adı
-        plugin_name : Dizin adı (yoksa repodan alınır)
-
-        Döndürür
-        --------
-        PluginMeta — kurulum başarılıysa
-        """
-        if not shutil.which("git"):
-            logger.error("[Marketplace] git bulunamadı. Kurulum atlandı.")
-            return None
-
-        name = plugin_name or repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-        dest = self._plugin_dir / name
-
-        if dest.exists():
-            logger.info(f"[Marketplace] Güncelleniyor: {name}")
-            result = subprocess.run(
-                ["git", "pull", "--ff-only"],
-                cwd=str(dest),
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-        else:
-            logger.info(f"[Marketplace] Kuruluyor: {name}")
-            result = subprocess.run(
-                ["git", "clone", "--depth=1", "--branch", branch, repo_url, str(dest)],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-
-        if result.returncode != 0:
-            logger.error(f"[Marketplace] git hatası: {result.stderr[:200]}")
-            return None
-
-        meta = PluginLoader.load_meta(dest)
-        if not meta:
-            # plugin.json yoksa minimal meta oluştur
-            meta = PluginMeta(
-                name=name,
-                path=str(dest),
-                source="git",
-                source_url=repo_url,
-                installed_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            )
-            (dest / "plugin.json").write_text(
-                json.dumps(meta.to_dict(), indent=2), encoding="utf-8"
-            )
-
-        with self._lock:
-            self._registry[meta.name] = meta
-        self._save_registry()
-        logger.info(f"[Marketplace] Kuruldu: {meta.name} v{meta.version}")
-        return meta
-
 
     # ------------------------------------------------------------------
     # Yönetim
@@ -364,9 +290,6 @@ class PluginMarketplace:
             plugins = [p for p in plugins if p.enabled]
         return sorted(plugins, key=lambda p: p.name)
 
-    def get_meta(self, plugin_name: str) -> Optional[PluginMeta]:
-        with self._lock:
-            return self._registry.get(plugin_name)
 
     # ------------------------------------------------------------------
     # Çalıştırma

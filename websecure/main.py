@@ -47,14 +47,12 @@ from websecure.core.reporting import verify_and_score
 try:
     from websecure.core.tech_fingerprint import TechFingerprinter as _TechFingerprinter
     from websecure.core.endpoint_prioritizer import EndpointPrioritizer as _EndpointPrioritizer
-    from websecure.core.fp_reducer import FalsePositiveReducer as _FalsePositiveReducer
     from websecure.core.evidence_chain import EvidenceChainBuilder as _EvidenceChainBuilder
     _PLAN_B_AVAILABLE = True
 except ImportError:
     _PLAN_B_AVAILABLE = False
     _TechFingerprinter = None
     _EndpointPrioritizer = None
-    _FalsePositiveReducer = None
     _EvidenceChainBuilder = None
 
 
@@ -373,10 +371,7 @@ elif _find_spec("crawler") is not None:
 
 if callable(_discover_func):
     discover_dynamic_endpoints = _discover_func  # dış API korunur
-    DISCOVER_DYNAMIC_ENDPOINTS_SOURCE = _mod.__name__
 else:
-    DISCOVER_DYNAMIC_ENDPOINTS_SOURCE = "fallback"
-
     # Basit, sağlam ve bağımsız dinamik keşif (Selenium tabanlı)
     # Not: try/except yok; hata yakalama Future.exception() ile üst katmanda yapılır.
     # record_dir/prefer: gerçek (crawler) imzasıyla uyum için var; bu fallback kullanmaz.
@@ -940,7 +935,6 @@ try:
     from websecure.core.utils import (
         sig_params as _sig_params_util,
         kw_filter as _kw_filter_util,
-        guess_host_from_url as _guess_host_from_url,
     )
 
     def _sig_params(fn):
@@ -956,12 +950,6 @@ except (ImportError, AttributeError):
     def _kw_filter(fn, **kw):
         ps = _sig_params(fn)
         return {k: v for k, v in kw.items() if k in ps}
-
-    def _guess_host_from_url(url: str) -> str:
-        try:
-            return urlparse(url).hostname or ""
-        except (ValueError, AttributeError):
-            return ""
 
 
 # Not: _passive_js_analyze kaldırıldı — hiç çağrılmayan ölü yardımcıydı.
@@ -1739,14 +1727,6 @@ def _run_scan_phases(
 
     if callable(globals().get("_session_priming")):
         _session_priming(session, url, cfg)
-
-    # Plan B: Reset false-positive reducer for this scan session
-    if _PLAN_B_AVAILABLE and _FalsePositiveReducer is not None:
-        try:
-            _FalsePositiveReducer.reset_session()
-            _logger.info("[PlanB] FalsePositiveReducer session reset.")
-        except Exception as _fpr_exc:
-            _logger.debug(f"[PlanB] FPR reset error: {_fpr_exc!r}")
 
     # Soft-404/catch-all baseline cache is per-origin and MUST be cleared per
     # scan (queue/API/multi-target mode reuses the process) — otherwise a stale
@@ -2762,7 +2742,6 @@ def _as_int(x, default: int = 0) -> int:
 
 if __name__ == "__main__":
     # scan_modes modülü kaldırıldı — işlevsellik scan_runner.py içinde
-    # hpm_bootstrap_from_file('config.json')
 
     # NOT: Eskiden burada bir config sihirbazı (cli.wizard.ConfigWizard, 10 adımlı
     # "ayar formu") ve ikinci/yinelenen bir ToolManager bloğu vardı. Banner'dan ÖNCE

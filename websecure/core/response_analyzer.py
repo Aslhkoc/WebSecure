@@ -28,7 +28,6 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
-from urllib.parse import urlencode, parse_qs, urlparse, urlunparse
 
 import requests as _requests
 
@@ -571,34 +570,6 @@ class ResponseBehaviorAnalyzer:
 
         return _DifferentialComputer.compute(baseline, resp, payload, elapsed)
 
-
-    def is_error_reflected(
-        self,
-        url: str,
-        param: str,
-        payload: str,
-        *,
-        timeout: int = 12,
-    ) -> Tuple[bool, List[Tuple[str, str]]]:
-        """
-        Quick error reflection check: inject payload, return (found, matches).
-        Does NOT compare to baseline — for fast pre-screening.
-        """
-        parsed = urlparse(url)
-        params = parse_qs(parsed.query, keep_blank_values=True)
-        params[param] = [payload]
-        injected_url = urlunparse(parsed._replace(query=urlencode(params, doseq=True)))
-        try:
-            resp = self.session.get(injected_url, timeout=timeout)
-            body = resp.text or ""
-        except Exception as exc:
-            _logger.debug("[RBA] is_error_reflected request failed for %s: %r", url, exc)
-            return False, []
-
-        db_hits = SQLErrorDetector.detect(body)
-        fw_hits = FrameworkErrorDetector.detect(body)
-        all_hits = db_hits + fw_hits
-        return bool(all_hits), all_hits
 
 
     def confidence_label(self, confidence: float) -> str:

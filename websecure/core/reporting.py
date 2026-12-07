@@ -2409,32 +2409,6 @@ def _write_evidence_bundle(results: Dict, out_dir: str) -> Optional[str]:
 # -------------------- SARIF / JUnit / Delta yardımcıları --------------------
 
 
-# -------------------- Rule-ID Registry (Batch 7) --------------------
-RULE_REGISTRY_DEFAULTS = {
-    "SSRF": {"name": "Server-Side Request Forgery", "description": "Sunucu içinden dış kaynağa yetkisiz istek",
-             "recommendation": "Ağ egress kontrolü, allowlist, metadata IP/host engelleme"},
-    "XXE": {"name": "XML External Entity", "description": "Harici varlık çözümleme ile dosya/SSRF",
-            "recommendation": "XXE disable, güvenli parser"},
-    "GRAPHQL_RPC": {"name": "GraphQL RPC Issues", "description": "Zayıf şema/doğrulama, introspection açık",
-                    "recommendation": "Şema sertleştirme, izin kontrolü"},
-    "FILE_UPLOAD": {"name": "Insecure File Upload", "description": "Dosya tür/uzantı denetimi zayıf",
-                    "recommendation": "MIME/magic doğrulama, izolasyon"},
-    "JWT": {"name": "JWT Weakness", "description": "Zayıf anahtar/alg conf",
-            "recommendation": "Güçlü imza, key management"},
-    "NOSQLI": {"name": "NoSQL Injection", "description": "Sorgu nesnesine enjekte",
-               "recommendation": "Parametrik sorgu, tip doğrulama"},
-    "TLS": {"name": "TLS Misconfiguration", "description": "Zayıf sürüm/suite/HSTS yok",
-            "recommendation": "TLS1.2+, HSTS, modern suites"},
-    "HEADERS": {"name": "Missing Security Headers", "description": "Önerilen başlıklar eksik",
-                "recommendation": "HSTS, CSP, XFO, Referrer-Policy"},
-    "RATE_LIMIT": {"name": "Missing/Broken Rate Limit", "description": "İstek başına limit/koruma yok",
-                   "recommendation": "IP/token bazlı limit, CAPTCHA"},
-    "AUTHZ": {"name": "Authorization Bypass", "description": "Yetki yükseltme/IDOR",
-              "recommendation": "Rol/nesne seviyesinde kontrol"},
-    "OAST": {"name": "Out-of-Band Interaction", "description": "Dış servise istenmeyen istek",
-             "recommendation": "Egress filtreleme, SSRF sertleştirme"},
-}
-
 
 
 def _diff_findings(base: Dict, cur: Dict) -> Dict:
@@ -2888,16 +2862,6 @@ def to_junit(results: Dict, suite_name: str = "websec") -> str:
 
 _plan_logs = []
 
-
-def attach_oast_evidence(result: dict, events):
-    if not events:
-        return result
-    # Guard: ensure evidence is always a dict before updating
-    if not isinstance(result.get("evidence"), dict):
-        result["evidence"] = {}
-    ev = result["evidence"]
-    ev["oast_events"] = events
-    return result
 
 
 # -------- Auth-Gap yardımcıları --------
@@ -3594,8 +3558,6 @@ def render_e_phase_markdown_report(results: Dict) -> str:
 
     return "\n".join(lines)
 
-
-PROOFS_DIR = 'output/proofs'
 
 # --- Phase logging helpers (no try/except) ---
 def _phase_rec(results: dict, name: str, status: str, reason: str | None = None, duration_ms: int | None = None) -> None:
