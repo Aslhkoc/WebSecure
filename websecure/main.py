@@ -246,8 +246,6 @@ from websecure.core.reporting import (
     redact_sensitive,
 )
 from websecure.core.oast import OASTClient, run_oast_on_target
-from websecure.core.flows import run_business_logic_flows, run_idempotency_checks
-from websecure.core.bl_concurrency import run_race_conditions
 
 
 # ------------------ Yardımcılar ------------------
@@ -1345,48 +1343,6 @@ def _run_scan_phases(
     if _n_static > 0:
         _logger.info(f"[fuzz] {_n_static} statik asset enjeksiyon listesinden elendi "
                      f"({len(_inj_endpoints)} enjekte edilebilir hedef)")
-
-    bl_cfg = (cfg.get("business_logic") or {}) if isinstance(cfg, dict) else {}
-    if bl_cfg.get("enabled", True):
-        print("[•] İş mantığı akış testleri…")
-        t = mark("bizlogic_flows")
-        if callable(globals().get("run_business_logic_flows")):
-            ok_bl, err_or_none = _safe_call(run_business_logic_flows, session, url, cfg, results,
-                                            debug=debug,
-                                            call_timeout=900.0)
-            if not ok_bl and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "bizlogic_flows", "error": str(err_or_none)})
-        else:
-            if callable(globals().get("add_result")):
-                add_result("errors", {"stage": "bizlogic_flows", "error": "module_missing"})
-        mark("bizlogic_flows", t)
-
-        print("[•] Race/Concurrency testleri…")
-        t = mark("bizlogic_race")
-        if callable(globals().get("run_race_conditions")):
-            ok_rc, err_or_none = _safe_call(run_race_conditions, session, url, cfg, results, debug=debug,
-                                            call_timeout=900.0)
-            if not ok_rc and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "bizlogic_race", "error": str(err_or_none)})
-        else:
-            if callable(globals().get("add_result")):
-                add_result("errors", {"stage": "bizlogic_race", "error": "module_missing"})
-        mark("bizlogic_race", t)
-
-        # faz6: idempotency anomali testi (config.business_logic.idempotency.checks).
-        # checks tanımlı değilse run_idempotency_checks içinde "skipped" döner → gate-safe.
-        print("[•] İdempotensi (tekrarlı istek) testleri…")
-        t = mark("bizlogic_idempotency")
-        if callable(globals().get("run_idempotency_checks")):
-            ok_idem, err_or_none = _safe_call(run_idempotency_checks, session, url, cfg, results,
-                                              debug=debug,
-                                              call_timeout=900.0)
-            if not ok_idem and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "bizlogic_idempotency", "error": str(err_or_none)})
-        else:
-            if callable(globals().get("add_result")):
-                add_result("errors", {"stage": "bizlogic_idempotency", "error": "module_missing"})
-        mark("bizlogic_idempotency", t)
 
     oast_cfg = (cfg.get("oast") or {})
     if bool(oast_cfg.get("enabled")) and callable(globals().get("OASTClient")) and callable(

@@ -3060,12 +3060,26 @@ def _runner_business_logic(ctx) -> None:
     url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
     sess = getattr(ctx, "session", None)
     results = _ensure_results_bucket(ctx)
+    cfg = getattr(ctx, "config", {}) or {}
+    debug = bool(getattr(ctx, "debug", False))
     try:
         _call_if_exists("websecure.scanners.business_logic", ("run", "scan"), url,
                         session=sess, results=results)
     except Exception as e:
         _logger.warning(f"[phases] business_logic runner error: {e}")
         _report_phase_error("business_logic", "phases._runner_business_logic", e)
+
+    # Config-sürümlü çok-adımlı iş akışı + idempotensi testleri (core.flows).
+    # scanners.business_logic'ten AYRI bir yetenek: kullanıcının config'te tanımladığı
+    # business_logic.flows/idempotency dizilerini çalıştırır. Tanımlı değilse erken
+    # "skipped" döner (gate-safe). Eski main.py bizlogic_flows/idempotency blokları buydu.
+    try:
+        from websecure.core.flows import run_business_logic_flows, run_idempotency_checks  # noqa: PLC0415
+        run_business_logic_flows(sess, url, cfg, results, debug=debug)
+        run_idempotency_checks(sess, url, cfg, results, debug=debug)
+    except Exception as e:
+        _logger.warning(f"[phases] business_logic flows/idempotency error: {e}")
+        _report_phase_error("business_logic_flows", "phases._runner_business_logic", e)
 
 
 _DOM_XSS_SKIP_EXT = (
