@@ -1347,37 +1347,6 @@ def _run_scan_phases(
         _logger.info(f"[fuzz] {_n_static} statik asset enjeksiyon listesinden elendi "
                      f"({len(_inj_endpoints)} enjekte edilebilir hedef)")
 
-    # --- Exploit Orchestrator (exploitation.enabled=true ise) ---
-    _exploit_cfg = (cfg.get("exploitation") or {}) if isinstance(cfg, dict) else {}
-    if _exploit_cfg.get("enabled", True) is not False:
-        print("[•] Exploit Orchestrator: bulgular zincire alınıyor…")
-        try:
-            from websecure.core.exploit_orchestrator import exploit_from_results as _exploit_fr  # noqa: PLC0415
-            _exp_findings: list = []
-            for _k, _lst in get_bucket_results().items():
-                if isinstance(_lst, list):
-                    _exp_findings.extend([i for i in _lst if isinstance(i, dict)])
-            if _exp_findings:
-                t_ex = mark("exploit_orchestrator")
-                _exp_res = _exploit_fr(
-                    scan_results={"findings": _exp_findings, "target": url},
-                    cfg=cfg,
-                    lhost=_exploit_cfg.get("lhost", ""),
-                    lport=int(_exploit_cfg.get("lport", 4444)),
-                )
-                mark("exploit_orchestrator", t_ex)
-                if _exp_res and callable(globals().get("add_result")):
-                    _exp_summary = _exp_res.get("exploit_summary", {})
-                    add_result("exploitation", {"results": _exp_res,
-                               "total": _exp_summary.get("total_exploited", 0)})
-                _n_ex = _exp_res.get("exploit_summary", {}).get(
-                    "total_exploited", 0) if isinstance(_exp_res, dict) else 0
-                print(f"[+] Exploit Orchestrator tamamlandı: {_n_ex} senaryo")
-        except ImportError:
-            _logger.debug("[ExploitOrchestrator] Modül bulunamadı, atlandı.")
-        except Exception as _ex_exc:
-            _logger.warning(f"[ExploitOrchestrator] Hata: {_ex_exc}")
-
     # 7. Chain Reactor (Detection + Exploitation)
     if isinstance(results, dict):
         _logger.info("[ChainReactor] Zincirleme analizi + exploit başlatılıyor…")

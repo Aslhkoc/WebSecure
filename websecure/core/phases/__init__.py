@@ -1257,6 +1257,8 @@ _PHASE_PRIORITY: Dict[str, int] = {
     # Düşük / en son (pasif veya türev)
     "headers_scanner": 35, "session_scanner": 35, "waf_fingerprint": 35,
     "polyglot_probe": 30, "dalfox_verify": 25,
+    # Exploit türev fazı EN SON — tüm scanner bulguları birikmeli
+    "exploit_orchestrator": 15,
 }
 _DEFAULT_PHASE_PRIORITY = 50
 
@@ -3391,10 +3393,17 @@ def _runner_exploit_orchestrator(ctx) -> None:
             add_result("meta", {"stage": "exploit_orchestrator", "status": "skipped:disabled"})
             return
         url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
-        # Bulguları tüm saldırı kovalarından topla
+        # Bulguları TÜM global kovalardan topla (eski main.py exploit bloğu böyle
+        # yapıyordu; sabit kova listesi nmap-NSE/jwt/cors/... bulgularını kaçırıyordu).
         all_findings: list = []
-        for bucket in ("offensive", "sqli", "xss", "ssrf", "idor", "ssti", "cmdi", "lfi", "final"):
-            bucket_items = results.get(bucket, [])
+        try:
+            from websecure.core.reporting import get_global_results as _get_gr
+            _buckets = _get_gr()
+        except Exception:
+            _buckets = results
+        for _bk, bucket_items in (_buckets or {}).items():
+            if _bk in ("meta", "errors"):
+                continue
             if isinstance(bucket_items, list):
                 all_findings.extend([i for i in bucket_items if isinstance(i, dict)])
         if not all_findings:
@@ -3403,9 +3412,13 @@ def _runner_exploit_orchestrator(ctx) -> None:
         exploit_results = exploit_from_results(
             scan_results={"findings": all_findings, "target": url},
             cfg=cfg,
+            lhost=exploit_cfg.get("lhost", ""),
+            lport=int(exploit_cfg.get("lport", 4444)),
         )
         if exploit_results:
-            n = len(exploit_results) if isinstance(exploit_results, list) else 1
+            _summary = exploit_results.get("exploit_summary", {}) if isinstance(exploit_results, dict) else {}
+            n = _summary.get("total_exploited", 0) if _summary else (
+                len(exploit_results) if isinstance(exploit_results, list) else 1)
             add_result("exploitation", {"results": exploit_results, "total": n, "target": url})
             _logger.info(f"[phases] Exploit orchestrator: {n} exploit tamamlandı")
     except ImportError:
