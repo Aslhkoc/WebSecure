@@ -517,28 +517,8 @@ class KatanaWrapper(ToolIntegration):
 # Kısayol fonksiyonlar
 # ---------------------------------------------------------------------------
 
-def crawl_target(
-    target: str,
-    depth: int = 2,
-    js_crawl: bool = True,
-) -> List[str]:
-    """
-    Hedefi katana ile crawl et, keşfedilen URL listesini döndür.
-
-    Döndürür
-    --------
-    List[str] — Keşfedilen URL'ler.
-    """
-    wrapper = KatanaWrapper(depth=depth, js_crawl=js_crawl)
-    if not wrapper.is_available():
-        logger.warning("[Katana] crawl_site: binary bulunamadı, atlanıyor.")
-        return []
-    result = wrapper.run(target)
-    return result.extra.get("unique_urls", [])
-
 
 __all__ = [
     "KatanaEndpoint",
     "KatanaWrapper",
-    "crawl_target",
 ]

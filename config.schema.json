@@ -30,8 +30,15 @@
           "type": "object",
           "additionalProperties": true,
           "properties": {
-            "root": {"type": "string"},
-            "git":  {"type": ["string", "null"]}
+            "root": {
+              "type": "string"
+            },
+            "git": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         }
       }
@@ -97,9 +104,6 @@
         "exit_on_violation": {
           "type": "boolean"
         },
-        "incremental": {
-          "type": "boolean"
-        },
         "fail_on": {
           "type": "object",
           "additionalProperties": true,
@@ -127,10 +131,6 @@
       }
     },
     "integrations": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "scoring": {
       "type": "object",
       "additionalProperties": true
     },
@@ -166,19 +166,11 @@
       "type": "object",
       "additionalProperties": true
     },
-    "remote_workers": {
-      "type": "object",
-      "additionalProperties": true
-    },
     "anti_blocking": {
       "type": "object",
       "additionalProperties": true
     },
     "stealth": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "budget": {
       "type": "object",
       "additionalProperties": true
     },
@@ -212,21 +204,11 @@
                 ]
               }
             },
-            "per_target_isolation": {
-              "type": "boolean"
-            },
             "required": {
               "type": "boolean"
             },
             "kill_switch": {
               "type": "boolean"
-            },
-            "rotate_every_seconds": {
-              "type": [
-                "number",
-                "integer"
-              ],
-              "minimum": 0
             },
             "ip_echo_endpoints": {
               "type": "array",
@@ -251,12 +233,6 @@
                   "items": {
                     "type": "string"
                   }
-                },
-                "via_proxy": {
-                  "type": "boolean"
-                },
-                "force_remote_resolve": {
-                  "type": "boolean"
                 }
               }
             }
@@ -528,9 +504,6 @@
                 "string",
                 "null"
               ]
-            },
-            "rotate_every_n_requests": {
-              "type": "integer"
             }
           }
         }

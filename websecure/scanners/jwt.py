@@ -529,14 +529,6 @@ _JWKS_PATHS = [
     "/.well-known/keys", "/jwks", "/jwks.json",
 ]
 
-_JWT_SECRET_WORDLIST = [
-    "secret", "password", "123456", "jwt_secret", "your-256-bit-secret",
-    "supersecret", "changeme", "mysecret", "s3cr3t", "topsecret",
-    "jwt-secret", "app_secret", "your-secret-key", "your-secret",
-    "", "null", "undefined", "none", "test", "development",
-    "production", "staging", "default", "key", "private",
-]
-
 
 def _jwt_decode_parts(token: str):
     parts = token.split(".")

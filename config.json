@@ -55,11 +55,7 @@
     "_tor_timeout_floor_comment": "Tor/SOCKS aktifken her HTTP istegine uygulanan minimum (connect, read) saniye. Onion gecikmesi 4-5s timeout'u patlatip circuit breaker'i acmasin diye.",
     "tor_timeout_floor": [20, 45],
     "wordlists": {
-      "root": "./websecure/wordlists",
-      "defaults": [
-        "./websecure/wordlists/dirs.txt",
-        "./websecure/wordlists/files.txt"
-      ]
+      "root": "./websecure/wordlists"
     },
     "proxy_pool": [],
     "profiles": {
@@ -74,13 +70,7 @@
         "backoff_factor": 3.0,
         "http": {
           "timeout": 30,
-          "retries": 3,
-          "user_agent_rotation": true,
-          "randomize_headers": true
-        },
-        "waf": {
-          "evasion_level": 3,
-          "randomize_fingerprint": true
+          "retries": 3
         },
         "crawler": {
           "headless": true,
@@ -96,12 +86,7 @@
         ],
         "http": {
           "timeout": 20,
-          "retries": 2,
-          "user_agent_rotation": true
-        },
-        "waf": {
-          "evasion_level": 3,
-          "randomize_fingerprint": true
+          "retries": 2
         }
       }
     }
@@ -116,7 +101,6 @@
       "junit",
       "pdf"
     ],
-    "exit_on_fail": false,
     "fail_on": [],
     "redact_sensitive": true,
     "delta": {
@@ -124,18 +108,11 @@
       "baseline": "output/baseline.json"
     },
     "sarif": {
-      "level_min": "note",
       "version": "2.1.0",
-      "rule_namespace": "websecure",
-      "artifact_uri_base": "",
       "fingerprints": true
     },
     "junit": {
-      "suite_name": "WebSecure",
-      "split_by_target": true,
-      "classname_strategy": "by_module",
-      "include_passed": true,
-      "allow_empty_tests": false
+      "suite_name": "WebSecure"
     },
     "auth_gap": {
       "enabled": true
@@ -143,7 +120,6 @@
     "public_surface": {
       "enabled": true
     },
-    "egress_report": true,
     "artifacts": {
       "enabled": true,
       "paths": [
@@ -154,10 +130,8 @@
         "/.well-known/assetlinks.json",
         "/ads.txt"
       ],
-      "max_bytes": 262144,
       "timeout": 12,
-      "parallelism": 6,
-      "save_full": true
+      "parallelism": 6
     },
     "_note_exit_on_fail": "Deprecated; use ci.exit_on_violation instead."
   },
@@ -177,9 +151,7 @@
     },
     "jira": {
       "enabled": false,
-      "url": "",
-      "project_key": "",
-      "issue_type": "Bug"
+      "url": ""
     },
     "gitlab": {
       "enabled": false,
@@ -188,127 +160,23 @@
       "project_id": ""
     }
   },
-  "scoring": {
-    "thresholds": {
-      "high": 80,
-      "medium": 50,
-      "low": 20
-    },
-    "cvss": {
-      "use": true,
-      "default_env": "P"
-    }
-  },
-  "i18n": {
-    "severity_canonical_locale": "en",
-    "severity_labels": {
-      "en": {
-        "low": "Low",
-        "medium": "Medium",
-        "high": "High",
-        "critical": "Critical",
-        "info": "Informational"
-      }
-    },
-    "severity_aliases": {
-      "Low": "Low",
-      "low": "Low",
-      "Düşük": "Low",
-      "düşük": "Low",
-      "Medium": "Medium",
-      "medium": "Medium",
-      "Med": "Medium",
-      "Orta": "Medium",
-      "orta": "Medium",
-      "High": "High",
-      "high": "High",
-      "Yüksek": "High",
-      "yüksek": "High",
-      "Critical": "Critical",
-      "critical": "Critical",
-      "CRIT": "Critical",
-      "Kritik": "Critical",
-      "kritik": "Critical",
-      "Info": "Informational",
-      "info": "Informational",
-      "Bilgi": "Informational",
-      "bilgi": "Informational"
-    }
-  },
   "crawl": {
     "max_depth": 15,
     "max_pages": 15000,
     "timeout_http": 30,
-    "fingerprint_head_count": 25,
     "use_browser": true,
     "allow_paths": [],
     "deny_paths": [],
     "record_dir": "records",
-    "respect_robots": false,
     "browser": {
       "headless": false,
-      "max_concurrency": 4,
-      "wait_after_load_ms": 2000,
-      "dom_snapshot": true,
-      "script_instrumentation": true,
-      "random_user_agent": true
+      "wait_after_load_ms": 2000
     },
-    "downloads": {
-      "max_content_length_bytes": 2500000,
-      "disallowed_extensions": [
-        ".zip",
-        ".rar",
-        ".7z",
-        ".tar",
-        ".gz",
-        ".bz2",
-        ".xz",
-        ".mp4",
-        ".webm",
-        ".avi",
-        ".mov",
-        ".mp3",
-        ".wav",
-        ".flac",
-        ".pdf",
-        ".doc",
-        ".docx",
-        ".xls",
-        ".xlsx",
-        ".ppt",
-        ".pptx",
-        ".iso",
-        ".dmg",
-        ".bin",
-        ".exe",
-        ".dll",
-        ".so",
-        ".apk",
-        ".msi",
-        ".pkg"
-      ],
-      "request_cache": {
-        "enabled": true,
-        "max_entries": 512,
-        "ttl_seconds": 900
-      }
-    },
-    "head_workers": 8,
     "resume": true,
     "checkpoint_every_pages": 15,
     "checkpoint_ttl_seconds": 86400
   },
   "discovery": {
-    "subdomain_wordlist": [
-      "www",
-      "app",
-      "api",
-      "admin",
-      "test",
-      "dev",
-      "root"
-    ],
-    "http_title_timeout": 6,
     "ffuf": {
       "bin": "ffuf",
       "wordlists": [
@@ -319,22 +187,13 @@
       "threads": 50,
       "follow_redirects": true,
       "include_headers": true,
-      "include_cookies": true,
-      "max_results_per_target": 250,
-      "pass_headers_from_session": true,
-      "pass_cookies_from_session": true
+      "include_cookies": true
     },
     "feroxbuster": {
       "bin": "feroxbuster",
       "depth": 2,
       "threads": 10,
-      "rate_limit": 100,
-      "ignore_status": [
-        404
-      ],
-      "max_results_per_target": 250,
-      "pass_headers_from_session": true,
-      "pass_cookies_from_session": true
+      "rate_limit": 100
     }
   },
   "port_scan": {
@@ -345,22 +204,7 @@
       "tcp",
       "udp"
     ],
-    "extra_ports": [],
-    "tls_report": true,
     "alpn": true,
-    "syn": {
-      "enabled": true,
-      "batch": 256,
-      "timeout_ms": 1200
-    },
-    "udp": {
-      "probes": [
-        "dns",
-        "ntp",
-        "snmp"
-      ],
-      "timeout_ms": 1600
-    },
     "workers": 200
   },
   "scanners": {
@@ -373,9 +217,6 @@
         "id"
       ]
     },
-    "ssrf_xxe": {
-      "scan_endpoints": []
-    },
     "sqli": {
       "enabled": true
     },
@@ -387,13 +228,6 @@
     }
   },
   "authenticated": {
-    "session_ttl_seconds": 3600,
-    "endpoint_workers": 6,
-    "authenticated_endpoints": [
-      "/",
-      "/account",
-      "/profile"
-    ],
     "tests": {
       "headers": true,
       "owasp": true,
@@ -410,8 +244,7 @@
         "success_indicator": "dashboard",
         "csrf_param": "_csrf"
       }
-    ],
-    "auth_only_mark_findings": true
+    ]
   },
   "login_discovery": {
     "verify_tls": true,
@@ -430,68 +263,28 @@
       "category"
     ],
     "heuristics": {
-      "enabled": true,
-      "entropy_delta_min": 0.35,
-      "semantic_ratio": 0.8,
-      "time_stddev": 250.0,
-      "lev_ratio": 0.85,
-      "time_z_min": 3.0,
-      "size_rel_min": 0.25,
-      "anomaly_threshold": 50,
-      "use_baseline": true,
-      "semantic_min": 0.8,
-      "semantic_method": "hybrid",
-      "html_aware": true
+      "enabled": true
     },
     "rate_limit": {
       "backoff_factor": 2.0,
       "max_rate_ms": 1000,
       "max_consecutive_429": 6,
       "jitter_ms": 150,
-      "burst": 10,
-      "on_429": "slowdown"
+      "burst": 10
     },
     "rps": 20,
     "concurrency": 50,
-    "generators": {
-      "case_swap": true,
-      "dotted_keys": true,
-      "array_syntax": [
-        "k[]=1",
-        "k=1&k=2"
-      ]
-    },
-    "content_types": [
-      "query",
-      "json",
-      "form",
-      "xml"
-    ],
     "learning": {
       "enabled": true,
       "learned_words_file": ""
     }
   },
   "file_upload": {
-    "endpoints": [],
-    "checks": {
-      "mime_sniff": true,
-      "double_extension": true,
-      "require_nosniff_response": true,
-      "magic_bytes": true,
-      "polyglot_svg_hta": true,
-      "server_echo_validation": true
-    },
-    "max_file_mb": 12
+    "endpoints": []
   },
   "ssrf_xxe": {
-    "scan_endpoints": [],
-    "use_oast": true,
     "enable_local_schemes": true,
-    "enable_dict_scheme": false,
     "enable_metadata_probes": true,
-    "scope_allowlist": [],
-    "scope_denylist": [],
     "base_headers": {},
     "base_cookies": {},
     "debug": false,
@@ -500,77 +293,31 @@
       "max_rate_ms": 1000,
       "max_consecutive_429": 6
     },
-    "allowed_schemes": [
-      "dict",
-      "file",
-      "ftp",
-      "gopher",
-      "http",
-      "https",
-      "ldap",
-      "ldaps",
-      "smb",
-      "tftp"
-    ],
-    "deny_private_ranges": true,
-    "metadata_ips": [
-      "100.100.100.200",
-      "169.254.169.254",
-      "169.254.170.2"
-    ],
-    "metadata_hosts": [
-      "metadata.google.internal"
-    ],
     "metadata": {
       "providers": {
         "aws": {
-          "imds_versions": [
-            "v1",
-            "v2"
-          ],
           "host": "169.254.169.254",
           "token_endpoint": "/latest/api/token",
-          "token_ttl_seconds": 21600,
-          "token_header": "X-aws-ec2-metadata-token",
-          "token_method": "PUT",
-          "default_headers": {},
-          "probe_paths": [
-            "/latest/meta-data/iam/security-credentials/",
-            "/latest/user-data",
-            "/latest/meta-data/instance-id"
-          ]
+          "default_headers": {}
         },
         "gcp": {
           "host": "169.254.169.254",
           "hostname": "metadata.google.internal",
           "default_headers": {
             "Metadata-Flavor": "Google"
-          },
-          "probe_paths": [
-            "/computeMetadata/v1/instance/service-accounts/default/token",
-            "/computeMetadata/v1/project/project-id"
-          ]
+          }
         },
         "azure": {
           "host": "169.254.169.254",
           "default_headers": {
             "Metadata": "true"
-          },
-          "probe_paths": [
-            "/metadata/instance?api-version=2021-02-01",
-            "/metadata/instance/compute?api-version=2021-02-01"
-          ]
+          }
         },
         "alibaba": {
-          "host": "100.100.100.200",
-          "probe_paths": [
-            "/latest/meta-data/region-id",
-            "/latest/meta-data/instance-id"
-          ]
+          "host": "100.100.100.200"
         }
       }
-    },
-    "enable_tftp_scheme": true
+    }
   },
   "oast": {
     "enabled": true,
@@ -579,7 +326,6 @@
     "dns_domain": "oast.me",
     "api_url": "",
     "api_key": "",
-    "http_endpoint": "",
     "poll_interval": 5.0,
     "timeout": 120,
     "enable_dns": true,
@@ -625,14 +371,7 @@
       "batch",
       "alias_collision"
     ],
-    "deep": true,
-    "cost_estimation": {
-      "enabled": true,
-      "max_cost": 5000
-    },
-    "alias_storm": {
-      "max_aliases": 64
-    }
+    "deep": true
   },
   "payloads": {
     "providers": [
@@ -640,34 +379,12 @@
     ],
     "dedup": true,
     "max_per_category": 3000,
-    "mutators": {
-      "urlencode": true,
-      "double_urlencode": true,
-      "case_shuffle": true,
-      "json_wrap": true
-    },
     "xss": [
       "<svg/onload=alert(1)>",
       "\"><svg onload=confirm(1)>",
       "<img src=x onerror=prompt(1)>",
       "javascript:alert(1)",
       "<script>alert(1)</script>"
-    ],
-    "sqli_boolean": [
-      "' OR 1=1--",
-      "\" OR 1=1--",
-      "' OR '1'='1'--",
-      "') OR '1'='1' -- -"
-    ],
-    "sqli_union": [
-      "' UNION SELECT NULL--",
-      "' UNION SELECT 1,2,3--",
-      "' UNION SELECT @@version, user(), database()--"
-    ],
-    "sqli_time": [
-      "'; SELECT pg_sleep(3)--",
-      "'; WAITFOR DELAY '0:0:3'--",
-      "\"; SELECT sleep(3)#"
     ],
     "path_traversal": [
       "../../../../../../etc/passwd",
@@ -681,12 +398,6 @@
       ";id",
       "&& id",
       "| id"
-    ],
-    "ssrf_urls": [
-      "http://169.254.169.254/latest/meta-data/",
-      "http://metadata.google.internal/",
-      "http://[::1]/",
-      "http://127.0.0.1:80/"
     ]
   },
   "waf": {
@@ -701,7 +412,6 @@
       "whitespace",
       "sql_hex"
     ],
-    "pad_len": 0,
     "max_variants_per_payload": 6,
     "header_tactics": [
       "random_ua",
@@ -711,15 +421,12 @@
     ],
     "detect": {
       "enabled": true,
-      "timing_threshold_ms": 300,
       "fingerprints": [
         "Cloudflare",
         "Akamai",
         "Incapsula"
       ]
-    },
-    "auto_bypass": true,
-    "probe_on_start": true
+    }
   },
   "business_logic": {
     "enabled": true,
@@ -825,25 +532,16 @@
     },
     "jwt_attacks": {
       "enabled": true,
-      "wordlist": "./websecure/wordlists/jwt_secrets.txt",
-      "alg_confusion": true
+      "wordlist": "./websecure/wordlists/jwt_secrets.txt"
     },
     "nosql_injection": {
       "enabled": true
     },
     "websocket_fuzz": {
-      "enabled": true,
-      "opcode_fuzz": true,
-      "fragmentation": true,
-      "auth_carryover": true
+      "enabled": true
     },
     "cache_poisoning": {
-      "enabled": true,
-      "vary_headers": [
-        "Host",
-        "X-Forwarded-Host",
-        "X-Original-URL"
-      ]
+      "enabled": true
     },
     "ssti": {
       "enabled": true
@@ -895,20 +593,13 @@
   },
   "upload": {
     "_deprecated": true,
-    "polyglot": true,
-    "content_type_spoof": true,
-    "max_file_mb": 8,
-    "imagetragick_tests": true
+    "polyglot": true
   },
   "ci": {
     "profile": "aggressive",
     "fail_on": {
       "severity_min": "Medium",
       "new_findings": true
-    },
-    "incremental": true,
-    "pr_comment": {
-      "enabled": false
     },
     "exit_on_violation": true
   },
@@ -936,7 +627,6 @@
       "headless": false
     },
     "headless": false,
-    "max_per_template": 10,
     "max_depth": 8,
     "deny_regex": [
       "/(bolum|episode)/\\d+",
@@ -949,94 +639,22 @@
     ]
   },
   "verify_tls": true,
-  "jwt": {
-    "weak_secrets": "./websecure/wordlists/jwt_secrets.txt"
-  },
   "network": {
-    "ports_common": [
-      21,
-      22,
-      23,
-      25,
-      53,
-      80,
-      110,
-      139,
-      143,
-      443,
-      445,
-      465,
-      587,
-      631,
-      993,
-      995,
-      1024,
-      1080,
-      1194,
-      1433,
-      1521,
-      1723,
-      1883,
-      2379,
-      2380,
-      3000,
-      3306,
-      3389,
-      4444,
-      4567,
-      5000,
-      5432,
-      5601,
-      5672,
-      5900,
-      5985,
-      5986,
-      6379,
-      6443,
-      6667,
-      7001,
-      7002,
-      8080,
-      8081,
-      8443,
-      8888,
-      9200,
-      9300,
-      11211,
-      27017
-    ],
-    "scan_connect_timeout_ms": 800,
-    "banner_grab": true,
     "proxy_pool": [
       "socks5://127.0.0.1:9050"
     ],
-    "max_concurrency_per_host": 4,
     "rate_limits": {
       "default_rps": 10.0,
       "burst": 5
     },
-    "budget": {
-      "per_host": 800,
-      "per_top_domain": 2500
-    },
     "stealth": {
       "enabled": true,
-      "random_ua": true,
-      "alpn_h2_prefer": true,
-      "header_profiles": [
-        "lite",
-        "default",
-        "chromeLike"
-      ],
-      "cooldown_after_429_sec": 45
+      "random_ua": true
     }
   },
   "kimliksiz_mod": {
     "priming": {
       "enabled": true
-    },
-    "harvest": {
-      "js_keys": true
     },
     "idempotent_only": true
   },
@@ -1058,17 +676,13 @@
   "privacy": {
     "egress": {
       "mode": "proxy_pool",
-      "rotate_every_seconds": 600,
-      "per_target_isolation": true,
       "entries": [],
       "dns": {
         "strategy": "doh",
         "endpoints": [
           "https://cloudflare-dns.com/dns-query",
           "https://dns.google/dns-query"
-        ],
-        "via_proxy": true,
-        "force_remote_resolve": true
+        ]
       },
       "required": false,
       "kill_switch": false,
@@ -1095,17 +709,6 @@
         "firefox_120": "./tools/curl/bin/curl.exe",
         "firefox_128": "./tools/curl/bin/curl.exe"
       }
-    },
-    "headers": {
-      "accept_language_by_geo": true,
-      "randomize_ua_family": true
-    }
-  },
-  "remote_workers": {
-    "port_scan": {
-      "enabled": false,
-      "workers": [],
-      "shared_key": ""
     }
   },
   "anti_blocking": {
@@ -1117,30 +720,15 @@
       ],
       "max_extra_delay_ms": 500,
       "backoff_factor": 1.5,
-      "idempotent_only_unauth": true,
       "burst": 20,
       "respect_retry_after": true,
       "suppress_non_idempotent_at_start": true
     },
     "identity": {
-      "rotate_every_seconds": 300,
-      "header_pool": {
-        "accept_language": [
-          "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7"
-        ],
-        "ua_family": [
-          "chrome_122",
-          "firefox_115",
-          "safari_16"
-        ]
-      },
       "proxies": [],
       "tor": {
         "enabled": false,
-        "socks_url": "socks5h://127.0.0.1:9050",
-        "check_endpoints": [
-          "https://check.torproject.org/api/ip"
-        ]
+        "socks_url": "socks5h://127.0.0.1:9050"
       }
     },
     "tls": {
@@ -1149,42 +737,15 @@
         "http/1.1"
       ],
       "min_version": "TLS1.2",
-      "ciphers": "DEFAULT",
-      "fail_on_self_signed": true
-    },
-    "policies": {
-      "on_429": "slowdown",
-      "on_403": "rotate_identity"
+      "ciphers": "DEFAULT"
     }
   },
   "stealth": {
     "impersonate": "chrome_120",
-    "header_profiles": {
-      "ua_family": [
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 13_4_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Safari/605.1.15"
-      ],
-      "accept_language": [
-        "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7"
-      ]
-    },
     "jitter_ms": [
       50,
       200
-    ],
-    "identity_rotation": "per_host",
-    "rps_max": 4
-  },
-  "budget": {
-    "requests_max": 20000,
-    "time_seconds": 3600,
-    "concurrency": 20,
-    "per_host_rps": 15,
-    "burst": 10,
-    "policy": "balanced"
-  },
-  "ssrf": {
-    "echo_endpoint": "/ssrf/echo"
+    ]
   },
   "output_dir": "output",
   "nmap": {
@@ -1250,7 +811,6 @@
     "format": "json",
     "waf_evasion": true,
     "timeout": 60,
-    "worker": 100,
     "delay": 0
   },
   "katana": {
@@ -1320,15 +880,13 @@
     "tor_control": {
       "enabled": true,
       "control_port": 9151,
-      "password": null,
-      "rotate_every_n_requests": 50
+      "password": null
     }
   },
   "pdf": {
     "enabled": true,
     "output_dir": "./reports",
-    "template": "report.html.j2",
-    "include_html": true
+    "template": "report.html.j2"
   },
   "browser": {
     "enabled": true,
@@ -1337,8 +895,7 @@
     "slow_mo_ms": 150,
     "max_pages": 50,
     "timeout_ms": 15000,
-    "wait_after_load_ms": 1500,
-    "escalate_threshold": 5
+    "wait_after_load_ms": 1500
   },
   "http": {
     "timeout_seconds": 20,

@@ -166,9 +166,9 @@ class ToolManager:
         [Fix 2026-06-20] Eskiden burada arka planda bir sqlmap **API sunucusu**
         (sqlmapapi.py, port 8775) başlatılıp "Program bu servisi otomatik
         kullanacaktır" deniyordu. AMA gerçek tarama (run_sqlmap_scan →
-        SQLMapWrapper.scan) DOĞRUDAN sqlmap binary'sini subprocess olarak çalıştırır;
-        API istemcisinin scan metotları (start_scan/get_data) HİÇBİR YERDE çağrılmaz.
-        Yani sunucu boşuna açılıp tüm tarama boyunca atıl bekliyordu ve mesaj
+        SQLMapWrapper.scan) DOĞRUDAN sqlmap binary'sini subprocess olarak çalıştırır
+        (API istemcisi kaldırıldı). Yani sunucu boşuna açılıp tüm tarama boyunca atıl
+        bekliyordu ve mesaj
         YANILTICIYDI. Artık gerçek motorun (subprocess) hazır olduğunu doğrularız ve
         ne yapacağını dürüstçe söyleriz — atıl sunucu yok.
         """

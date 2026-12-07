@@ -84,13 +84,6 @@ _logger = _logging.getLogger(__name__)
 _req_mod = _im.import_module('requests') if _iul.find_spec('requests') is not None else None
 requests = _req_mod  # alias; may be None
 
-# [WS3] Dynamic Wordlist Report (asıl banner _print_banner() içinde basılır)
-try:
-    from websecure.core.utils import collect_all_wordlists
-    _wd = collect_all_wordlists()
-except (ImportError, AttributeError, OSError) as exc:
-    _logger.debug(f"[main] Wordlist yüklenemedi: {exc!r}")
-
 # [WS3-ANCHOR] New Module Imports
 try:
     from websecure.core import chain_reactor
@@ -103,12 +96,11 @@ except ImportError:
 
 
 try:
-    from websecure.scanners import request_smuggling, jwt, nosqli
+    from websecure.scanners import request_smuggling, nosqli
 except ImportError:
     request_smuggling = None
-    jwt = None
     nosqli = None
-    _logger.warning("[Main] Failed to import request_smuggling, jwt, or nosqli.")
+    _logger.warning("[Main] Failed to import request_smuggling or nosqli.")
 
 
 # [WS3] Offensive Scanner Wrappers — aşağıda (_bind_offensive ile) tanımlanır.
@@ -543,7 +535,7 @@ else:
 
 
 # --- TLS ---
-# TLS sertifika/protokol analizi faz planında (phase_tls -> scanners.tls) yapılır.
+# TLS sertifika/protokol analizi faz planında (tls fazı -> scanners.tls) yapılır.
 # Eski main seviyesi check_ssl_certificate wrapper'ı ölü koddu (hiç çağrılmıyordu), kaldırıldı.
 
 # --- Raporlama / sonuç kovaları ---
@@ -643,7 +635,7 @@ CrawlerConfig = getattr(_crawl_mod, 'CrawlerConfig', None) if _crawl_mod else No
 # hiç çağrılmıyordu (statik crawl WebCrawler.start(), dinamik discover_dynamic_endpoints ile yapılır).
 
 # --- Güvenlik başlıkları ---
-# Güvenlik başlıkları faz planında (phase_sec_headers -> scanners.infrastructure) işlenir.
+# Güvenlik başlıkları faz planında (sec_headers fazı -> scanners.infrastructure) işlenir.
 # Eski scan_security_headers binding'i main'de hiç kullanılmıyordu (ölü), kaldırıldı.
 
 # --- GraphQL ---
@@ -1738,9 +1730,7 @@ def _run_scan_phases(
         _logger.debug(f"[PlanB] SoftNotFoundBaseline reset error: {_snfb_exc!r}")
 
     # NOT: istek hızı http.configure_request_rate(cfg) ile (phases.run başında,
-    # profil uygulanmış config'ten) çözülür. Eskiden burada hiçbir tarayıcının
-    # okumadığı bir AdaptiveRateController results'a konup log'a gerçek dışı
-    # "init @ 10 rps" yazılıyordu (settings.rate_limit_rps config-ghost'u).
+    # profil uygulanmış config'ten) çözülür.
 
     # [WS3] ROBUST AUTHENTICATION & SESSION CAPTURE
     def _on_auth_event(evt: str, data: dict):
@@ -2442,7 +2432,6 @@ def _run_scan_phases(
         _logger.info("[ChainReactor] Zincirleme analizi + exploit başlatılıyor…")
         try:
             # phase_chain_reactor: detection VE exploitation (credential dump, ATO, RCE)
-            # analyze_chains sadece detection yapıyor — exploit pipeline çalışmıyordu (P3/P8)
             chain_reactor.phase_chain_reactor({"results": results, "session": session})
         except Exception as e:
             _logger.error(f"Chain Reactor failed: {e}")

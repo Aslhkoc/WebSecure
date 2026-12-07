@@ -50,14 +50,10 @@ __all__ = [
     "tools_dir",
     "drivers_dir",
     "output_dir",
-    "records_dir",
     "db_path",
     "config_file",
     "config_schema_file",
     "wordlists_dir",
-    "profiles_dir",
-    "playbooks_dir",
-    "report_templates_dir",
     "ensure",
 ]
 
@@ -164,10 +160,6 @@ def output_dir() -> Path:
     return ensure(writable_root() / "output")
 
 
-def records_dir() -> Path:
-    """Crawl durumu / checkpoint kayıt dizini."""
-    return ensure(writable_root() / "records")
-
 
 def db_path() -> Path:
     """Merkezi SQLite veritabanı dosya yolu.
@@ -222,20 +214,6 @@ def wordlists_dir() -> Path:
     """Yerleşik wordlist dizini (``websecure/wordlists``)."""
     return package_root() / "wordlists"
 
-
-def profiles_dir() -> Path:
-    """YAML tarama profilleri dizini (``websecure/config/profiles``)."""
-    return package_root() / "config" / "profiles"
-
-
-def playbooks_dir() -> Path:
-    """Exploit zinciri playbook dizini (``websecure/config/playbooks``)."""
-    return package_root() / "config" / "playbooks"
-
-
-def report_templates_dir() -> Path:
-    """Jinja2 rapor şablonları dizini (``websecure/reporters/templates``)."""
-    return package_root() / "reporters" / "templates"
 
 
 # ---------------------------------------------------------------------------

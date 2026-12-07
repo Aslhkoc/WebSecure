@@ -130,6 +130,31 @@ def _load_config(path: Optional[str]) -> Dict[str, Any]:
 # scan komutu
 # ---------------------------------------------------------------------------
 
+def _final_tui_findings() -> List[Any]:
+    """Taramanın kanonik nihai bulgularını TUIFinding listesine çevir.
+
+    report.html / summary.json ile AYNI kümeyi kullanır (_canonical_report_findings),
+    böylece TUI özeti ve webhook bildirimleri raporla aynı sayıyı gösterir.
+    """
+    from websecure.cli.tui import TUIFinding
+    from websecure.core import reporting as _rep
+
+    out: List[Any] = []
+    for f in _rep._canonical_report_findings(_rep.get_results()):
+        title = str(f.get("type") or f.get("vuln_type") or f.get("title")
+                    or f.get("issue") or f.get("message") or "Bulgu")
+        url = str(f.get("url") or f.get("target") or f.get("host") or "")
+        sev = _rep._norm_sev_en(str(f.get("severity") or "")).capitalize()
+        out.append(TUIFinding(
+            title=title[:200],
+            severity=sev,
+            url=url,
+            tool=str(f.get("tool") or f.get("source") or "websecure"),
+            description=str(f.get("description") or f.get("evidence") or "")[:500],
+        ))
+    return out
+
+
 def _cmd_scan(ns: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     """
     websecure scan komutu — mevcut main.py üzerinde wrapper.
@@ -172,10 +197,7 @@ def _cmd_scan(ns: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     argv_backup = sys.argv[:]
     try:
         # mevcut main.py entegrasyonu — argv üzerinden
-        # main.py yalnızca target (pozisyonel) ve --profile kabul eder.
-        # --proxy / --threads / --timeout / --resume main.py argparse'inde
-        # tanımsız: sys.argv'ye eklenmesi "unrecognized arguments" hatası
-        # verir ve tarama sys.exit(2) ile kesilir.
+        # main.py yalnızca target (pozisyonel) ve --profile alır.
         new_argv = [sys.argv[0], target]
 
         profile = getattr(ns, "profile", None) or cfg.get("profile")
@@ -204,24 +226,31 @@ def _cmd_scan(ns: argparse.Namespace, cfg: Dict[str, Any]) -> int:
         sys.argv = argv_backup
         duration = time.monotonic() - start_t
 
+        # Nihai bulgular → TUI tablosu + webhook (rapor ile aynı kanonik küme)
+        try:
+            findings = _final_tui_findings()
+        except Exception as exc:
+            logger.warning(f"[scan] Nihai bulgular okunamadı: {exc!r}")
+            findings = []
+        sev_summary: Dict[str, int] = {}
+        for f in findings:
+            tui.add_finding(f)
+            sev_summary[f.severity] = sev_summary.get(f.severity, 0) + 1
+            if webhook_url:
+                dispatcher.dispatch_finding(
+                    scan_id, target, title=f.title, severity=f.severity,
+                    url=f.url, tool=f.tool, description=f.description,
+                )
+
         if webhook_url:
             dispatcher.dispatch_scan_complete(
                 scan_id, target,
                 duration_s=duration,
+                finding_count=len(findings),
+                severity_summary=sev_summary,
             )
 
         tui.stop()
-
-        # Çıktı dosyası
-        try:
-            from websecure.core import paths as _ws_paths
-            _default_out = str(_ws_paths.output_dir()) if _ws_paths.is_frozen() else "./websecure_reports"
-        except Exception:
-            _default_out = "./websecure_reports"
-        output_dir = getattr(ns, "output", None) or cfg.get("output_dir", _default_out)
-        if output_dir:
-            Path(output_dir).mkdir(parents=True, exist_ok=True)
-            tui.log(f"Çıktı: {output_dir}", "info")
 
     return exit_code
 
@@ -266,19 +295,10 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--profile", "-p",
                         choices=["default","aggressive","stealth","cicd","bugbounty","compliance","api-only"],
                         help="Tarama profili")
-    scan_p.add_argument("--output", "-o", metavar="DIR",  help="Çıktı dizini")
-    scan_p.add_argument("--format", "-f",
-                        choices=["json","html","markdown","sarif","pdf","csv"],
-                        default="json",  help="Rapor formatı")
-    scan_p.add_argument("--threads",  type=int, metavar="N", help="Paralel thread sayısı")
-    scan_p.add_argument("--timeout",  type=int, metavar="S", help="Bağlantı timeout (saniye)")
-    scan_p.add_argument("--proxy",    metavar="URL",          help="Proxy URL")
     scan_p.add_argument("--config",   metavar="FILE",         help="Config dosyası")
-    scan_p.add_argument("--resume",   action="store_true",    help="Checkpoint'ten devam et")
     scan_p.add_argument("--tui",      action="store_true",    help="TUI modunu etkinleştir",     default=True)
     scan_p.add_argument("--no-tui",   action="store_true",    help="TUI'yi devre dışı bırak")
     scan_p.add_argument("--on-finding-webhook", metavar="URL", help="Her bulguda webhook tetikle")
-    scan_p.add_argument("--no-verify-ssl",     action="store_true", help="SSL doğrulamayı atla")
 
     # --------------------------------------------------------
     # init

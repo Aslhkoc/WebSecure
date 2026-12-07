@@ -382,7 +382,7 @@ def load_external_payloads(
     keep_oob_token: bool = False,
 ) -> list[str]:
     """
-    category: 'xss','sqli','rce', veya ALLOWED_CATEGORIES içinde tanımlı diğerleri.
+    category: wordlists/<category>.txt adı ('xss', 'sqli', 'lfi', 'ssrf' ...).
     Sağlayıcıların pattern haritaları üzerinden tarama yapar.
 
     OOB davranışı (open_redirect hariç):
@@ -693,9 +693,6 @@ def _cache_key(category: str, marker: str | None, tech_tags: Iterable[str] | Non
     str, str | None, tuple[str, ...] | None]:
     return (category, marker, tuple(sorted([t for t in (tech_tags or []) if t])) or None)
 
-def form_urlencoded(k: str, v: str) -> str:
-    from urllib.parse import urlencode
-    return urlencode({k: v})
 
 # --- Built-in Payloads (Advanced/Polyglots) ---
 BUILTIN_PAYLOADS = {
@@ -927,7 +924,6 @@ try:
         get_payloads_v2,
         mutate_payload,
     )
-    _HAS_PAYLOAD_ENGINE = True
     # Re-export'u resmî public yüzeye ekle (yalnız import başarılıysa → import-* güvenli,
     # pyflakes "unused import" yanılgısını giderir; noqa flake8'e özgüdür, pyflakes tanımaz).
     __all__ += [
@@ -938,4 +934,4 @@ try:
         "get_engine", "get_payloads_v2", "mutate_payload",
     ]
 except ImportError:
-    _HAS_PAYLOAD_ENGINE = False
+    pass

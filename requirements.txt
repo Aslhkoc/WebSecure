@@ -19,7 +19,6 @@ jsonschema>=4.0
 
 # --- WAF bypass / TLS parmak izi taklidi (Cloudflare vb. için kritik) ---
 curl-cffi>=0.6.0
-tls-client>=1.0.1
 cloudscraper>=1.2.71
 
 # --- Proxy desteği ---

@@ -97,13 +97,6 @@ class BaseScanner:
         if debug:
             self.logger.setLevel(logging.DEBUG)
 
-        # FalsePositiveReducer — lazy-loaded per scanner instance to avoid circular import
-        try:
-            from ..core.fp_reducer import FalsePositiveReducer as _FPR
-            self._fpr = _FPR(self.session)
-        except Exception:
-            self._fpr = None
-
     def _resolve_max_workers(self) -> int:
         try:
             from websecure.core.payloads import _load_cfg
@@ -828,11 +821,6 @@ class BaseScanner:
         except Exception as exc:
             self.logger.debug(f"[waf_evade_tagged] atlandı ({category}): {exc!r}")
             return tagged
-
-    # ------------------------------------------------------------------
-    # prepare_injection (unchanged — used by form submission logic)
-    # ------------------------------------------------------------------
-
 
     # ------------------------------------------------------------------
     # Form submission across content types (form-encoded + JSON)

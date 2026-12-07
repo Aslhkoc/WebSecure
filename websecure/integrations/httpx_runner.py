@@ -510,28 +510,8 @@ class HttpxWrapper(ToolIntegration):
 # Kısayol fonksiyonlar
 # ---------------------------------------------------------------------------
 
-def probe_hosts(
-    hosts: List[str],
-    threads: int = 50,
-    tech_detect: bool = True,
-) -> List[ProbeResult]:
-    """
-    Host listesini HTTP prob et.
-
-    Döndürür
-    --------
-    List[ProbeResult]
-    """
-    wrapper = HttpxWrapper(threads=threads)
-    if not wrapper.is_available():
-        logger.warning("[Httpx] probe_bulk_hosts: binary bulunamadı, atlanıyor.")
-        return []
-    result = wrapper.probe_bulk(hosts, tech_detect=tech_detect)
-    return [ProbeResult(**p) for p in result.extra.get("probe_results", [])]
-
 
 __all__ = [
     "ProbeResult",
     "HttpxWrapper",
-    "probe_hosts",
 ]

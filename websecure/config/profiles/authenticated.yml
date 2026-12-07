@@ -76,7 +76,6 @@ auth:
     username: ""             # test kullanicisi
     password: ""             # test sifresi
   success_indicator: ""      # giris basarisini gosteren string (orn: "dashboard")
-  token_header: "Authorization"
   token_prefix: "Bearer "    # orn: "Token " veya "Bearer "
 
   # Birden fazla rol icin:
@@ -95,12 +94,10 @@ session:
   test_fixation: true
   test_entropy: true
   test_concurrent: true
-  test_logout_invalidation: true
 
 idor:
   multi_role: true
   id_range: 200              # +/- 200 ID fuzzing
-  uuid_enumeration: true
 
 tools:
   sqlmap:

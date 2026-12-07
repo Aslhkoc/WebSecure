@@ -63,16 +63,6 @@ def ensure_session(cfg: Dict[str, Any]):
     return requests.Session()
 
 
-def build_session_from_config(config: Dict[str, Any]):
-    """
-    Yapılandırma dosyasından tam özellikli session oluşturur.
-    Proxy ayarları, retry politikası ve SSL doğrulaması dahil.
-
-    FAZ 4.2: main.py:1484'teki _setup_session_from_config eşdeğeri.
-    FAZ-EK: Artık gerçek implementasyon bu modülde.
-    """
-    return _setup_session_from_config(config)
-
 
 # ---------------------------------------------------------------------------
 # FAZ-EK: Proxy/session helpers — main.py'den taşındı
@@ -304,7 +294,6 @@ def _setup_session_from_config(config: dict):
 
 __all__ = [
     "ensure_session",
-    "build_session_from_config",
     "_parse_host_port_from_proxy",
     "_tcp_port_open",
     "_proxy_alive",

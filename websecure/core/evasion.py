@@ -23,7 +23,7 @@ Components
   HTTP2EvasionHelper    — pseudo-header reordering and header-case tricks for HTTP/2
   HeaderCasingMutator   — header name case variants (lower/UPPER/Title/aLtErNaTiNg)
   CommentInjector       — SQL/JS/HTML/shell comment injection for keyword splitting
-  UnicodeConfuser       — homoglyph substitutions, fullwidth, zero-width-insert
+  UnicodeConfuser       — homoglyph substitutions, zero-width-insert
   MimeTypeConfuser      — MIME/extension confusion and polyglot files for upload bypass
 
 All classes are stateless (or cheaply re-created); module-level singletons provide
@@ -581,12 +581,12 @@ class CommentInjector:
 
 class UnicodeConfuser:
     """
-    Homoglyph substitutions, fullwidth Unicode, and normalization attacks.
+    Homoglyph substitutions and normalization attacks (fullwidth: core.mutator.to_fullwidth).
 
     WAFs operating on raw bytes miss visually-identical Unicode characters
     from other blocks that normalize to the original under NFC/NFKC.
 
-    Techniques: fullwidth ASCII, homoglyphs (Cyrillic/Greek), zero-width
+    Techniques: homoglyphs (Cyrillic/Greek), zero-width
                 character insertion, Unicode tag block encoding.
     """
 
@@ -603,11 +603,6 @@ class UnicodeConfuser:
         ".": ["․", "﹒"],             # one-dot leader / small full stop
     }
 
-    def fullwidth(self, text: str) -> str:
-        """Convert ASCII printable characters to Unicode fullwidth equivalents.
-        Tek kaynak: core.mutator.to_fullwidth (önceki yerel _FULLWIDTH dict ile byte-identical)."""
-        from websecure.core.mutator import to_fullwidth as _tf
-        return _tf(text)
 
     def homoglyph_substitute(self, text: str, *, max_subs: int = 3) -> str:
         """Substitute up to *max_subs* characters with their first available homoglyph."""
@@ -728,13 +723,8 @@ class MimeTypeConfuser:
 # Module-level singletons + convenience functions
 # -----------------------------------------------------------------------------
 
-_chunker    = ChunkedBodyBuilder()
-_overlong   = OverlongUTF8Encoder()
-_crlf       = CRLFInjector()
 _chain      = EncodingChain()
 _path_m     = PathMutator()
-_frag       = ParamFragmentor()
-_json_esc   = JSONUnicodeEscaper()
 _http2      = HTTP2EvasionHelper()
 _hdr_casing = HeaderCasingMutator()
 _comment    = CommentInjector()
@@ -757,11 +747,6 @@ def path_variants(path: str) -> List[str]:
     """Return structural obfuscation variants of *path*."""
     return _path_m.mutate(path)
 
-
-
-def json_unicode_escape(payload: str, *, partial: bool = False) -> str:
-    """Unicode-escape all JSON string values in *payload*."""
-    return _json_esc.escape_json(payload, partial=partial)
 
 
 

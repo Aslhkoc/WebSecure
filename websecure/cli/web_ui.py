@@ -65,11 +65,6 @@ class DashboardState:
     # Findings
     # ------------------------------------------------------------------
 
-    def add_finding(self, finding: Dict[str, Any]) -> None:
-        with self._lock:
-            finding.setdefault("timestamp", datetime.now().isoformat())
-            self._findings.append(finding)
-        self._broadcast({"type": "finding", "data": finding})
 
     def get_findings(self) -> List[Dict[str, Any]]:
         with self._lock:

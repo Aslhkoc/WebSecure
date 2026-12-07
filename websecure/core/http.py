@@ -652,16 +652,12 @@ try:
         cb_record as _cb_record,
         cb_record_error as _cb_record_error,
         cb_reset as _cb_reset,
-        CircuitBreakerTripped as _CircuitBreakerTripped,
     )
-    _CB_AVAILABLE = True
 except ImportError:
-    _CB_AVAILABLE = False
     def _cb_check(): pass
     def _cb_record(s): pass
     def _cb_record_error(): pass
     def _cb_reset(): pass
-    class _CircuitBreakerTripped(Exception): pass
 # ---- /Circuit Breaker ----
 
 # Thread başına istek hızı (SmartSession._smart_request her gönderimden önce
@@ -1332,6 +1328,15 @@ class SmartSession(requests.Session):
 
     def request(self, method, url, **kwargs):  # type: ignore[override]
         return _smart_request(self, method, url, **kwargs)
+
+    def get_redirect_target(self, resp):
+        # Hedef UTF-8 olmayan payload'u Location'a yansıtınca requests'in utf8
+        # çözümü UnicodeDecodeError fırlatır ve probe kaybolur → ham latin-1
+        # değeri kullan (requote_uri sonradan yüzde-kodlar).
+        try:
+            return super().get_redirect_target(resp)
+        except UnicodeDecodeError:
+            return resp.headers.get("location")
 
 
 # ---------------------------------------------------------------------------
@@ -2083,14 +2088,12 @@ class HttpClient:
             ok = is_open('127.0.0.1', 9050)
             if not ok:
                 _emit_egress_degraded('tor', 'socks_port_unreachable', {'port': 9050, 'phase': ACTIVE_PHASE.get()})
-        self._egress_degraded_checked = True
         # Anti-blocking pacing
         ab = (self.cfg.get("anti_blocking") or {})
         ab_http = (ab.get("http") or {})
         self._rps = float(ab_http.get("rps") or 0)
         self._interval = 0.0 if self._rps <= 0 else 1.0 / self._rps
         self._extra_delay_ms = int(ab_http.get("max_extra_delay_ms") or 0)
-        self._backoff_factor = float(ab_http.get("backoff_factor") or 2.0)
         self._jitter_ms = int(ab_http.get("jitter_ms") or 0)
         self._last_ts: float = 0.0
 
@@ -2924,7 +2927,6 @@ class AntiBlockingHTTP:
         self.rl = RateLimiter(rps, burst)
         self.jitter = self.policy.get("jitter_ms", [0,0])
         self.backoff_factor = float(self.policy.get("backoff_factor", 2.0))
-        self.max_extra_delay_ms = int(self.policy.get("max_extra_delay_ms", 0))
         self.respect_retry_after = bool(self.policy.get("respect_retry_after", True))
         self.idempotent_only = bool(self.policy.get("suppress_non_idempotent_at_start", False))
         self._penalty = 0.0  # seconds

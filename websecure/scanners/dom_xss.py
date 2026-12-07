@@ -73,38 +73,6 @@ except ImportError:
     _PLAYWRIGHT_AVAILABLE = False
 
 
-_DOM_SINK_PATTERNS = [
-    "document.write",
-    "document.writeln",
-    "innerHTML",
-    "outerHTML",
-    "insertAdjacentHTML",
-    "eval(",
-    "Function(",
-    "setTimeout(",
-    "setInterval(",
-    "setImmediate(",
-    "location.href",
-    "location.replace",
-    "location.assign",
-    "location.search",
-    "location.hash",
-    "location.pathname",
-    "document.referrer",
-    "window.name",
-    "document.URL",
-    "document.documentURI",
-    "document.baseURI",
-    "document.cookie",
-    "localStorage.getItem",
-    "sessionStorage.getItem",
-    "postMessage",
-    "jQuery.html(",
-    "$(", ".html(", ".append(", ".prepend(",
-    "angular.element",
-    "__proto__",
-    "prototype[",
-]
 
 # DOM-specific canary payloads (used when get_payloads returns nothing)
 _DOM_PAYLOADS_FALLBACK = [

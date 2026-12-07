@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
@@ -150,40 +149,8 @@ def export_junit(
 # finalize_reports — raporlama entry point'i
 # ---------------------------------------------------------------------------
 
-def finalize_reports(ctx: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Yapılandırmaya göre HTML / PDF / SARIF / JUnit / JSON raporu üretir.
-    CI kalite kapısı uygular.
-
-    FAZ 4.1: reporting.py:148'den taşındı.
-    Gerçek implementasyon hâlâ reporting.py'de — bu fonksiyon ona delege eder.
-    """
-    try:
-        from websecure.core import reporting as _rep
-        fn = getattr(_rep, "finalize_reports", None)
-        if callable(fn):
-            return fn(ctx, cfg)
-    except Exception as exc:
-        logger.error(f"[report_generator] finalize_reports yüklenemedi: {exc!r}", exc_info=True)
-
-    # Minimal fallback: JSON raporu yaz
-    rep_cfg = (cfg.get("reporting") or {}) if isinstance(cfg, dict) else {}
-    out_dir = str(rep_cfg.get("output_dir") or cfg.get("output_dir") or "output")
-    os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, "results.json")
-    results = (ctx.get("results") or {}) if isinstance(ctx, dict) else {}
-    try:
-        with open(out_path, "w", encoding="utf-8") as fh:
-            json.dump(results, fh, indent=2, ensure_ascii=False, default=str)
-        logger.info(f"[report_generator] Fallback JSON raporu yazıldı: {out_path}")
-        return {"json": out_path}
-    except OSError as exc:
-        logger.error(f"[report_generator] JSON fallback yazılamadı: {exc!r}")
-        return {}
-
 
 __all__ = [
     "export_sarif",
     "export_junit",
-    "finalize_reports",
 ]

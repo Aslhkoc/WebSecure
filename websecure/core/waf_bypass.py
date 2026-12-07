@@ -476,8 +476,6 @@ class BypassStrategyEngine:
             except Exception as e:
                 failed.append(f"{name}:{e}")
                 logger.warning(f"[BypassEngine] Strategy '{name}' failed: {e}")
-        session._applied_strategies = applied
-        session._failed_strategies = failed
         if applied:
             logger.debug(f"[BypassEngine] Applied: {applied}")
         if failed:
@@ -557,33 +555,6 @@ def _s_referer(session):
     session.headers["Referer"] = "https://www.google.com/search?q=site"
 
 
-@BypassStrategyEngine.register("tls_fingerprint_chrome")
-def _s_tls(session):
-    """
-    TLS parmak izi sahteciliği.
-
-    curl_cffi mevcutsa: HttpClient sürücüsünü curl_cffi'ye geçmek için
-    bayrak koyar. curl_cffi yoksa tls-client'a, o da yoksa sessizce geçer.
-    """
-    # 1. curl_cffi — en iyi JA3/JA4 taklidi (_CURL_CFFI_AVAILABLE ve _resolve_profile bu modülde tanımlı)
-    try:
-        if _CURL_CFFI_AVAILABLE:
-            session._use_curl_cffi = True
-            session._curl_cffi_profile = _resolve_profile("chrome_124")
-            return
-    except (ImportError, AttributeError) as exc:
-        logger.debug(f"[WAFBypass] TLS fingerprint (curl_cffi) setup failed: {exc!r}")
-
-    # 2. tls-client fallback
-    try:
-        import tls_client as _tc
-        tls_sess = _tc.Session(client_identifier="chrome_120")
-        tls_sess.headers.update(dict(session.headers))
-        session._tls_client = tls_sess
-    except ImportError:
-        pass
-
-
 @BypassStrategyEngine.register("random_path_suffix")
 def _s_path(session):
     session._bypass_path_suffix = f";.{random.choice(['css','js','png','gif'])}"
@@ -651,13 +622,6 @@ def _s_http2_pseudo(session):
     Sets a flag so WAFBypassAdapter applies it in send().
     """
     session._evasion_http2_pseudo = True
-    # If curl_cffi is available, prefer it as it exposes header-order control
-    try:
-        if _CURL_CFFI_AVAILABLE:
-            session._use_curl_cffi     = True
-            session._curl_cffi_profile = _resolve_profile("chrome_124")
-    except (ImportError, AttributeError) as exc:
-        logger.debug(f"[WAFBypass] HTTP/2 pseudo-header curl_cffi setup failed: {exc!r}")
 
 
 @BypassStrategyEngine.register("path_mutator")
@@ -725,12 +689,10 @@ def build_bypass_session(waf_profile=None) -> WAFBypassSession:
 # Opsiyonel import — curl_cffi kurulu değilse sessizce degrade edilir
 # ---------------------------------------------------------------------------
 try:
-    from curl_cffi import requests as _cffi_requests
     from curl_cffi.requests import Session as _CffiSession
     _CURL_CFFI_AVAILABLE = True
     _logger.debug("[TLSDriver] curl_cffi mevcut — tarayıcı TLS taklidi aktif.")
 except ImportError:
-    _cffi_requests = None  # type: ignore
     _CffiSession = None    # type: ignore
     _CURL_CFFI_AVAILABLE = False
     _logger.debug("[TLSDriver] curl_cffi bulunamadı — subprocess curl fallback kullanılacak.")
@@ -1728,7 +1690,7 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
         "bypass_strategies": [
             "chunked_encoding", "content_type_mismatch", "xff_internal_cidr",
             "unicode_normalization", "http2_pseudo_header_order",
-            "tls_fingerprint_chrome", "random_path_suffix", "captcha_bypass",
+            "random_path_suffix", "captcha_bypass",
         ],
     },
     "aws_waf": {
@@ -1977,7 +1939,6 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
         "bypass_strategies": [
             "header_injection_variants", "xff_internal_cidr",
             "chunked_encoding", "json_unicode_escape",
-            "tls_fingerprint_chrome",
         ],
     },
     "reblaze": {
@@ -1993,7 +1954,7 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
         "status": [403],
         "bypass_strategies": [
             "unicode_normalization", "chunked_encoding",
-            "referrer_spoofing", "tls_fingerprint_chrome",
+            "referrer_spoofing",
         ],
     },
     "dotdefender": {

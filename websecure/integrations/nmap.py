@@ -54,8 +54,6 @@ _COMMON_TCP_SERVICES = {
     9200: "elasticsearch", 27017: "mongodb",
 }
 
-# Windows'ta raw socket desteklenmiyor — bu returncode assertion failure'ı gösterir
-_WINDOWS_CRASH_CODES = {3221226505, 3221225477, 3221225725, 0xC0000005, 0xC000013A}
 
 # ---------------------------------------------------------------------------
 # CDN tespiti + Origin keşfi
@@ -379,51 +377,6 @@ def _npcap_allows_nonadmin() -> bool:
             continue
     return False
 
-
-# Servis adına göre ek NSE scriptler
-_SERVICE_SCRIPTS: Dict[str, str] = {
-    "http":    "http-title,http-headers,http-methods,http-auth-finder,http-robots.txt,"
-               "http-server-header,http-open-proxy,http-shellshock,http-put,http-git,"
-               "http-phpmyadmin-dir-traversal,http-vuln-cve2017-5638,http-vuln-cve2015-1635,"
-               "http-wordpress-users,http-backup-finder,http-config-backup,"
-               "http-default-accounts,http-unsafe-output-escaping,http-csrf",
-    "https":   "ssl-cert,ssl-enum-ciphers,ssl-heartbleed,ssl-dh-params,ssl-poodle,"
-               "ssl-ccs-injection,ssl-date,ssl-known-key,sslv2,sslv2-drown,"
-               "http-title,http-headers,http-methods,http-auth-finder,"
-               "http-shellshock,http-git,http-vuln-cve2017-5638",
-    "ssh":     "ssh-auth-methods,ssh-hostkey,ssh-brute,ssh-run,ssh2-enum-algos",
-    "ftp":     "ftp-anon,ftp-bounce,ftp-brute,ftp-libopie,ftp-proftpd-backdoor,"
-               "ftp-syst,ftp-vsftpd-backdoor,ftp-vuln-cve2010-4221",
-    "smtp":    "smtp-commands,smtp-enum-users,smtp-ntlm-info,smtp-open-relay,"
-               "smtp-strangeport,smtp-vuln-cve2010-4344",
-    "smb":     "smb-enum-shares,smb-enum-users,smb-brute,smb-os-discovery,"
-               "smb-security-mode,smb-vuln-ms08-067,smb-vuln-ms17-010,"
-               "smb-vuln-regsvc-dos,smb2-security-mode,smb2-vuln-uptime,"
-               "msrpc-enum",
-    "mysql":   "mysql-info,mysql-auth-bypass-hashdump,mysql-brute,mysql-databases,"
-               "mysql-empty-password,mysql-enum,mysql-query,mysql-users,mysql-vuln-cve2012-2122",
-    "mssql":   "ms-sql-config,ms-sql-dump-hashes,ms-sql-empty-password,ms-sql-info,"
-               "ms-sql-ntlm-info,ms-sql-query,ms-sql-tables,ms-sql-xp-cmdshell",
-    "rdp":     "rdp-enum-encryption,rdp-vuln-ms12-020,rdp-brute",
-    "vnc":     "vnc-info,vnc-brute,vnc-title",
-    "dns":     "dns-brute,dns-cache-snoop,dns-nsid,dns-recursion,dns-service-discovery,"
-               "dns-zone-transfer,dns-update",
-    "snmp":    "snmp-brute,snmp-hh3c-logins,snmp-info,snmp-interfaces,snmp-ios-config,"
-               "snmp-netstat,snmp-processes,snmp-sysdescr,snmp-win32-services",
-    "ldap":    "ldap-brute,ldap-novell-getpass,ldap-rootdse,ldap-search",
-    "pop3":    "pop3-brute,pop3-capabilities,pop3-ntlm-info",
-    "imap":    "imap-brute,imap-capabilities,imap-ntlm-info",
-    "mongodb": "mongodb-brute,mongodb-databases,mongodb-info",
-    "redis":   "redis-brute,redis-info",
-    "elasticsearch": "http-title,http-headers",
-    "telnet":  "telnet-brute,telnet-encryption,telnet-ntlm-info",
-}
-
-# Tüm servisler için her zaman çalışan base scriptler
-_BASE_SCRIPTS = (
-    "banner,version,default,auth,"
-    "vuln,exploit,malware"
-)
 
 
 def _is_root() -> bool:

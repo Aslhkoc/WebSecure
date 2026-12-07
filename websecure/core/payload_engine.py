@@ -56,7 +56,6 @@ _CVE_PAYLOAD_PATH = _DATA_DIR / "cve_payloads.json"
 # Sabitler
 # ---------------------------------------------------------------------------
 
-_MAX_MUTATIONS_PER_PAYLOAD = 20
 _DEFAULT_MUTATION_VARIANTS = 8
 _SCORE_MIN_TRIALS = 3        # Bu kadar denemeden önce score güvenilir değil
 _UPDATER_TIMEOUT = 120       # Wordlist güncelleme zaman aşımı (sn)

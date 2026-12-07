@@ -90,20 +90,6 @@ try:
 except Exception:
     _CANON_SECRET_PATTERNS = None
 
-_JS_URL_RE = re.compile(
-    r"""(?ix)
-    (?:
-        fetch\s*\(\s*['"]([^'"]+)['"]\s*\) |
-        ajax\s*\(\s*['"]([^'"]+)['"]\s*\) |
-        xhr\.open\s*\(\s*['"]\w+['"]\s*,\s*['"]([^'"]+)['"] |
-        url\s*:\s*['"]([^'"]+)['"] |
-        new\s+EventSource\s*\(\s*['"]([^'"]+)['"]\s*\) |
-        new\s+WebSocket\s*\(\s*['"]([^'"]+)['"]\s*\))
-    """
-)
-_WS_ABS_RE = re.compile(r'(?i)\bwss?://[^\s\'"<>]+')
-_CSS_IMPORT_RE = re.compile(r'@import\s+url\(([^)]+)\)', re.I)
-
 
 # ============================================================================
 # UTILITIES
@@ -254,24 +240,18 @@ class CrawlerConfig:
     # (see start()); any positive value is honoured verbatim.
     max_seconds: int = 0
     timeout_http: int = 12
-    fingerprint_head_count: int = 20
     strict_same_origin: bool = True
     ignore_robots: bool = False
 
     # Hardening
     unauthenticated: bool = False
-    guardrails_enabled: bool = True
 
-    # Policy
+    # Policy (kapsam): allow_* boş değilse YALNIZ eşleşenler taranır; deny_*/blocklist her zaman dışarıda
     allow_paths: Optional[Set[str]] = None
     deny_paths: Optional[Set[str]] = None
     blocklist_urls: Optional[Set[str]] = None
     allow_regex: Optional[List[str]] = None
     deny_regex: Optional[List[str]] = None
-
-    # External Tools
-    ffuf_wordlist: Optional[str] = None
-    ferox_wordlist: Optional[str] = None
 
     # Browser / Dynamic
     browser_js_discovery: bool = False
@@ -328,6 +308,8 @@ class WebCrawler:
         if os.getenv("CRAWL_BROWSER_DISCOVERY", "").lower() in {"1", "true", "yes"}:
             self.cfg.browser_js_discovery = True
         
+        if self.cfg.blocklist_urls:
+            self.cfg.blocklist_urls = {canonicalize_url(x) for x in self.cfg.blocklist_urls if x}
         self.cfg.compile_regexes()
         self.debug = debug
         
@@ -385,6 +367,10 @@ class WebCrawler:
             if not fp.exists(): return None
             data = json.loads(fp.read_text(encoding="utf-8"))
             if data.get("root") != self.root: return None
+            ttl = int(getattr(self.cfg, "checkpoint_ttl_seconds", 0) or 0)
+            if ttl > 0 and (time.time() - float(data.get("ts") or 0)) > ttl:
+                logger.debug("[Crawler] Checkpoint TTL aşıldı — sıfırdan taranıyor")
+                return None
             return {
                 "queue": [(u, int(d)) for (u, d) in (data.get("queue") or [])],
                 "seen": set(data.get("seen") or []),
@@ -539,7 +525,15 @@ class WebCrawler:
             return False
         
         p = urlparse(u).path or "/"
+        if self.cfg.allow_paths and not any(p.startswith(a) for a in self.cfg.allow_paths):
+            return False
         if self.cfg.deny_paths and any(p.startswith(d) for d in self.cfg.deny_paths):
+            return False
+        if self.cfg.blocklist_urls and canonicalize_url(u) in self.cfg.blocklist_urls:
+            return False
+        if self.cfg._allow_re_compiled and not any(rx.search(u) for rx in self.cfg._allow_re_compiled):
+            return False
+        if any(rx.search(u) for rx in self.cfg._deny_re_compiled):
             return False
         if self.cfg.unauthenticated and self._is_dangerous_url(u):
             return False

@@ -12,19 +12,6 @@ author: "WebSecure"
 tags: [compliance, owasp, pci-dss, hipaa, iso27001, nist, gdpr, denetim]
 estimated_duration_min: 60
 
-# OWASP Top 10 (2021) kapsamasi
-owasp_coverage:
-  A01_broken_access_control:    [idor, csrf, mass_assignment]
-  A02_cryptographic_failures:   [tls, headers]
-  A03_injection:                [sqli, nosqli, cmdi, ssti, xxe, crlf_injection]
-  A04_insecure_design:          [auth_scanners, race_condition]
-  A05_security_misconfiguration: [cors, headers, xxe, graphql]
-  A06_vulnerable_components:    [owasp]
-  A07_auth_failures:            [auth_scanners, jwt_attacks]
-  A08_software_data_integrity:  [file_upload]
-  A09_logging_failures:         [headers]
-  A10_ssrf:                     [ssrf]
-
 scan:
   enabled_modules:
     # A01 - Broken Access Control

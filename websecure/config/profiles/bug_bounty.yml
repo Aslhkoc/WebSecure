@@ -59,7 +59,6 @@ scan:
 
 filter:
   min_severity: "high"
-  max_false_positive_rate: 0.02
 
 http:
   timeout_seconds: 20

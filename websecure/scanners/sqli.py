@@ -37,7 +37,7 @@ def _sqli_severity_from_method(detection_method: str, confidence: str = "medium"
         "adaptive_waf_bypass", "boolean_blind", "oob_dns",
         "time_based", "json_time", "header_time",
     ):
-        # time_based confirmed 3/3 by ReproducibilityVerifier → High (CVSS ~8.1)
+        # time_based 3/3 tekrar doğrulamalı (_verify_time_based) → High (CVSS ~8.1)
         # Blind injection = full exploitation path exists even without direct read
         return "High"
     # Unknown method — derive from confidence

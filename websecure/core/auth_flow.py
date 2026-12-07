@@ -17,19 +17,15 @@ import requests
 __all__ = [
     "smart_login",
     "login",
-    "refresh_csrf",
     "ensure_session",
-    "is_session_alive",
     "install_auth_retry_adapter",
     "run_auth_flow",
     "run_auto_signup",
     "run_device_code_flow",
     "playwright_login",
     "build_role_sessions",
-    "attach_auth_meta",
     "_webdriver_login",
     "_sync_driver_cookies_to_session",
-    "_sync_session_cookies_to_driver",
     "extract_csrf",
 ]
 
@@ -241,14 +237,6 @@ def _sync_driver_cookies_to_session(driver, session: requests.Session, base_url:
         # Güvenli: domain/path set etmeden basit ekleme (driver alanları sorun çıkarabiliyor)
         session.cookies.set(str(name), str(value))
 
-def _sync_session_cookies_to_driver(session: requests.Session, driver, base_url: Optional[str] = None) -> None:
-    if not driver:
-        return
-    if base_url and hasattr(driver, "get"):
-        driver.get(base_url)
-    for k, v in (session.cookies.get_dict() or {}).items():
-        if hasattr(driver, "add_cookie"):
-            driver.add_cookie({"name": str(k), "value": str(v)})
 
 # -----------------------------------------------------------------------------
 # CSRF çıkarımı (DOM-first; regex fallback)
@@ -554,15 +542,6 @@ def login(session: requests.Session, config: Dict[str, Any]) -> Dict[str, Any]:
 
     return {"user": user, "token": (session.headers.get("Authorization") if token else None)}
 
-def refresh_csrf(session: requests.Session) -> Optional[str]:
-    base = getattr(session, "base_url", None)
-    if not _is_http_url(str(base or "")):
-        return None
-    r = session.get(str(base), timeout=10, allow_redirects=True)
-    token = extract_csrf(r.text) or extract_csrf_legacy(r.text)
-    if token:
-        session.headers["X-CSRF-Token"] = token
-    return token
 
 def ensure_session(session: requests.Session, config: Optional[Dict[str, Any]] = None) -> bool:
     cfg = (config or {}).get("auth", {}) if config is not None else {}
@@ -575,8 +554,6 @@ def ensure_session(session: requests.Session, config: Optional[Dict[str, Any]] =
     marker = cfg.get("valid_marker")
     return (marker in (r.text or "")) if marker else True
 
-def is_session_alive(session: requests.Session, config: Optional[Dict[str, Any]] = None) -> bool:
-    return ensure_session(session, config)
 
 # -----------------------------------------------------------------------------
 # Token yenileme ve 401 retry
@@ -898,8 +875,6 @@ def build_role_sessions(base_session: requests.Session, cfg: Dict[str, Any], deb
 # Meta yardımcı ve smart_login
 # -----------------------------------------------------------------------------
 
-def attach_auth_meta(results: Dict[str, Any], authenticated: bool) -> None:
-    results.setdefault("meta", {})["authenticated"] = bool(authenticated)
 
 def smart_login(session: requests.Session,
                 cfg: Dict[str, Any],

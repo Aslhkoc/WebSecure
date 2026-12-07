@@ -90,14 +90,10 @@ def _safe_import(module_path: str, names: list) -> dict:
 
 # Nuclei
 _nuclei = _safe_import("websecure.integrations.nuclei", [
-    "NucleiWrapper", "run_nuclei_scan", "update_nuclei_templates",
-    "run_nuclei_with_correlation",
+    "NucleiWrapper", "run_nuclei_scan",
 ])
 NucleiWrapper = _nuclei.get("NucleiWrapper")
 run_nuclei_scan = _nuclei.get("run_nuclei_scan")
-update_nuclei_templates = _nuclei.get("update_nuclei_templates")
-run_nuclei_with_correlation = _nuclei.get("run_nuclei_with_correlation")
-
 # FFUF + ParamDiscovery
 _ffuf = _safe_import("websecure.integrations.ffuf", [
     "FFUFWrapper", "FeroxbusterWrapper",
@@ -113,45 +109,33 @@ _nmap = _safe_import("websecure.integrations.nmap", ["NmapWrapper"])
 NmapWrapper = _nmap.get("NmapWrapper")
 
 # SQLMap
-_sqlmap = _safe_import("websecure.integrations.sqlmap", ["SQLMapClient", "SQLMapWrapper"])
-SQLMapClient = _sqlmap.get("SQLMapClient")
+_sqlmap = _safe_import("websecure.integrations.sqlmap", ["SQLMapWrapper"])
 SQLMapWrapper = _sqlmap.get("SQLMapWrapper")
 
 # Amass + Subfinder + Interactsh (recon + OAST)
 _amass = _safe_import("websecure.integrations.amass", [
-    "AmassWrapper", "SubfinderIntegration", "InteractshIntegration", "run_amass",
+    "AmassWrapper", "SubfinderIntegration",
 ])
 AmassWrapper = _amass.get("AmassWrapper")
 SubfinderIntegration = _amass.get("SubfinderIntegration")
-InteractshIntegration = _amass.get("InteractshIntegration")
-run_amass = _amass.get("run_amass")
-
 # httpx (YENİ)
 _httpx = _safe_import("websecure.integrations.httpx_runner", [
-    "HttpxWrapper", "ProbeResult", "probe_hosts",
+    "HttpxWrapper", "ProbeResult",
 ])
 HttpxWrapper = _httpx.get("HttpxWrapper")
 ProbeResult = _httpx.get("ProbeResult")
-probe_hosts = _httpx.get("probe_hosts")
-
 # katana (YENİ)
 _katana = _safe_import("websecure.integrations.katana", [
-    "KatanaWrapper", "KatanaEndpoint", "crawl_target",
+    "KatanaWrapper", "KatanaEndpoint",
 ])
 KatanaWrapper = _katana.get("KatanaWrapper")
 KatanaEndpoint = _katana.get("KatanaEndpoint")
-crawl_target = _katana.get("crawl_target")
-
 # dalfox (YENİ)
 _dalfox = _safe_import("websecure.integrations.dalfox", [
-    "DalfoxWrapper", "DalfoxFinding", "verify_xss",
+    "DalfoxWrapper", "DalfoxFinding",
 ])
 DalfoxWrapper = _dalfox.get("DalfoxWrapper")
 DalfoxFinding = _dalfox.get("DalfoxFinding")
-verify_xss = _dalfox.get("verify_xss")
-
-
-
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -173,22 +157,14 @@ __all__ = [
     "FFUFWrapper",
     "FeroxbusterWrapper",
     "NmapWrapper",
-    "SQLMapClient",
     "SQLMapWrapper",
     "AmassWrapper",
     "SubfinderIntegration",
-    "InteractshIntegration",
     "HttpxWrapper",
     "KatanaWrapper",
     "DalfoxWrapper",
     # Kısayol fonksiyonlar
     "run_nuclei_scan",
-    "run_nuclei_with_correlation",
-    "update_nuclei_templates",
-    "run_amass",
-    "probe_hosts",
-    "crawl_target",
-    "verify_xss",
     # ParamDiscovery
     "ParamDiscoveryPipeline",
     "ParamDiscoveryResult",

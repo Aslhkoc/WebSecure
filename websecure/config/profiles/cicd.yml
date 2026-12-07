@@ -51,7 +51,6 @@ scan:
 
 filter:
   min_severity: "high"   # sadece High ve Critical raporla
-  max_false_positive_rate: 0.05
 
 http:
   timeout_seconds: 10

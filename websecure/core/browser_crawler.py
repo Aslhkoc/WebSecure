@@ -807,7 +807,6 @@ _SQL_ERROR_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-_INJ_SKIP_TYPES = {"submit", "button", "image", "reset", "file", "checkbox", "radio", "hidden"}
 
 # XSS doğrulama marker'ı — payload'a gömülür, alert mesajında aranır (onaylı XSS).
 _MARKER = "WSXSS6F2A"

@@ -342,10 +342,6 @@ class SARIFNormalizer:
         self._tool_counts[result.tool] = added
         return added
 
-    def ingest_findings(self, findings: List[ToolFinding]) -> int:
-        """ToolFinding listesini doğrudan SARIF raporuna ekle."""
-        return self._report.add_findings(findings)
-
 
     def save(self, path: str | Path) -> Path:
         return self._report.save(path)

@@ -202,9 +202,6 @@ def _apply_aggressive_profile(cfg: dict) -> dict:
         "file_read": True,
     })
 
-    # --- Proxy: isteğe bağlı (agresif modda zorunlu değil) ---
-    cfg.setdefault("privacy", {}).setdefault("mode", "none")
-
     return cfg
 
 
@@ -294,15 +291,15 @@ def _apply_stealth_profile(cfg: dict) -> dict:
         "comment_variants": True,
     })
 
-    # --- Proxy: stealth modda zorunlu ---
-    privacy = cfg.setdefault("privacy", {})
-    if not privacy.get("mode") or privacy.get("mode") == "none":
-        privacy["mode"] = "tor"          # Varsayılan: Tor
-        privacy.setdefault("auto_start_tor", True)
-        privacy.setdefault("verify_anonymity", True)
-        privacy.setdefault("rotate_identity", True)
-        privacy.setdefault("rotate_every", 50)
-    _logger.info("[stealth] Privacy proxy zorunlu — mode: %s", privacy["mode"])
+    # --- Proxy: stealth modda anonim çıkış ZORUNLU ---
+    # Etkin mekanizma: proxy.* -> current_identity() -> session_factory; proxy yoksa
+    # privacy.egress.required taramayı _enforce_egress_policy ile durdurur (IP sızmaz).
+    proxy = cfg.setdefault("proxy", {})
+    proxy["enabled"] = True
+    if not proxy.get("url"):
+        proxy["url"] = "socks5://127.0.0.1:9050"  # Tor SOCKS (varsayılan)
+    cfg.setdefault("privacy", {}).setdefault("egress", {})["required"] = True
+    _logger.info("[stealth] Egress proxy zorunlu — proxy=%s", proxy["url"])
 
     # --- Exploit pipeline: tam güç (stealth = yavaş ama tam) ---
     cfg.setdefault("exploitation", {}).update({
@@ -318,16 +315,6 @@ def _apply_stealth_profile(cfg: dict) -> dict:
     cfg.setdefault("auth_scanners", {})["brute_force"] = False
 
     return cfg
-
-
-# ---------------------------------------------------------------------------
-# Geriye dönük uyumluluk: _apply_normal_profile -> stealth'e yönlendir
-# ---------------------------------------------------------------------------
-
-def _apply_normal_profile(config: dict) -> tuple[dict, list[str]]:
-    """Eski isim; stealth profiline yönlendirildi. Her iki mod da tam kapsamlı."""
-    cfg = _apply_stealth_profile(config)
-    return cfg, ["Normal profil kaldırıldı -> Stealth profili uygulandı (tam kapsam, yavaş)"]
 
 
 # ---------------------------------------------------------------------------
@@ -537,7 +524,6 @@ def apply_profile_by_name(name: str, cfg: dict) -> dict:
 
 __all__ = [
     "_estimate_minutes",
-    "_apply_normal_profile",
     "_apply_aggressive_profile",
     "_apply_stealth_profile",
     "_offer_scan_profile_and_confirm",

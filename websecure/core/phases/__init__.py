@@ -4926,11 +4926,6 @@ try:
 except ImportError:
     FeroxbusterWrapper = None
 
-try:
-    from websecure.core.oast import IOSATClient
-except ImportError:
-    IOSATClient = None
-
 # Fallback/Nuclei for XSS if external tools preferred
 try:
     from websecure.scanners.owasp import run_owasp_and_nuclei
@@ -5001,6 +4996,21 @@ def run_discovery_extended(ctx) -> None:
     c_cfg = CrawlerConfig()
     c_cfg.max_depth = int(_get_config(ctx, "crawl.max_depth", 3))
     c_cfg.max_pages = int(_get_config(ctx, "crawl.max_pages", 50))
+    # Kapsam + kalıcılık ayarları (config.crawl.*) — önceden CrawlerConfig'e hiç
+    # aktarılmıyordu: kullanıcı deny_paths/allow_paths verse bile yok sayılıyordu.
+    c_cfg.timeout_http = int(_get_config(ctx, "crawl.timeout_http", c_cfg.timeout_http))
+    for _key in ("allow_paths", "deny_paths", "blocklist_urls"):
+        _val = _get_config(ctx, f"crawl.{_key}", None)
+        if _val:
+            setattr(c_cfg, _key, {str(x) for x in _val if x})
+    for _key in ("allow_regex", "deny_regex"):
+        _val = _get_config(ctx, f"crawl.{_key}", None)
+        if _val:
+            setattr(c_cfg, _key, [str(x) for x in _val if x])
+    c_cfg.record_dir = _get_config(ctx, "crawl.record_dir", c_cfg.record_dir)
+    c_cfg.resume = bool(_get_config(ctx, "crawl.resume", c_cfg.resume))
+    c_cfg.checkpoint_every_pages = int(_get_config(ctx, "crawl.checkpoint_every_pages", c_cfg.checkpoint_every_pages))
+    c_cfg.checkpoint_ttl_seconds = int(_get_config(ctx, "crawl.checkpoint_ttl_seconds", c_cfg.checkpoint_ttl_seconds))
     
     # [Check 1] Visibility — crawl.browser.headless=false veya ctx.visible -> görünür Chrome
     is_visible = bool(getattr(ctx, "visible", False) or _get_config(ctx, "crawl.browser.headless") is False)
@@ -7223,8 +7233,7 @@ def run_oast_verification(ctx) -> None:
     # veri kaybı (subdomain/httpx ile aynı kova-adı uyumsuzluğu sınıfı). Poll, token +
     # correlation-id ile bizim altyapımıza scope'ludur → gelen her benzersiz callback,
     # enjekte ettiğimiz payload'ın tetiklediği ONAYLI bir OOB etkileşimidir (kör
-    # SSRF/RCE/XXE'nin altın-standart doğrulaması). InteractshIntegration ile aynı
-    # konvansiyon: High + verified.
+    # SSRF/RCE/XXE'nin altın-standart doğrulaması) → High + verified.
     for ev in all_events:
         _e = ev or {}
         proto = str(_e.get("protocol") or _e.get("type") or "dns").upper()
@@ -7386,13 +7395,12 @@ def run_business_logic_races(ctx) -> None:
 
 # ===========================================================================
 # MERGED FROM: websecure/core/scan_modes.py
-# ScanContext, ScanMode, run_mode, run, run_many, build_plan delegates
+# ScanContext, ScanMode, run_mode, run, build_plan delegates
 # ===========================================================================
 import re
 import asyncio
 import importlib
 from dataclasses import dataclass
-from pathlib import Path
 import sys
 # --- scan_modes merge: duplicate definitions removed, using originals defined above ---
 
@@ -7516,10 +7524,6 @@ def _safe_call_runner(_fn, session=None, base_url=None, config=None, logger=None
 # --- Qualified import helpers (no try/except, no lazy hacks) ---
 _PKG_ROOT = (__package__.split('.')[0] if __package__ else 'websecure')  # expected 'websecure'
 
-
-# _opt_import ve _resolve_module yukarıda tanımlı (satır 367 ve 379) — duplicate kaldırıldı
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]  # .../<root>
-_SITEPK_SUBSTR = ("site-packages", "dist-packages")
 
 
 _reporting = _opt_import("websecure.core.reporting")
@@ -7646,7 +7650,7 @@ def run_mode(context: 'ScanContext', mode: str) -> 'Optional[Dict[str, Any]]':
 
 # ===========================================================================
 # MERGED FROM: websecure/core/runner.py
-# RunnerConfig, run_plan, run, run_many, _build_ctx, _ensure_session
+# RunnerConfig, run_plan, run, _build_ctx, _ensure_session
 # ===========================================================================
 # adjust_scan_mode defined in this module (merged from flow_runner.py)
 from websecure.core.reporting import get_bucket_results
@@ -7821,20 +7825,11 @@ async def run_plan(plan: 'Plan', ctx: 'ScanContext', cfg: 'Dict'):
 
 # === PATCH: WebSecure Upgrade (auto-applied) @ 2025-09-07T16:53:43.705200 ===
 
-# Politikalar: hata yönetimi + iptal
-from typing import Literal
-
-ErrorPolicy = Literal["continue","skip","stop","ask"]
-
-@dataclass
-class _ExtendedRunnerConfig(RunnerConfig):
-    on_error: ErrorPolicy = "continue"   # continue | skip | stop | ask
-    cancel_on_sigint: bool = True
-
+# Politikalar: iptal
 import threading
 
 
-_EXPORTS = ("run", "run_many", "run_plan")
+_EXPORTS = ("run", "run_plan")
 __all__ = [name for name in _EXPORTS if name in globals()]
 
 
@@ -7872,7 +7867,7 @@ def run(target, cfg, *, session=None, debug=False, event_cb=None):
     kilidinde çöküp başarılı taramayı sıfırdan farklı çıkış koduyla bitirir.
     """
     from websecure.core.http import clear_scan_over, configure_request_rate, signal_scan_over
-    clear_scan_over()            # aynı süreçte ardışık taramalar (run_many)
+    clear_scan_over()            # aynı süreçte ardışık taramalar (queue/API/benchmark)
     # Profil uygulanmış SON config'ten istek hızı (main'de profil, HTTP politika
     # kurulumundan SONRA seçilir → hız burada, config kesinleşince çözülür).
     configure_request_rate(cfg)
@@ -7897,18 +7892,6 @@ def run(target, cfg, *, session=None, debug=False, event_cb=None):
         signal_scan_over()
 
 
-
-def run_many(targets, cfg, *, session=None, debug=False, event_cb=None, progress_cb=None):
-    """Birden çok hedefi sırayla koşturur (seri); hata yutma yok."""
-    results = []
-    for idx, t in enumerate(list(targets or [])):
-        if callable(progress_cb):
-            progress_cb("start", {"index": idx, "target": t})
-        res = run(t, cfg, session=session, debug=debug, event_cb=event_cb)
-        results.append({"target": t, "results": res})
-        if callable(progress_cb):
-            progress_cb("end", {"index": idx, "target": t})
-    return results
 
 
 # -- Compatibility wrapper: accept (plan, ctx) or (plan, ctx, cfg) --

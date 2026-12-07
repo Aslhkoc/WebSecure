@@ -157,15 +157,8 @@ def get_registry(auto_discover: bool = True) -> PluginRegistry:
     return _REGISTRY
 
 
-def reset_registry() -> None:
-    """Reset the global registry (mainly for testing)."""
-    global _REGISTRY
-    with _REGISTRY_LOCK:
-        _REGISTRY = None
-
 
 __all__ = [
     'PluginRegistry',
     'get_registry',
-    'reset_registry',
 ]

@@ -8,8 +8,6 @@ Mimari (SOLID / OOP):
   ScanProfile (ABC)       : Tum profillerin soyut taban sinifi (Template Method)
   ProfileRegistry         : Singleton kayit + lookup (Registry Deseni)
   ProfileLoader           : YAML dosyalarindan ozel profil yukleme
-  AdaptiveProfileEngine   : Hedef metriklerine gore profil parametrelerini canli ayarlar
-  ProfileComposer         : Iki profili birlestirir (Decorator Deseni)
   ProfileValidator        : YAML sema dogrulama
 
 Built-in Profiller:
@@ -67,11 +65,6 @@ _OWASP_TOP10_MODULES = [
     "csrf",          # A01 - Broken Access Control
 ]
 
-_API_MODULES = [
-    "sqli", "nosqli", "nosql_injection", "ssrf", "xxe", "idor", "auth_scanners",
-    "jwt_attacks", "mass_assignment", "graphql", "cors", "race_condition",
-    "cmdi", "ssti", "open_redirect", "oast",
-]
 
 _FAST_MODULES = [
     "sqli", "xss", "ssrf", "cmdi", "idor", "auth_scanners",
@@ -99,17 +92,6 @@ class ProfileMetadata:
 # ---------------------------------------------------------------------------
 # Veri Sinifi: Adaptif Olcumler
 # ---------------------------------------------------------------------------
-
-@dataclass
-class AdaptiveMetrics:
-    avg_response_ms:  float = 0.0
-    p95_response_ms:  float = 0.0
-    error_rate:       float = 0.0   # 0.0 - 1.0
-    block_rate:       float = 0.0   # 403/429 orani
-    waf_detected:     bool  = False
-    server_banner:    str   = ""
-    recommended_rps:  float = 10.0
-    recommended_concurrency: int = 5
 
 
 # ---------------------------------------------------------------------------
@@ -325,22 +307,12 @@ class StealthProfile(ScanProfile):
         # Asıl yönlendirme: proxy.enabled + proxy.url -> current_identity()
         #   -> session_factory (s.proxies). privacy.egress.required ise
         #   proxy hiç yoksa _enforce_egress_policy taramayı durdurarak sızıntıyı engeller.
-        # NOT: privacy.mode/setup_privacy yolu ana tarama akışında çağrılmıyor;
-        #   etkin mekanizma proxy.* + privacy.egress.required'dır.
         proxy = cfg.setdefault("proxy", {})
         proxy["enabled"] = True
         if not proxy.get("url"):
             proxy["url"] = "socks5://127.0.0.1:9050"  # Tor SOCKS (varsayılan)
         egress = cfg.setdefault("privacy", {}).setdefault("egress", {})
         egress["required"] = True
-        # Geri uyumluluk: setup_privacy() yolu için de işaretle (kullanıcı override'ına dokunma)
-        privacy = cfg["privacy"]
-        if not privacy.get("mode") or privacy.get("mode") == "none":
-            privacy["mode"] = "tor"
-            privacy.setdefault("auto_start_tor", True)
-            privacy.setdefault("verify_anonymity", True)
-            privacy.setdefault("rotate_identity", True)
-            privacy.setdefault("rotate_every", 50)
         _logger.info(
             "[StealthProfile] Egress proxy zorunlu (privacy.egress.required=True, "
             "proxy=%s).", proxy.get("url"),
@@ -969,63 +941,6 @@ class ProfileValidator:
 
 
 # ---------------------------------------------------------------------------
-# ProfileComposer — Iki Profili Birlestir (Decorator Deseni)
-# ---------------------------------------------------------------------------
-
-class ProfileComposer:
-    """
-    Iki profili siralayarak birlestiren dekorator.
-
-    Kullanim: cicd + waf_bypass ayarlarini birlestirmek icin.
-    Ikinci profilin ayarlari birincinin ustune yazar.
-    """
-
-    def __init__(self, base: ScanProfile, overlay: ScanProfile) -> None:
-        self._base    = base
-        self._overlay = overlay
-        self.NAME = f"{base.NAME}+{overlay.NAME}"
-
-    def apply(self, cfg: dict) -> dict:
-        cfg = self._base.apply(cfg)
-        cfg = self._overlay.apply(cfg)
-        cfg["_composed_from"] = [self._base.NAME, self._overlay.NAME]
-        return cfg
-
-    def metadata(self) -> ProfileMetadata:
-        return ProfileMetadata(
-            name=self.NAME,
-            profile_id=self.NAME.replace("+", "_"),
-            description=f"{self._base.DESCRIPTION} + {self._overlay.DESCRIPTION}",
-            tags=list(set(self._base.TAGS + self._overlay.TAGS)),
-        )
-
-
-# ---------------------------------------------------------------------------
-# AdaptiveProfileEngine — Canli Profil Ayarlama
-# ---------------------------------------------------------------------------
-
-class AdaptiveProfileEngine:
-    """
-    Hedef metriklerini olcer ve profil parametrelerini canli olarak ayarlar.
-
-    Olcumler:
-      - Ortalama yanit suresi (baseline probe)
-      - WAF tespiti (block rate, 403/429 orani)
-      - Hata orani
-
-    Ayarlama kurallari:
-      - Yavas hedef (>2000ms) -> RPS'i dusurkonsurrency'i azalt
-      - WAF tespit edildi -> WAF bypass etkinlestir, daha az RPS
-      - Yuksek hata orani -> retry artir, concurrency azalt
-      - Hizli hedef (<200ms) -> RPS artir
-    """
-
-    PROBE_COUNT       = 5    # kac probe isteği atilacak
-    PROBE_TIMEOUT     = 10   # saniye
-
-
-
-# ---------------------------------------------------------------------------
 # ProfileRegistry — Singleton Kayit Defteri
 # ---------------------------------------------------------------------------
 
@@ -1114,26 +1029,13 @@ def apply_profile(name: str, cfg: dict) -> dict:
     return get_registry().apply(name, cfg)
 
 
-def list_profiles() -> List[str]:
-    """Kayitli tum profil adlarini listele."""
-    return get_registry().list()
-
-
-def get_profile_metadata(name: str) -> Optional[ProfileMetadata]:
-    """Profil metadata'sini getir."""
-    p = get_registry().get(name)
-    return p.metadata() if p else None
-
 
 __all__ = [
     "ScanProfile",
     "ProfileMetadata",
-    "AdaptiveMetrics",
     "ProfileRegistry",
     "ProfileLoader",
     "ProfileValidator",
-    "ProfileComposer",
-    "AdaptiveProfileEngine",
     "AggressiveProfile",
     "StealthProfile",
     "CICDProfile",
@@ -1144,6 +1046,4 @@ __all__ = [
     "CustomProfile",
     "get_registry",
     "apply_profile",
-    "list_profiles",
-    "get_profile_metadata",
 ]

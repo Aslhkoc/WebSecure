@@ -41,23 +41,13 @@ _CLI_TREE: Dict[str, Dict] = {
         "flags": [
             ("--target", "-t",        "Tarama hedefi URL"),
             ("--profile", "-p",       "Tarama profili"),
-            ("--output", "-o",        "Çıktı dizini"),
-            ("--format", "-f",        "Rapor formatı"),
-            ("--threads",             "Paralel thread sayısı"),
-            ("--timeout",             "Bağlantı timeout"),
-            ("--proxy",               "Proxy URL"),
-            ("--no-verify-ssl",       "SSL doğrulamayı atla"),
             ("--on-finding-webhook",  "Bulgu webhook URL"),
             ("--tui",                 "TUI modunu etkinleştir"),
             ("--no-tui",              "TUI'yi devre dışı bırak"),
-            ("--resume",              "Checkpoint'ten devam et"),
-            ("--checkpoint",          "Checkpoint dosyası yolu"),
             ("--config",              "Config dosyası yolu"),
         ],
         "choices": {
             "--profile":  ["default","aggressive","stealth","cicd","bugbounty","compliance","api-only"],
-            "--format":   ["json","html","markdown","sarif","pdf","csv"],
-            "--threads":  [],
         },
     },
     "init": {
@@ -226,9 +216,6 @@ _websecure_complete() {{
     case "$prev" in
         --config|--output|-o)
             _filedir "*.json"
-            return
-            ;;
-        --proxy)
             return
             ;;
 {choice_block}
@@ -462,14 +449,8 @@ class FishCompletionGenerator(BaseCompletionGenerator):
         scan_flags = [
             ("--target",   "-t", "Tarama hedefi URL"),
             ("--profile",  "-p", "Tarama profili"),
-            ("--output",   "-o", "Çıktı dizini"),
-            ("--format",   "-f", "Rapor formatı"),
-            ("--threads",  "",   "Thread sayısı"),
-            ("--timeout",  "",   "Timeout saniye"),
-            ("--proxy",    "",   "Proxy URL"),
             ("--tui",      "",   "TUI modunu etkinleştir"),
             ("--no-tui",   "",   "TUI'yi kapat"),
-            ("--resume",   "",   "Checkpoint'ten devam"),
             ("--on-finding-webhook", "", "Bulgu webhook URL"),
         ]
         for f in scan_flags:

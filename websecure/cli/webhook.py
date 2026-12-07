@@ -272,6 +272,27 @@ class WebhookDispatcher:
     # Dispatch API
     # ------------------------------------------------------------------
 
+    def dispatch_finding(
+        self,
+        scan_id: str,
+        target: str,
+        title: str,
+        severity: str,
+        url: str,
+        tool: str = "websecure",
+        description: str = "",
+    ) -> None:
+        """Bulgu olayını kuyruğa ekle (endpoint min_severity filtresi worker'da uygulanır)."""
+        event = WebhookEvent(
+            event_type="finding",
+            scan_id=scan_id,
+            target=target,
+            payload={"finding": {
+                "title": title, "severity": severity, "url": url,
+                "tool": tool, "description": description,
+            }},
+        )
+        self._enqueue(event)
 
     def dispatch_scan_start(self, scan_id: str, target: str, **meta: Any) -> None:
         event = WebhookEvent(

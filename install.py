@@ -76,7 +76,6 @@ PACKAGES = [
 
     # --- WAF Bypass (en kritik) ---
     ("curl-cffi>=0.6.0",        "curl_cffi",       False, "TLS parmak izi taklidi (JA3/JA4) — Cloudflare bypass"),
-    ("tls-client>=1.0.1",       "tls_client",      False, "TLS parmak izi fallback"),
     ("cloudscraper>=1.2.71",    "cloudscraper",    False, "Cloudflare JS challenge bypass"),
 
     # --- Proxy desteği ---
@@ -203,7 +202,7 @@ def main():
      3. Bilgisayari yeniden baslat, sonra tekrar: python install.py
 
    Cozum B — weasyprint'i atla, PDF yerine HTML raporu kullan:
-     python -m websecure scan --target https://hedef.com --format html
+     python -m websecure scan --target https://hedef.com
 
    Cozum C — Linux/WSL kullan:
      sudo apt install libpango-1.0-0 libharfbuzz0b libpangoft2-1.0-0

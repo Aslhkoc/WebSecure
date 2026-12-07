@@ -71,7 +71,7 @@ hiddenimports = [
 #               hariç) — reporting._try_reportlab lazy import; bundle EDİLMEZSE
 #               exe hiç PDF üretemez, yalnız HTML'e düşer.
 hiddenimports += [
-    "curl_cffi", "tls_client", "cloudscraper", "socks",
+    "curl_cffi", "cloudscraper", "socks",
     "bs4", "lxml", "tldextract", "cryptography", "jinja2",
     "cvss", "regex", "httpx", "h2", "yaml", "rich",
     "jsonschema", "reportlab",
@@ -79,9 +79,9 @@ hiddenimports += [
 
 # Native/ağır veya runtime'da indirilen — bilerek hariç (kod zarifçe degrade eder).
 #  - playwright/weasyprint: tarayıcı runtime'da iner / GTK native taşınamaz.
-#  - torch & ML yığını: yalnızca opsiyonel sentence_transformers (semantic_ratio)
-#    tarafından transitif çekilir; websecure hiçbir yerde doğrudan import etmez.
-#    Hariç tutmak exe'yi ~200MB küçültür ve frozen torch/CUDA init çökmesini önler.
+#  - torch & ML yığını: websecure hiçbir yerde import etmez; ortamda kurulu olsa
+#    bile PyInstaller'ın transitif çekmesini engeller (exe ~200MB küçülür, frozen
+#    torch/CUDA init çökmesi önlenir).
 excludes = [
     "playwright", "weasyprint", "tkinter",
     "torch", "torchvision", "torchaudio",

@@ -2585,7 +2585,7 @@ def summarize_by_severity(results: Dict) -> Dict[str, int]:
 _NON_FINDING_BUCKETS: frozenset = frozenset({
     "endpoints", "charts", "meta", "sitemap", "tech_stack", "crawl_map",
     "forms_meta", "open_ports", "ports", "payload_metrics", "metrics",
-    "owasp_mapping", "compliance_report", "egress_health", "_rate_controller",  # eski checkpoint uyumu
+    "owasp_mapping", "compliance_report", "egress_health",
     "phase_timings", "endpoint_counts", "endpoint_fingerprints",
     "discovered_params", "param_candidates", "assets", "ws_endpoints",
     "js_endpoints", "api_endpoints", "sse_endpoints", "graphql_hints",
@@ -2858,9 +2858,6 @@ def to_junit(results: Dict, suite_name: str = "websec") -> str:
         parts.append("  </testcase>")
     parts.append("</testsuite>")
     return "\n".join(parts)
-
-
-_plan_logs = []
 
 
 

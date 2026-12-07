@@ -429,28 +429,8 @@ class DalfoxWrapper(ToolIntegration):
 # Kısayol fonksiyonlar
 # ---------------------------------------------------------------------------
 
-def verify_xss(
-    xss_findings: List[Dict[str, Any]],
-    cookie: str = "",
-    blind_callback: str = "",
-) -> List[Dict[str, Any]]:
-    """
-    WebSecure XSS bulgularını dalfox ile doğrula.
-
-    Döndürür
-    --------
-    List[Dict] — Doğrulanmış XSS bulguları (native format).
-    """
-    wrapper = DalfoxWrapper(blind_callback=blind_callback)
-    if not wrapper.is_available():
-        logger.warning("[Dalfox] verify_xss_findings: binary bulunamadı, atlanıyor.")
-        return []
-    result = wrapper.verify_xss_findings(xss_findings, cookie=cookie)
-    return [f.to_dict() for f in result.findings]
-
 
 __all__ = [
     "DalfoxFinding",
     "DalfoxWrapper",
-    "verify_xss",
 ]

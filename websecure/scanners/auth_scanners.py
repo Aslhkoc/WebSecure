@@ -283,7 +283,6 @@ def probe_auth_only(session: requests.Session, method: str, url: str) -> Optiona
 # SECTION 3: AUTHORIZATION MATRIX (formerly auth_matrix.py)
 # ============================================================================
 
-_TEST_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH"]
 
 _STATUS_MEANING = {
     200: "allowed", 201: "allowed", 204: "allowed",

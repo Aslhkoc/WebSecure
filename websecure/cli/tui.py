@@ -203,7 +203,6 @@ class RichTUI(BaseTUI):
         self._log_lines: List[str] = []
         self._completed = 0
         self._total = 0
-        self._current_task = ""
         self._eta_s: Optional[float] = None
         self._start_time: float = 0.0
         self._running = False
@@ -222,7 +221,7 @@ class RichTUI(BaseTUI):
             TimeElapsedColumn(),
             console=self._console,
         )
-        self._task_id = self._progress.add_task("Taranıyor...", total=100)
+        self._progress.add_task("Taranıyor...", total=100)
 
         self._layout.split_column(
             Layout(name="header", size=3),

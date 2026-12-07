@@ -13,13 +13,11 @@ Components (SOLID — one responsibility per class):
   GRPCProber            — gRPC reflection API -> service / method list
   APIVersionScanner     — /v1/ /v2/ /api/ /rest/ brute-force discovery
   ParameterMiner        — arjun-style hidden GET / POST param differential analysis
-  FormMutationFuzzer    — select / checkbox / radio value combination generator
   SitemapGenerator      — structured crawl output (JSON / text / XML)
   CrawlerOrchestrator   — coordinates all components, returns unified CrawlResult
 """
 from __future__ import annotations
 
-import itertools
 import json
 import logging
 import re
@@ -725,54 +723,6 @@ class ParameterMiner:
 
 
 # ---------------------------------------------------------------------------
-# FormMutationFuzzer
-# ---------------------------------------------------------------------------
-
-class FormMutationFuzzer:
-    """
-    Generates all value combinations for enumerable form fields.
-    Handles select options, radio buttons, and checkbox on/off states.
-    Returns one data dict per test case — ready for scanner consumption.
-    """
-
-    def mutate(self, form: Dict[str, Any]) -> List[Dict[str, str]]:
-        inputs = form.get("inputs") or []
-        enum_fields: Dict[str, List[str]] = {}
-        fixed: Dict[str, str] = {}
-
-        for inp in inputs:
-            name = inp.get("name", "")
-            itype = inp.get("type", "text").lower()
-            value = inp.get("value") or ""
-            if not name:
-                continue
-
-            if itype == "select":
-                opts = inp.get("options") or [value or "1", "2", "0"]
-                enum_fields[name] = [str(o) for o in opts]
-            elif itype == "radio":
-                opts = inp.get("options") or [value or "on", "off"]
-                enum_fields[name] = [str(o) for o in opts]
-            elif itype == "checkbox":
-                enum_fields[name] = ["on", ""]
-            else:
-                fixed[name] = value
-
-        if not enum_fields:
-            return [fixed] if fixed else []
-
-        names = list(enum_fields.keys())
-        combos: List[Dict[str, str]] = []
-        for values in itertools.product(*[enum_fields[n] for n in names]):
-            data = dict(fixed)
-            for name, val in zip(names, values):
-                if val:
-                    data[name] = val
-            combos.append(data)
-        return combos
-
-
-# ---------------------------------------------------------------------------
 # SitemapGenerator
 # ---------------------------------------------------------------------------
 
@@ -924,7 +874,6 @@ __all__ = [
     "GRPCProber",
     "APIVersionScanner",
     "ParameterMiner",
-    "FormMutationFuzzer",
     "SitemapGenerator",
     "CrawlerOrchestrator",
 ]

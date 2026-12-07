@@ -243,9 +243,6 @@ BROWSER_PROFILES: List[BrowserProfile] = [
     ),
 ]
 
-# Profile lookup by name
-_PROFILE_BY_NAME: Dict[str, BrowserProfile] = {p.name: p for p in BROWSER_PROFILES}
-
 
 # ---------------------------------------------------------------------------
 # BehaviorProfile — Abstract base for named behavior presets
@@ -654,7 +651,6 @@ class HumanLikeAdapter:
         self._evader = DetectionEvader()
         self._detection_events: int = 0
         self._request_count: int = 0
-        self._total_sleep_time: float = 0.0
         self._start_time: float = time.time()
         self._base_url: Optional[str] = None
 
@@ -766,7 +762,6 @@ class HumanLikeAdapter:
         if delay > 0.01:
             _logger.debug(f"[HumanLikeAdapter] Think-time sleep: {delay:.2f}s")
             time.sleep(delay)
-            self._total_sleep_time += delay
 
     def _handle_detection(self, response: Any) -> None:
         """
@@ -820,7 +815,6 @@ class HumanLikeAdapter:
         if read_time > 0.1:
             _logger.debug(f"[HumanLikeAdapter] Reading simulation: {read_time:.2f}s")
             time.sleep(read_time)
-            self._total_sleep_time += read_time
 
     def rotate_browser_profile(self) -> None:
         """Switch to a randomly selected browser profile different from current."""
@@ -828,77 +822,6 @@ class HumanLikeAdapter:
         if candidates:
             self._browser = random.choice(candidates)
             _logger.info(f"[HumanLikeAdapter] Rotated to browser: '{self._browser.name}'")
-
-
-# ---------------------------------------------------------------------------
-# AdaptiveAttackEngine — High-level attack coordinator
-# ---------------------------------------------------------------------------
-
-
-class AdaptiveAttackEngine:
-    """
-    High-level attack coordinator with human-like intelligence.
-
-    Maintains attack state across multiple requests to the same target.
-    Makes strategic decisions like a human tester:
-    - If a parameter is blocked, try a different approach
-    - If WAF detected, switch to encoded payloads
-    - If rate limited, switch target endpoint
-    - If 404 received, try related paths
-    """
-
-    # Consecutive failure threshold before giving up on a target+approach
-    MAX_CONSECUTIVE_FAILURES = 5
-
-    # Concurrency adjustment bounds
-    MIN_THREADS = 1
-    MAX_THREADS = 20
-
-    def __init__(self) -> None:
-        self.attack_state: Dict[str, Any] = {}
-        self._successes: List[Dict[str, Any]] = []
-        self._failures: List[Dict[str, Any]] = []
-
-
-    def record_success(self, target: str, payload: str, vuln_type: str) -> None:
-        """
-        Record a successful exploitation attempt.
-
-        Marks the target as exploited so the engine can avoid redundant work.
-        """
-        state = self.attack_state.setdefault(target, {})
-        state["exploited"] = True
-        state["vuln_type"] = vuln_type
-        self._successes.append({
-            "target": target,
-            "payload": payload,
-            "vuln_type": vuln_type,
-            "timestamp": time.time(),
-        })
-        _logger.info(
-            f"[AdaptiveAttackEngine] SUCCESS on {target} | "
-            f"type={vuln_type} | payload={payload[:60]!r}"
-        )
-
-    def record_failure(self, target: str, payload: str, reason: str) -> None:
-        """
-        Record a failed exploitation attempt.
-
-        Args:
-            target:  Target URL.
-            payload: The payload that failed.
-            reason:  Short reason string (e.g. "waf_block", "no_reflection", "timeout").
-        """
-        self._failures.append({
-            "target": target,
-            "payload": payload,
-            "reason": reason,
-            "timestamp": time.time(),
-        })
-        _logger.debug(
-            f"[AdaptiveAttackEngine] FAILURE on {target} | reason={reason} | "
-            f"payload={payload[:40]!r}"
-        )
 
 
     # -- Internal helpers ---------------------------------------------------
@@ -945,6 +868,5 @@ __all__ = [
     "AdaptiveRateLimiter",
     "DetectionEvader",
     "HumanLikeAdapter",
-    "AdaptiveAttackEngine",
     "make_human_session",
 ]

@@ -96,8 +96,6 @@ graphql:
   deep: true
   introspection: true
   mutation_fuzzing: true
-  batch_query_attack: true    # N+1 query, batch DoS
-  field_suggestion: true      # hata mesajinda field suggestion
 
 waf_bypass:
   enabled: true

@@ -41,7 +41,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 _JPEG_MAGIC = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x01\x00H\x00H\x00\x00"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
-_GIF_MAGIC = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
 
 # ---------------------------------------------------------------------------
 # Webshell payloads (benign test markers — no destructive commands)
@@ -682,7 +681,6 @@ _fu_logger = logging.getLogger(__name__ + ".adim8")
 _GIF_HEADER  = b"GIF89a"
 _PNG_HEADER  = b"\x89PNG\r\n\x1a\n"
 _PDF_HEADER  = b"%PDF-1.4\n"
-_ZIP_PK      = b"PK\x03\x04"
 _JPEG_HEADER = b"\xff\xd8\xff\xe0"
 
 # Build polyglot payloads at runtime — AV-safe (no static webshell string)

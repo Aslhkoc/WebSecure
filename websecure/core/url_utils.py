@@ -15,7 +15,6 @@ import logging
 
 _logger = logging.getLogger(__name__)
 
-_ALLOWED_SCHEMES = ("https", "http")
 _DOMAIN_RE__WS3 = _re_urlnorm.compile(r"^(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63}\.?$")
 _IPV4_RE__WS3 = _re_urlnorm.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 

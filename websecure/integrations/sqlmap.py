@@ -10,11 +10,6 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional
 
-try:
-    import requests as _requests
-except ImportError:
-    _requests = None  # type: ignore[assignment]
-
 from websecure.integrations.base import (
     ToolFinding,
     ToolIntegration,
@@ -72,48 +67,6 @@ def _sqlmap_echo_line(line: str) -> bool:
     low = s.lower()
     return any(m.lower() in low for m in _SQLMAP_ECHO_MARKERS)
 
-class SQLMapClient:
-    """
-    Client for interacting with the SQLMap REST-JSON API.
-    """
-    def __init__(self, api_url: str = "http://127.0.0.1:8775"):
-        self.api_url = api_url.rstrip("/")
-        self.task_id: Optional[str] = None
-        self.admin_id: Optional[str] = None
-
-    def _req(self, method: str, path: str, json_data: Dict = None) -> Dict:
-        """Internal helper for Making API requests."""
-        if _requests is None:
-            return {}
-        url = f"{self.api_url}{path}"
-        try:
-            resp = _requests.request(method, url, json=json_data, timeout=5)
-            resp.raise_for_status()
-            return resp.json()
-        except Exception as e:
-            logger.debug(f"SQLMap API error ({path}): {e}")
-            return {}
-
-
-
-    def get_status(self) -> str:
-        """Returns scan status: 'running', 'terminated', 'not running'."""
-        if not self.task_id:
-            return "unknown"
-        r = self._req("GET", f"/scan/{self.task_id}/status")
-        return r.get("status", "unknown")
-
-
-    @staticmethod
-    def is_alive(api_url="http://127.0.0.1:8775") -> bool:
-        """Fast check if API server is up."""
-        if _requests is None:
-            return False
-        try:
-            _requests.get(f"{api_url}/admin/list", timeout=3)
-            return True
-        except Exception:
-            return False
 
 class SQLMapWrapper(ToolIntegration):
     """

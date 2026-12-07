@@ -1483,13 +1483,6 @@ def _chain_finding_to_dict(cf: ChainFinding) -> Dict[str, Any]:
 # Geriye Uyumlu Public API
 # -----------------------------------------------------------------------------
 
-def analyze_chains(results: Dict[str, Any]):
-    """
-    Geriye dönük uyumluluk giriş noktası.
-    scan_runner / main tarafından tüm results dict'i ile çağrılır.
-    """
-    return ChainReactor().analyze(results)
-
 
 # -----------------------------------------------------------------------------
 # ChainExploitRunner — Chain Detection -> Real Exploitation Bridge
@@ -2778,5 +2771,4 @@ __all__ = [
     # Phase entry point
     "phase_chain_reactor",
     # Backward compat
-    "analyze_chains",
 ]

@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from websecure.integrations.base import (
     ToolFinding,
@@ -729,25 +729,6 @@ def _finding_fingerprint(finding: Dict[str, Any]) -> str:
 # Teknoloji çıkarma (ctx.technologies güncelleme için)
 # ---------------------------------------------------------------------------
 
-def extract_technologies_from_findings(
-    findings: List[Dict[str, Any]],
-) -> List[str]:
-    """
-    Nuclei bulgularındaki tech-detection sonuçlarını çıkarır.
-    phases/__init__.py tarafından ctx.technologies'i güncellemek için kullanılır.
-    """
-    techs: List[str] = []
-    for f in findings:
-        if not f.get("is_tech_detection"):
-            continue
-        # Template ID genellikle "detect-wordpress", "nginx-version" şeklinde
-        tid = (f.get("template_id") or "").lower()
-        nm  = (f.get("vuln_type") or "").lower()
-        for tech in _TECH_TAG_MAP:
-            if tech in tid or tech in nm:
-                techs.append(tech)
-    return list(set(techs))
-
 
 # ---------------------------------------------------------------------------
 # Bağımsız kullanım kolaylığı fonksiyonları
@@ -780,68 +761,3 @@ def run_nuclei_scan(
     )
 
 
-def update_nuclei_templates(force: bool = False, timeout: int = 120) -> bool:
-    """Nuclei şablonlarını günceller. Başarılıysa True döner."""
-    wrapper = NucleiWrapper()
-    return wrapper.update_templates(force=force, timeout=timeout)
-
-
-def run_nuclei_with_correlation(
-    target: str,
-    existing_fingerprints: Optional[Set[str]] = None,
-    tech_stack: Optional[List[str]] = None,
-    rate_limit: int = 75,
-    profile: str = "normal",
-    interactsh_url: Optional[str] = None,
-    sarif_output: Optional[str] = None,
-) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """
-    Nuclei taraması + WebSecure bulguları ile korelasyon + teknoloji çıkarma.
-
-    Döndürür
-    --------
-    (yeni_bulgular, tespit_edilen_teknolojiler)
-    """
-    wrapper = NucleiWrapper()
-    if not wrapper.is_available():
-        logger.warning("[Nuclei] run_nuclei: binary bulunamadı, atlanıyor.")
-        return [], []
-
-    fps = frozenset(existing_fingerprints or set())
-    raw = wrapper.scan(
-        target,
-        tech_stack=tech_stack,
-        rate_limit=rate_limit,
-        profile=profile,
-        interactsh_url=interactsh_url,
-        deduplicate_fps=set(fps),
-    )
-
-    new_techs = extract_technologies_from_findings(raw)
-
-    if sarif_output:
-        try:
-            from websecure.integrations.sarif import SARIFNormalizer
-            norm = SARIFNormalizer()
-            for f in raw:
-                ev = f.get("evidence") or {}
-                tf = ToolFinding(
-                    title=f.get("type", "Nuclei"),
-                    severity=ToolSeverity.from_str(f.get("severity", "info")),
-                    url=f.get("url", target),
-                    tool="nuclei",
-                    description=f.get("description", ""),
-                    evidence=str(ev.get("curl", ""))[:300] if isinstance(ev, dict) else "",
-                    cve_ids=ev.get("cve_id", []) if isinstance(ev, dict) else [],
-                    cvss_score=f.get("cvss_score"),
-                    confidence="high",
-                    verified=True,
-                    tags=ev.get("tags", []) if isinstance(ev, dict) else [],
-                    raw=f,
-                )
-                norm.ingest_findings([tf])
-            norm.save(sarif_output)
-        except Exception as exc:
-            logger.debug(f"[Nuclei] SARIF yazma hatası: {exc!r}")
-
-    return raw, new_techs

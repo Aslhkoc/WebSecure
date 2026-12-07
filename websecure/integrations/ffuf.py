@@ -895,7 +895,6 @@ class ParamDiscoveryPipeline:
     pipeline = ParamDiscoveryPipeline()
     result = pipeline.discover("https://example.com/api/user", method="GET")
     # result.params -> ["id", "token", "debug", ...]
-    # result.to_websecure_feed() -> WebSecure scanner feed
     ```
     """
 

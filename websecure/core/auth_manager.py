@@ -171,15 +171,6 @@ class AuthManager:
 
         return ok
 
-    def refresh_csrf(self, url: Optional[str] = None) -> Optional[str]:
-        """Fetch page and return current CSRF token."""
-        target = url or self._base_url
-        try:
-            resp = self._session.get(target, timeout=10, allow_redirects=True)
-            return _extract_csrf(resp.text or "")
-        except Exception as e:
-            _logger.debug(f"[AuthManager] refresh_csrf error: {e}")
-            return None
 
     # ------------------------------------------------------------------
     # Dispatch
