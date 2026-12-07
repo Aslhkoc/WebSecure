@@ -2657,7 +2657,7 @@ def phase_chain_reactor(ctx: Dict[str, Any]) -> None:
     - ctx["results"]["chain_detection"]    — ChainFinding summary list
     - ctx["results"]["chain_exploitation"] — ChainExploitRunner result list
 
-    Called after phase_offensive() completes.
+    Called after the plan's offensive phases complete.
 
     Args:
         ctx: Shared scan context dict containing at minimum:

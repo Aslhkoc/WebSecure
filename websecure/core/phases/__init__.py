@@ -137,17 +137,11 @@ def _install_sigint_handler():
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result, redact_sensitive
 from websecure.core.concurrency import ContextThread
-# Safe imports for optional scanners — yalnız doğrudan alias'la KULLANILAN modüller
-# eager import edilir (_fu→file_upload :1011, _wfp→waf_fingerprint :1026). Diğer
-# scanner'lar _call_if_exists/importlib.import_module ile DİNAMİK dispatch edildiğinden
-# (request_smuggling/mass_assignment/jwt/nosqli/ws_fuzz/ssrf_xxe/graphql/cmdi/lfi/cors/
-# subdomain_takeover/session_scanner/crlf_injection) eager alias-import'ları ÖLÜYDÜ —
-# alias hiç okunmuyordu → boşuna eager import; faz6'da kaldırıldı (dinamik dispatch korunur).
-_fu = _wfp = None
-
-from websecure.scanners import file_upload as _fu
-
-from websecure.core import waf_fingerprint as _wfp
+# Scanner'lar _call_if_exists/importlib.import_module ile DİNAMİK dispatch edilir;
+# eager alias-import GEREKMEZ (file_upload/waf_fingerprint dahil — ilgili plan
+# runner'ları _opt_import ile kendi içinde yükler). Eski _fu/_wfp eager alias'ları
+# yalnız plansız legacy phase_offensive tarafından kullanılıyordu; o silinince
+# birlikte kaldırıldılar (startup eager-import yükü de düştü).
 
 from websecure.crawler import WebCrawler
 _logger = _logging.getLogger(__name__)
@@ -810,152 +804,6 @@ def phase_portscan(ctx: dict):
 
     if not res:
         add_result("meta", {"stage": "portscan", "severity": "note", "message": "Açık port bulunamadı (Nmap)."})
-
-
-def phase_offensive(ctx: dict):
-    add_result('offensive', {'severity': 'note', 'message': 'offensive_gate_applied'})
-    cfg = ctx.get("config", {}) if isinstance(ctx, dict) else getattr(ctx, "config", {}) or {}
-    if not (cfg.get("offensive", {}) or {}).get("enabled", True):
-        add_result("offensive", {"severity": "note", "message": "offensive disabled"})
-        return
-
-    url = ctx.get("url") or ctx.get("target") or ""
-    session = ctx.get("session") or hardened_session({})
-    results = ctx.get("results") or {}
-
-    hit = 0
-
-    def _safe_run(label: str, fn):
-        nonlocal hit
-        try:
-            fn()
-            hit += 1
-        except Exception as _e:
-            _logger.warning(f"[phases] {label} error: {_e}")
-            _report_phase_error("offensive", label, _e)
-
-    # --- Faz 7: httpx probe before scanners (enriches ctx.technologies) ---
-    _safe_run("httpx_probe", lambda: _runner_httpx_probe(ctx))
-
-    # --- Scanners with standard (url, session=, results=, ...) signature ---
-    _url_first = [
-        "websecure.scanners.request_smuggling",
-        "websecure.scanners.mass_assignment",
-        "websecure.scanners.jwt",
-        "websecure.scanners.ws_fuzz",
-        "websecure.scanners.graphql",
-        "websecure.scanners.csrf",
-        "websecure.scanners.passive_recon",
-        "websecure.scanners.sqli",
-        "websecure.scanners.xss",
-        "websecure.scanners.auth_scanners",
-        "websecure.scanners.ssti",
-        "websecure.scanners.idor",
-        "websecure.scanners.js_analyzer",
-        # Yeni entegre edilen tarayıcılar
-        "websecure.scanners.cmdi",
-        "websecure.scanners.lfi",
-        "websecure.scanners.cors",
-        "websecure.scanners.subdomain_takeover",
-        "websecure.scanners.crlf_injection",
-        "websecure.scanners.session_scanner",
-        # Faz 3 — bağlı olmayan scanner'lar
-        "websecure.scanners.prototype_pollution",
-        "websecure.scanners.headers",
-        "websecure.scanners.race_condition",
-        # Faz 20 — yeni eklenen kapsamlı tarayıcılar
-        "websecure.scanners.clickjacking",
-        "websecure.scanners.param_pollution",
-        "websecure.scanners.bypass_403",
-        "websecure.scanners.business_logic",
-    ]
-    for m in _url_first:
-        label = m.rsplit(".", 1)[-1]
-        _safe_run(label, lambda _m=m: _call_if_exists(
-            _m, ("run", "scan", "main", "execute"), url,
-            session=session, results=results, cfg=cfg))
-
-    # --- ctx-first scanners (nosqli, ssrf_xxe already have run(ctx)) ---
-    for m in ("websecure.scanners.nosqli", "websecure.scanners.ssrf_xxe"):
-        label = m.rsplit(".", 1)[-1]
-        _safe_run(label, lambda _m=m: _call_if_exists(
-            _m, ("run", "scan", "main", "execute"), ctx))
-
-    # --- owasp: run(session, base_url, config, ...) ---
-    _safe_run("owasp", lambda: __import__(
-        "websecure.scanners.owasp", fromlist=["run"]
-    ).run(session, url, config=cfg, debug=False))
-
-    # --- file_upload: run(session, endpoints, results, ...) ---
-    if _fu:
-        _safe_run("file_upload", lambda: _fu.run(
-            session,
-            list(results.get("endpoints") or [url]) or [url],
-            results,
-            base_url=url,
-        ))
-
-    # --- open_redirect: run(target, cfg, session, urls, results) ---
-    _safe_run("open_redirect", lambda: _call_if_exists(
-        "websecure.scanners.open_redirect",
-        ("run", "scan"),
-        url, cfg, session, [], results))
-
-    # --- waf_fingerprint: WAFFingerprinter class interface ---
-    if _wfp:
-        def _waf_fp_call():
-            fp_cls = getattr(_wfp, "WAFFingerprinter", None)
-            if callable(fp_cls):
-                report = fp_cls().fingerprint(url, session=session)
-                if report:
-                    add_result("waf", {
-                        "url": url,
-                        "vendor": getattr(report, "vendor", "unknown"),
-                        "confidence": getattr(report, "confidence", 0.0),
-                        "detected": getattr(report, "detected", False),
-                    })
-        _safe_run("waf_fingerprint", _waf_fp_call)
-
-    if not hit:
-        add_result("offensive", {"severity": "note", "message": "no offensive modules found"})
-
-    # [WS3] External Tools Execution (Sqlmap)
-    try:
-        if (cfg.get("offensive", {}).get("sqlmap", {}).get("enabled", True)):
-            _runner_sqlmap(ctx)
-    except Exception as _e:
-        _logger.warning(f"[phases] sqlmap runner error: {_e}")
-        _report_phase_error("sqlmap", "phases.phase_offensive.sqlmap", _e)
-
-    # --- Faz 7: dalfox verify after all XSS scanners ---
-    _safe_run("dalfox_verify", lambda: _runner_dalfox_verify(ctx))
-
-
-"""
-Koşul bazlı AMA görünür (visible) fazlar:
- - SSRF/XXE
- - HTTP Request Smuggling
- - Mass Assignment
- - NoSQL Injection
- - File Upload abuse
- - JWT manipülasyonları
- - WebSocket fuzz
- - GraphQL saldırı seti
-
-Notlar
-------
-* Bu dosya build_plan(ctx) içinde fazları, config'e göre `enabled`/`disabled` kararını
-  vererek ama her durumda **görünür** şekilde plana ekler.
-* Her fazın `runner`'ı aynı imzaya sahiptir: runner(ctx) -> None
-  (Hataları kendisi raporlar; plan akışını bozmaz. İstisnalar yutulmaz.)
-* `ctx` için beklenen minimal alanlar:
-    - ctx.url            (str)  : hedef temel URL
-    - ctx.session        (requests.Session) : ortak oturum
-    - ctx.config         (dict) : yapılandırma
-    - ctx.results        (dict) : (opsiyonel) sonuç kovası
-    - ctx.debug          (bool) : (opsiyonel) hata ayıklama
-"""
-_reporting_mod = None  # module-level sentinel — resolved lazily by get_results()
 
 
 def get_results() -> dict:
@@ -4277,7 +4125,7 @@ def _offensive_phases(ctx) -> List[Phase]:
             runner=lambda c: _safe(c, lambda: _runner_crlf_injection(c), "crlf_injection"),
             tags=["active", "injection", "header", "a03"],
         ),
-        # ── Faz 20 — phase_offensive'de var ama plan'da eksikti ─────────────
+        # ── Faz 20 — eski offensive katmanında vardı, plan'a eklendi ────────
         Phase(
             id="bypass_403",
             title="403 Bypass (Path/Verb/Header)",
