@@ -15,9 +15,6 @@ class ScanMode:
     DETAILED = "detailed"
     AUTHENTICATED = "authenticated"
     DEEP = "deep"
-    # Aliases
-    STEALTH = NORMAL
-    AGGRESSIVE = DEEP
 
 
 @dataclass

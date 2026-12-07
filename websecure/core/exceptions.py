@@ -13,6 +13,18 @@ try:
 except ImportError:  # requests opsiyonel; wrap_requests_error guard'ı var
     _requests_lib = None  # type: ignore[assignment]
 
+# Ağ hataları requests hiyerarşisinden de türer: SmartSession requests hatasını
+# NetworkError'a sarar; tarayıcıların `except requests.exceptions.Timeout /
+# ConnectionError / RequestException` blokları sarılmış hatayı da yakalamalı
+# (önceden yakalamıyordu → her ağ hatası "Unexpected error" olarak düşüyordu).
+if _requests_lib is not None:
+    _ReqBase = _requests_lib.exceptions.RequestException
+    _ReqTimeout = _requests_lib.exceptions.Timeout
+    _ReqConn = _requests_lib.exceptions.ConnectionError
+    _ReqSSL = _requests_lib.exceptions.SSLError
+else:  # pragma: no cover
+    _ReqBase = _ReqTimeout = _ReqConn = _ReqSSL = Exception
+
 
 # ---------------------------------------------------------------------------
 # Root
@@ -73,19 +85,19 @@ class PayloadError(ScanError):
 # Network errors — ağ katmanı hataları
 # ---------------------------------------------------------------------------
 
-class NetworkError(WebSecureError):
-    """Ağ katmanından kaynaklanan hatalar."""
+class NetworkError(WebSecureError, _ReqBase):
+    """Ağ katmanından kaynaklanan hatalar (requests.RequestException da sayılır)."""
 
 
-class ConnectionRefusedError(NetworkError):  # noqa: A001 — intentional shadow
+class ConnectionRefusedError(NetworkError, _ReqConn):  # noqa: A001 — intentional shadow
     """Hedefe bağlantı kurulamadı (refused veya unreachable)."""
 
 
-class RequestTimeoutError(NetworkError):
+class RequestTimeoutError(NetworkError, _ReqTimeout):
     """İstek zaman aşımına uğradı."""
 
 
-class SSLHandshakeError(NetworkError):
+class SSLHandshakeError(NetworkError, _ReqSSL):
     """SSL/TLS el sıkışması başarısız oldu."""
 
 

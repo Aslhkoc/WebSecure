@@ -338,7 +338,7 @@ class ThreadEngine(RaceEngine):
 
         rg = RateGate(rate_ms=spec.rate_ms, max_inflight=spec.max_inflight)
 
-        def worker(wid: int, iter_count: int):
+        def worker(_wid: int, iter_count: int):
             _gate_wait()
             for _ in range(iter_count):
                 rg.acquire()

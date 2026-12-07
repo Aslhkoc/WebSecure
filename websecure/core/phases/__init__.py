@@ -7772,9 +7772,17 @@ async def _run_phase_with_policy(name: str, base_est: int, phase: 'PhaseFn', ctx
                 })
                 return
 
-            # yeniden dene: deneme sayısını artır, süreyi yeniden değerlendir
+            # yeniden dene: deneme sayısını artır, süreyi yeniden değerlendir.
+            # "extend": yeni süre = eski × extend_factor (max_timeout_sec ile tavanlı);
+            # "retry": aynı tahminle bir kez daha.
             attempts += 1
-            est = _dynamic_estimate(name, base_est, ctx)
+            new_est = _dynamic_estimate(name, base_est, ctx)
+            if getattr(cfg, "on_timeout", None) == "extend":
+                new_est = max(new_est, int(est * float(getattr(cfg, "extend_factor", 1.5) or 1.5)))
+                cap = int(getattr(cfg, "max_timeout_sec", 0) or 0)
+                if cap > 0:
+                    new_est = min(new_est, max(cap, est))
+            est = new_est
             continue
 
         # Tamamlandı: sonucu değerlendir (hata saklama yok)

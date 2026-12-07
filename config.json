@@ -41,7 +41,6 @@
         "_comment": "CAPTCHA tespiti her zaman aktiftir (classify_access_block -> captcha_block). ÇÖZME için ücretli sağlayıcı gerekir: provider='2captcha'/'anticaptcha'/'capsolver' yapıp api_key girin.",
         "provider": "none",
         "api_key": "",
-        "tesseract_lang": "eng",
         "timeout_sec": 120,
         "poll_interval_sec": 5,
         "recaptcha_type": "RecaptchaV2TaskProxyless",

@@ -301,11 +301,9 @@ class CaptchaConfig:
     api_key: Optional[str] = None
     site_key: Optional[str] = None
     site_url: Optional[str] = None
-    tesseract_lang: str = "eng"
     timeout_sec: int = 120
     poll_interval_sec: int = 5
     two_captcha_base: str = "https://2captcha.com"
-    anti_captcha_base: str = "https://api.anti-captcha.com"
     # CapSolver / gelişmiş ayarlar
     capsolver_base: str = "https://api.capsolver.com"
     recaptcha_type: str = "RecaptchaV2TaskProxyless"  # V3 için: RecaptchaV3TaskProxyless
@@ -322,11 +320,9 @@ def read_captcha_config(config: Dict[str, Any]) -> CaptchaConfig:
         api_key=c.get("api_key"),
         site_key=c.get("site_key"),
         site_url=c.get("site_url"),
-        tesseract_lang=c.get("tesseract_lang", "eng"),
         timeout_sec=int(c.get("timeout_sec", 120)),
         poll_interval_sec=int(c.get("poll_interval_sec", 5)),
         two_captcha_base=c.get("two_captcha_base", "https://2captcha.com"),
-        anti_captcha_base=c.get("anti_captcha_base", "https://api.anti-captcha.com"),
         capsolver_base=c.get("capsolver_base", "https://api.capsolver.com"),
         recaptcha_type=c.get("recaptcha_type", "RecaptchaV2TaskProxyless"),
         recaptcha_action=c.get("recaptcha_action", ""),
@@ -999,7 +995,6 @@ class ContextAnalysisResult:
     confidence: float  # 0.0 - 1.0
     applicable_attacks: List[str]
     skip_reason: Optional[str] = None
-    decoded_value: Any = None  # Base64 decode sonucu vs.
 
 
 # =============================================================================

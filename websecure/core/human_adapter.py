@@ -25,7 +25,7 @@ import random
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 _logger = logging.getLogger(__name__)
@@ -44,7 +44,6 @@ class TimingProfile:
     reading_time_min: float = 1.0    # after getting large responses
     reading_time_max: float = 5.0    # after getting large responses
     burst_probability: float = 0.15  # chance of rapid consecutive requests
-    burst_count_range: Tuple[int, int] = (2, 5)
     fatigue_factor: float = 0.0      # increases over time (humans get slower)
     night_mode: bool = False         # longer pauses simulating distraction
 

@@ -1050,7 +1050,6 @@ class ProxyEntry:
     sticky_ttl: int = 0          # saniye; 0 = her istekte rotate
     consecutive_failures: int = field(default=0, compare=False)
     last_used: float = field(default=0.0, compare=False)
-    last_success: float = field(default=0.0, compare=False)
     disabled: bool = field(default=False, compare=False)
 
     def as_requests_dict(self) -> Dict[str, str]:
@@ -1257,7 +1256,6 @@ class ResidentialProxyPool:
     def record_success(self, entry: ProxyEntry) -> None:
         with self._lock:
             entry.consecutive_failures = 0
-            entry.last_success = time.monotonic()
             entry.disabled = False
 
     def record_failure(self, entry: ProxyEntry) -> None:
@@ -1983,7 +1981,6 @@ class WAFProfile:
     vendor: str = "unknown"
     confidence: float = 0.0
     bypass_strategies: List[str] = field(default_factory=list)
-    raw_response: Optional[Dict] = None
 
     @property
     def detected(self) -> bool:
@@ -2167,7 +2164,13 @@ class WAFBypassMLScorer:
                 effective_score = st["score"] * decay_factor
                 scored.append((name, effective_score))
         scored.sort(key=lambda x: x[1], reverse=True)
-        return [name for name, _ in scored]
+        ranked = [name for name, _ in scored]
+        # Keşif (epsilon-greedy): epsilon olasılıkla en iyi olmayan bir stratejiyi
+        # başa al — aksi halde ilk şanslı strateji kalıcı kazanan olur, diğerleri
+        # hiç denenmez ve skorları güncellenmez.
+        if len(ranked) > 1 and random.random() < self._epsilon:
+            ranked.insert(0, ranked.pop(random.randrange(1, len(ranked))))
+        return ranked
 
 
     def summary(self) -> Dict[str, Any]:

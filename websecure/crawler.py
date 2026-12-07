@@ -34,11 +34,6 @@ if _iu.find_spec("bs4") is not None:
 else:
     BeautifulSoup = None  # type: ignore
 
-if _iu.find_spec("tldextract") is not None:
-    from tldextract import extract as _tld_extract
-else:
-    _tld_extract = None
-
 logger = logging.getLogger(__name__)
 
 # ============================================================================

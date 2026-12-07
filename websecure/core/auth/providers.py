@@ -24,8 +24,6 @@ class TwoFAConfig:
     subject_hint: str = "verification code"
     body_regex: str = r"\b(\d{6})\b"
     search_unseen_first: bool = True
-    push_timeout_sec: int = 120
-    push_poll_interval_sec: int = 4
     strict_subject: bool = False
 
 def read_2fa_config(config: Dict[str, Any] | None) -> TwoFAConfig:

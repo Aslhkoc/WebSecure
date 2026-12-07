@@ -91,8 +91,6 @@ class BaseScanner:
         self._baseline_cache_lock = threading.Lock()
         self._CACHE_TTL: int = 300          # seconds before a cached entry expires
         self._CACHE_MAX_SIZE: int = 100     # max LRU entries
-        self._cache_hits: int = 0
-        self._cache_misses: int = 0
         self._max_workers = self._resolve_max_workers()
         if debug:
             self.logger.setLevel(logging.DEBUG)
@@ -542,7 +540,6 @@ class BaseScanner:
         Caching policy (LRU + TTL):
           - Max 100 entries (LRU eviction of least-recently-used when full).
           - Entries expire after 300 seconds (TTL); stale entries are re-fetched.
-          - Cache stats are tracked via _cache_hits / _cache_misses.
         """
         cache_key = f"{method}:{url}"
         now = time.monotonic()
@@ -553,11 +550,9 @@ class BaseScanner:
                 if now - cached_ts < self._CACHE_TTL:
                     # Fresh hit — move to end (most-recently-used)
                     self._baseline_cache.move_to_end(cache_key)
-                    self._cache_hits += 1
                     return cached_resp
                 # Stale — remove and re-fetch
                 del self._baseline_cache[cache_key]
-            self._cache_misses += 1
 
         resp: Optional[_requests.Response] = None
         try:

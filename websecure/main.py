@@ -87,20 +87,18 @@ requests = _req_mod  # alias; may be None
 # [WS3-ANCHOR] New Module Imports
 try:
     from websecure.core import chain_reactor
-    from websecure.scanners import csrf, mass_assignment
+    from websecure.scanners import csrf
 except ImportError:
     chain_reactor = None
     csrf = None
-    mass_assignment = None
     _logger.warning("[Main] Failed to import one or more extra scanner modules.")
 
 
 try:
-    from websecure.scanners import request_smuggling, nosqli
+    from websecure.scanners import nosqli
 except ImportError:
-    request_smuggling = None
     nosqli = None
-    _logger.warning("[Main] Failed to import request_smuggling or nosqli.")
+    _logger.warning("[Main] Failed to import nosqli.")
 
 
 # [WS3] Offensive Scanner Wrappers — aşağıda (_bind_offensive ile) tanımlanır.

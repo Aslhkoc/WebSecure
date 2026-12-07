@@ -188,9 +188,6 @@ class ToolManager:
         print("     SQLi fazında DOĞRUDAN çalışır; ilerlemesi terminale CANLI yansır ([sqlmap] ...).")
         return True
 
-    # Geriye dönük uyumluluk: eski ad hâlâ çağrılabilir.
-    start_sqlmap_api = prepare_sqlmap
-
     def stop_all(self):
         """
         Stops all started subprocesses.

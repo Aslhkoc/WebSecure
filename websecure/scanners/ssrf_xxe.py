@@ -33,27 +33,13 @@ class OASTConfig:
     token_prefix: str = "ws"
     timeout: int = 15
     enable_local_schemes: bool = True
-    enable_dict_scheme: bool = False
-    enable_tftp_scheme: bool = True
     enable_metadata_probes: bool = True
     timing_threshold: float = 2.0
-    base_headers: Dict[str, str] = field(default_factory=dict)
-    base_cookies: Dict[str, str] = field(default_factory=dict)
-
-
-@dataclass
-class ScannerTuning:
-    concurrency: int = 6
-    retries: int = 0
-    methods: Tuple[str, ...] = ("GET", "POST")
-    user_agent: str = "WebSecure/SSRF-XXE 1.2"
-    respect_redirects: bool = True
 
 
 @dataclass
 class SSRFXXEConfig:
     oast: OASTConfig = field(default_factory=OASTConfig)
-    tuning: ScannerTuning = field(default_factory=ScannerTuning)
 
 
 # =============================================================================
