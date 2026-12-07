@@ -19,7 +19,6 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlparse
-from websecure.core.reporting import _phase_rec
 
 # Global cancel event — set by SIGINT handler or external callers to stop the scan
 _SCAN_CANCEL = threading.Event()
@@ -642,33 +641,6 @@ def _phase_httpx_port_fallback(ctx, host: str) -> None:
     print(f"[PortScan/Python] Tamamlandı — {len(open_ports)} açık port bulundu.")
 
 
-def get_results() -> dict:
-    """Return the central results bucket if available, else an empty dict.
-    Prefers core.reporting.get_results when present.
-    """
-    global _reporting_mod
-    mod = _reporting_mod
-    if mod is None:
-        try:
-            if _iul.find_spec("websecure.core.reporting") is not None:
-                import importlib as _im
-                mod = _im.import_module("websecure.core.reporting")
-                _reporting_mod = mod
-            elif _iul.find_spec("reporting") is not None:
-                import importlib as _im
-                mod = _im.import_module("reporting")
-                _reporting_mod = mod
-        except Exception as _fix_e:
-            _logger.debug(f"[core.phases.__init__] {type(_fix_e).__name__}: {_fix_e!r}")
-    fn = getattr(mod, "get_results", None) if mod is not None else None
-    if callable(fn):
-        try:
-            val = fn()
-            return val if isinstance(val, dict) else {}
-        except Exception:
-            return {}
-    # Fallback: no global results provider
-    return {}
 
 # ----------------------------- Yardımcılar (no try/except) -----------------------------
 
@@ -1919,7 +1891,7 @@ def _runner_oast_active(ctx) -> None:
             )
             _done += 1
             for f in (findings or []):
-                add_result("oast", redact_sensitive(f) if callable(globals().get("redact_sensitive")) else f)
+                add_result("oast", redact_sensitive(f))
         except Exception as exc:
             add_result("errors", {"stage": "oast_active", "url": u, "error": str(exc)})
     add_result("meta", {"stage": "oast_active", "targets_scanned": _done})
@@ -2143,7 +2115,6 @@ def _runner_scanners_ssrf_xxe(ctx) -> None:
             "severity": "Informational",
             "reason": "Modül bulunamadı ya da `scan` yok."
         })
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
         return
 
     base_url = (getattr(ctx, "url", None)
@@ -2217,7 +2188,6 @@ def _runner_mass_assignment(ctx) -> None:
     mod = _opt_import("websecure.scanners.mass_assignment")
     if not mod:
         add_result("offensive", {"type": "Mass Assignment", "severity": "Informational", "reason": "Modül bulunamadı."})
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
         return
     base_url = (getattr(ctx, "url", None) or getattr(ctx, "target", None) or "")
     if not base_url:
@@ -2239,7 +2209,6 @@ def _runner_nosqli(ctx) -> None:
     mod = _opt_import("websecure.scanners.nosqli")
     if not mod:
         add_result("offensive", {"type": "NoSQLi", "severity": "Informational", "reason": "Modül bulunamadı."})
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
         return
     base_url = (getattr(ctx, "url", None) or getattr(ctx, "target", None) or "")
     if not base_url:
@@ -2277,7 +2246,6 @@ def _runner_scanners_file_upload(ctx) -> None:
             "severity": "Informational",
             "reason": "Modül bulunamadı."
         })
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
 
         return
     run = getattr(mod, "run", None) or getattr(mod, "scan", None)
@@ -2287,7 +2255,6 @@ def _runner_scanners_file_upload(ctx) -> None:
             "severity": "Informational",
             "reason": "`run`/`scan` bulunamadı."
         })
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
         return
     base_url = (getattr(ctx, "url", None)
                 or getattr(ctx, "base_url", None)
@@ -2326,7 +2293,6 @@ def _runner_jwt(ctx) -> None:
     mod = _opt_import("websecure.scanners.jwt")
     if not mod or not hasattr(mod, "JWTScanner"):
         add_result("offensive", {"type": "JWT", "severity": "Informational", "reason": "Modül/Sınıf bulunamadı."})
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
         return
 
     base_url = (getattr(ctx, "url", None) or getattr(ctx, "target", None) or "")
@@ -2366,7 +2332,6 @@ def _runner_scanners_ws_fuzz(ctx) -> None:
             "severity": "Informational",
             "reason": "Modül bulunamadı."
         })
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
 
         return
     run = getattr(mod, "run", None) or getattr(mod, "scan", None)
@@ -2376,7 +2341,6 @@ def _runner_scanners_ws_fuzz(ctx) -> None:
             "severity": "Informational",
             "reason": "`run`/`scan` bulunamadı."
         })
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
 
         return
     base_url = (getattr(ctx, "url", None)
@@ -2447,7 +2411,6 @@ def _runner_graphql(ctx) -> None:
              return
 
         add_result("offensive", {"type": "GraphQL", "severity": "Info", "reason": "Modüller bulunamadı."})
-        _phase_rec(get_results() if callable(globals().get('get_results')) else {}, 'flow', 'skipped', 'return')
         return
 
     gql_url = _get(getattr(ctx, "config", {}) or {}, "graphql.url", None)
