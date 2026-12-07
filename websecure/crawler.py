@@ -842,7 +842,7 @@ def _parse_sitemap_xml(session, url: str, base_url: str, limit: int = 500):
         logger.debug(f"[Crawler] Sitemap parse error for {url}: {exc!r}")
         return []
 
-def harvest_js_keys(session, cfg: Optional[dict], urls: list[str], source_tag: str | None = None) -> list[dict]:
+def harvest_js_keys(session, cfg: Optional[dict], urls: list[str]) -> list[dict]:
     out = []
     seen = set()
     for u in (urls or []):

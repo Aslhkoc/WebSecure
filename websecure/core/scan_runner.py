@@ -375,7 +375,7 @@ class ScanSession:
         self._start_tick_thread()
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+    def __exit__(self, _exc_type, _exc_val, _exc_tb) -> None:
         self._stop_tick_thread()
         if self._hook:
             self._hook.on_scan_complete()

@@ -1173,7 +1173,7 @@ class _DropAuth:
                 jar.set(name, None)
         return self
 
-    def __exit__(self, exc_type, exc, tb):
+    def __exit__(self, _exc_type, _exc, _tb):
         headers = getattr(self._s, "headers", None)
         if isinstance(headers, dict):
             if self._prev_auth is None:
@@ -1360,7 +1360,7 @@ class _WithJWTHeader:
             headers["Authorization"] = self._val
         return self
 
-    def __exit__(self, exc_type, exc, tb):
+    def __exit__(self, _exc_type, _exc, _tb):
         headers = getattr(self._s, "headers", None)
         if isinstance(headers, dict):
             if self._prev is None:

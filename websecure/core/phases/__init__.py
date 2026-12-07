@@ -2,11 +2,6 @@ from __future__ import annotations
 
 # Sub-module re-exports (extracted from this monolith for future incremental splitting)
 from websecure.core.phases._context import ScanMode, ScanContext  # noqa: F401
-from websecure.core.phases._hprofile import (  # noqa: F401
-    HProfilePolicy, HProfileManager,
-    hpm, hpm_init_from_config, hpm_bootstrap_from_file,
-    hpm_record_status, hpm_current_policy,
-)
 
 from websecure.core.utils import _ws_maybe_import_any
 import concurrent.futures as _cf
@@ -118,7 +113,7 @@ def _install_sigint_handler():
     if threading.current_thread() is not threading.main_thread():
         return
     try:
-        def _handler(signum, frame):
+        def _handler(_signum, _frame):
             if _SCAN_CANCEL.is_set():
                 # İkinci Ctrl+C → anında çık
                 print("\n[!] Zorla çıkılıyor (os._exit)...")

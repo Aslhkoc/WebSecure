@@ -478,7 +478,7 @@ class CRLFResponseSplittingProber(BaseScanner):
             # 3. Inject into path
             path_inj  = parsed.path.rstrip("/") + "/" + urllib.parse.quote(raw_payload, safe="%")
             test_url  = urllib.parse.urlunparse(parsed._replace(path=path_inj))
-            finding   = self._send_and_check(test_url, raw_payload, technique, timeout, check_path=True)
+            finding   = self._send_and_check(test_url, raw_payload, technique, timeout)
             if finding:
                 self.report_finding(**finding)
                 results.append(finding)
@@ -486,8 +486,7 @@ class CRLFResponseSplittingProber(BaseScanner):
         return results
 
     def _send_and_check(
-        self, test_url: str, payload: str, technique: str,
-        timeout: int, check_path: bool = False,
+        self, test_url: str, payload: str, technique: str, timeout: int,
     ) -> Optional[Dict]:
         try:
             resp = self.session.get(test_url, timeout=timeout, allow_redirects=False)

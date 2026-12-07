@@ -426,7 +426,7 @@ class DiffRenderer:
         delta_color = "#dc3545" if delta > 0 else "#28a745"
         ts = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-        def _rows(findings: list, badge_class: str) -> str:
+        def _rows(findings: list) -> str:
             rows = []
             for f in sorted(findings,
                             key=lambda x: severity_rank(x.get("severity")),
@@ -483,15 +483,15 @@ td{{padding:.6rem;border-bottom:1px solid #dee2e6}}
 
 {f'''<h2>[+] Yeni Bulgular ({s['new']})</h2>
 <table><tr><th>Önem</th><th>Başlık</th><th>URL</th></tr>
-{_rows(diff.new_findings, "danger")}</table>''' if diff.new_findings else ''}
+{_rows(diff.new_findings)}</table>''' if diff.new_findings else ''}
 
 {f'''<h2>[OK] Düzelen Bulgular ({s['fixed']})</h2>
 <table><tr><th>Önem</th><th>Başlık</th><th>URL</th></tr>
-{_rows(diff.fixed_findings, "success")}</table>''' if diff.fixed_findings else ''}
+{_rows(diff.fixed_findings)}</table>''' if diff.fixed_findings else ''}
 
 {f'''<h2>[!] Kötüleşen Bulgular ({s['regressed']})</h2>
 <table><tr><th>Önem</th><th>Başlık</th><th>URL</th></tr>
-{_rows(diff.regressed_findings, "warning")}</table>''' if diff.regressed_findings else ''}
+{_rows(diff.regressed_findings)}</table>''' if diff.regressed_findings else ''}
 
 </body></html>"""
 

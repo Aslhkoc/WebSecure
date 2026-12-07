@@ -1628,1269 +1628,1268 @@ def _run_scan_phases(
     logger = setup_logging(level='DEBUG' if debug else 'INFO')
 
     driver = None
-    if True:  # FIX: block alignment; always run pipeline
-        _wd_c = _normalize_webdriver_cfg(cfg)
-        driver = setup_webdriver(headless=_wd_c["webdriver"]["headless"])
-        if not driver:
-            print("[i] WebDriver açılamadı; dinamik gezinme olmadan devam edilecek.")
+    _wd_c = _normalize_webdriver_cfg(cfg)
+    driver = setup_webdriver(headless=_wd_c["webdriver"]["headless"])
+    if not driver:
+        print("[i] WebDriver açılamadı; dinamik gezinme olmadan devam edilecek.")
 
-        session = _setup_session_from_config(cfg)
+    session = _setup_session_from_config(cfg)
 
-        # --- HumanLike session adapter (stealth/evasion modu) ---
-        _human_adapter_inst = None
+    # --- HumanLike session adapter (stealth/evasion modu) ---
+    _human_adapter_inst = None
+    try:
+        from websecure.core.human_adapter import make_human_session as _make_human_sess  # noqa: PLC0415
+        _scan_profile_name = str((cfg.get("settings") or {}).get("scan_profile", "stealth")).lower()
+        if _scan_profile_name in ("stealth", "paranoid", "casual"):
+            _human_adapter_inst = _make_human_sess(profile=_scan_profile_name)
+            _logger.info(f"[HumanAdapter] Aktif: profil={_scan_profile_name}")
+            print(f"[+] HumanLike Adapter etkin (profil: {_scan_profile_name})")
+    except Exception as _ha_exc:
+        _logger.debug(f"[HumanAdapter] Yüklenemedi: {_ha_exc}")
+
+    # --- Otomatik Playwright login (auth_profiles yapılandırılmışsa) ---
+    # config.json varsayılan olarak PLACEHOLDER auth_profile içerir
+    # (KULLANICI_ADI / SIFRE / https://hedef-site.com/login). Eski koşul yalnız
+    # "username ve password dolu mu" diye baktığından, kullanıcı interaktif
+    # olarak auth'u reddetse bile placeholder'lar dolu sayılıp Playwright login
+    # SAHTE 'hedef-site.com' domain'ine bağlanmaya çalışıyor, zaman kaybediyor
+    # ve "Mevcut URL: https://hedef-site.com/login" gibi yanıltıcı log basıyordu.
+    # Çözüm: placeholder değerleri (ve hedefle alakasız login_url'i) ele.
+    _PLACEHOLDER_AUTH = {
+        "KULLANICI_ADI", "SIFRE", "KULLANICI", "PAROLA",
+        "USERNAME", "PASSWORD", "user", "pass", "", None,
+    }
+    _run_auth_profiles = ((cfg.get("authenticated") or {}).get("auth_profiles") or [])
+    _ap0 = _run_auth_profiles[0] if _run_auth_profiles else {}
+    _ap_user = (_ap0.get("username") or "").strip()
+    _ap_pass = (_ap0.get("password") or "").strip()
+    _ap_login = (_ap0.get("login_url") or "").strip().lower()
+    _auth_is_real = (
+        _ap_user and _ap_pass
+        and _ap_user not in _PLACEHOLDER_AUTH
+        and _ap_pass not in _PLACEHOLDER_AUTH
+        and "hedef-site.com" not in _ap_login  # placeholder domain
+    )
+    if _auth_is_real:
         try:
-            from websecure.core.human_adapter import make_human_session as _make_human_sess  # noqa: PLC0415
-            _scan_profile_name = str((cfg.get("settings") or {}).get("scan_profile", "stealth")).lower()
-            if _scan_profile_name in ("stealth", "paranoid", "casual"):
-                _human_adapter_inst = _make_human_sess(profile=_scan_profile_name)
-                _logger.info(f"[HumanAdapter] Aktif: profil={_scan_profile_name}")
-                print(f"[+] HumanLike Adapter etkin (profil: {_scan_profile_name})")
-        except Exception as _ha_exc:
-            _logger.debug(f"[HumanAdapter] Yüklenemedi: {_ha_exc}")
+            from websecure.core.auth_flow import playwright_login as _pw_login
+            print("[*] Playwright ile otomatik giris yapiliyor...")
+            _pw_result = _pw_login(cfg, session_path="session.json")
+            if _pw_result and _pw_result.get("login_successful"):
+                for _cn, _cv in (_pw_result.get("cookies") or {}).items():
+                    session.cookies.set(_cn, _cv)
+                cfg.setdefault("browser", {})["auth_storage_state"] = \
+                    _pw_result.get("storage_state_path", "session.json")
+                print("[+] Giris basarili. Oturum hazir.")
+            elif _pw_result:
+                print("[!] Giris basarisiz olabilir. Scan devam ediyor.")
+        except Exception as _pw_exc:
+            print(f"[!] Otomatik login hatasi: {_pw_exc}. Scan devam ediyor.")
 
-        # --- Otomatik Playwright login (auth_profiles yapılandırılmışsa) ---
-        # config.json varsayılan olarak PLACEHOLDER auth_profile içerir
-        # (KULLANICI_ADI / SIFRE / https://hedef-site.com/login). Eski koşul yalnız
-        # "username ve password dolu mu" diye baktığından, kullanıcı interaktif
-        # olarak auth'u reddetse bile placeholder'lar dolu sayılıp Playwright login
-        # SAHTE 'hedef-site.com' domain'ine bağlanmaya çalışıyor, zaman kaybediyor
-        # ve "Mevcut URL: https://hedef-site.com/login" gibi yanıltıcı log basıyordu.
-        # Çözüm: placeholder değerleri (ve hedefle alakasız login_url'i) ele.
-        _PLACEHOLDER_AUTH = {
-            "KULLANICI_ADI", "SIFRE", "KULLANICI", "PAROLA",
-            "USERNAME", "PASSWORD", "user", "pass", "", None,
-        }
-        _run_auth_profiles = ((cfg.get("authenticated") or {}).get("auth_profiles") or [])
-        _ap0 = _run_auth_profiles[0] if _run_auth_profiles else {}
-        _ap_user = (_ap0.get("username") or "").strip()
-        _ap_pass = (_ap0.get("password") or "").strip()
-        _ap_login = (_ap0.get("login_url") or "").strip().lower()
-        _auth_is_real = (
-            _ap_user and _ap_pass
-            and _ap_user not in _PLACEHOLDER_AUTH
-            and _ap_pass not in _PLACEHOLDER_AUTH
-            and "hedef-site.com" not in _ap_login  # placeholder domain
-        )
-        if _auth_is_real:
-            try:
-                from websecure.core.auth_flow import playwright_login as _pw_login
-                print("[*] Playwright ile otomatik giris yapiliyor...")
-                _pw_result = _pw_login(cfg, session_path="session.json")
-                if _pw_result and _pw_result.get("login_successful"):
-                    for _cn, _cv in (_pw_result.get("cookies") or {}).items():
-                        session.cookies.set(_cn, _cv)
-                    cfg.setdefault("browser", {})["auth_storage_state"] = \
-                        _pw_result.get("storage_state_path", "session.json")
-                    print("[+] Giris basarili. Oturum hazir.")
-                elif _pw_result:
-                    print("[!] Giris basarisiz olabilir. Scan devam ediyor.")
-            except Exception as _pw_exc:
-                print(f"[!] Otomatik login hatasi: {_pw_exc}. Scan devam ediyor.")
+    # --- Ön tanımlar: daha sonra kullanılan bağlamlar (lint/akış güvenliği) ---
+    auth_ctx = None
+    oast_cfg = (cfg.get('oast') or {})
+    _enforce_egress_policy(cfg)
+    _egress_health_check(session, cfg, results)
 
-        # --- Ön tanımlar: daha sonra kullanılan bağlamlar (lint/akış güvenliği) ---
-        auth_ctx = None
-        oast_cfg = (cfg.get('oast') or {})
-        _enforce_egress_policy(cfg)
-        _egress_health_check(session, cfg, results)
+    # Hedef erişilebilirlik kapısı: çıkış sağlıklıyken hedef tamamen erişilemezse
+    # 30+ dk boş timeout öğütmesi yerine ERKENDEN dur (devre kesici no_timeout/Tor
+    # tolerant modunda 30 ardışık hata bekler → çok geç). Kullanıcı isterse devam
+    # edebilir; aksi halde sürücüyü kapat ve temiz çık.
+    if not _target_reachability_gate(session, url, cfg, results):
+        try:
+            if driver is not None:
+                quit_driver(driver)
+        except Exception as _q_exc:
+            _logger.debug(f"[gate] driver kapatma: {_q_exc!r}")
+        try:
+            getattr(session, "close", lambda: None)()
+        except Exception:
+            pass
+        try:
+            from websecure.core.http import signal_scan_over as _sso  # noqa: PLC0415
+            _sso()
+        except Exception as _sso_exc:
+            _logger.debug(f"[gate] signal_scan_over: {_sso_exc!r}")
+        # Safety-net raporlamasını bastır: iptal edilen taramanın bulgusu yok.
+        globals()["_REPORTING_DONE"] = True
+        return
 
-        # Hedef erişilebilirlik kapısı: çıkış sağlıklıyken hedef tamamen erişilemezse
-        # 30+ dk boş timeout öğütmesi yerine ERKENDEN dur (devre kesici no_timeout/Tor
-        # tolerant modunda 30 ardışık hata bekler → çok geç). Kullanıcı isterse devam
-        # edebilir; aksi halde sürücüyü kapat ve temiz çık.
-        if not _target_reachability_gate(session, url, cfg, results):
-            try:
-                if driver is not None:
-                    quit_driver(driver)
-            except Exception as _q_exc:
-                _logger.debug(f"[gate] driver kapatma: {_q_exc!r}")
-            try:
-                getattr(session, "close", lambda: None)()
-            except Exception:
-                pass
-            try:
-                from websecure.core.http import signal_scan_over as _sso  # noqa: PLC0415
-                _sso()
-            except Exception as _sso_exc:
-                _logger.debug(f"[gate] signal_scan_over: {_sso_exc!r}")
-            # Safety-net raporlamasını bastır: iptal edilen taramanın bulgusu yok.
-            globals()["_REPORTING_DONE"] = True
+    # Not: eski 'prime_session' çağrısı kaldırıldı — bu sembol hiçbir yerde
+    # tanımlanmıyordu (detect.py yok, core.http'de de yok) → globals().get hep None,
+    # blok hiç çalışmıyordu. Aktif oturum priming'i _session_priming() (aşağıda) yapar.
+
+    if callable(install_auth_retry_adapter):
+        install_auth_retry_adapter(session, cfg)
+
+    results.setdefault("phase_timings", {})
+
+    meta = results.setdefault("meta", {})
+    ci = current_identity(cfg)
+    meta["egress"] = ci if isinstance(ci, (dict, list, str)) else str(ci)
+
+    meta["scan_profile"] = profile
+    # Hedefi meta'ya YAZ — kesintiye uğrayan (Ctrl+C) taramalarda emergency rapor
+    # yolu yalnız bu meta'yı görüyordu; target yoksa rapor "Unknown Target" basıyordu.
+    if url:
+        meta["target"] = url
+    if callable(globals().get("add_result")):
+        add_result("meta", {"scan_profile": profile, **({"target": url} if url else {})})
+
+    auth_ok = False
+    if callable(run_auth_flow):
+        auth_ok = bool(run_auth_flow(session, cfg, driver=driver, base_url=url, debug=debug))
+
+    def _auth_is_configured(_cfg: dict) -> bool:
+        a = (_cfg.get('auth') or {}) if isinstance(_cfg, dict) else {}
+        if a.get('bearer') or a.get('bearer_token') or a.get('token'):
+            return True
+        if a.get('api_key_header') and a.get('api_key'):
+            return True
+        if a.get('headers'):
+            return True
+        if a.get('cookie') or a.get('cookies'):
+            return True
+        if a.get('login_url') and (a.get('creds') or {}).get('username') and (a.get('creds') or {}).get('password'):
+            return True
+        return False
+
+    _auth_node = (cfg.get('auth') or {}) if isinstance(cfg, dict) else {}
+    if _auth_node.get('enabled') and _auth_node.get('strict_required'):
+        if _auth_is_configured(cfg) and not auth_ok:
+            raise RuntimeError(
+                'Kimlikli tarama başarısız (strict_required). Kimlik bilgileri var ama login kalıcı olmadı.')
+        if not _auth_is_configured(cfg):
+            raise RuntimeError(
+                'strict_required=true fakat kullanılabilir kimlik yöntemi yapılandırılmamış '
+                '(bearer/api_key/cookie veya login_url+creds eksik).')
+
+    # [Defensive] Ensure url is defined (e.g. if curl failed or logic skipped)
+    if 'url' not in locals() or url is None:
+        print("[WARN] 'url' variable resolved to None. Recovering from args...")
+        url = (args.target or "").strip()
+        if not url and isinstance(cfg, dict):
+            url = str(cfg.get("target") or "")
+        if not url:
+            url = "http://localhost"
+        scheme = "https" if url.startswith("https") else "http"
+
+    def _build_ctx():
+        required = {"url", "scheme", "config", "driver", "session", "results", "detailed", "save_report", "debug",
+                    "logger"}
+        if callable(ScanContext):
+            sig = inspect.signature(ScanContext)  # Python sınıfıysa bu güvenli; C-extension değilse istisna atmaz
+            params = set(sig.parameters.keys())
+            if required.issubset(params):
+                return ScanContext(
+                    url=url, scheme=scheme, config=cfg, driver=driver,
+                    session=session, results=results, detailed=detailed,
+                    save_report=True, debug=debug, logger=logger
+                )
+
+        class _Ctx:
+            __slots__ = (
+                "url", "scheme", "config", "driver", "session", "results", "detailed",
+                "save_report", "debug", "logger", "base_plan",
+                # Faz 19 fix: faz runner'ların ihtiyaç duyduğu ek alanlar
+                "human_adapter", "_plan_ran", "target", "waf_profile",
+                "bypass_session", "technologies", "authenticated",
+                "base_url",
+                "auth_ctx", "auth",
+            )
+
+            @property
+            def endpoints(self):
+                return self.results.get("endpoints", [])
+
+            def get(self, key, default=None):
+                if hasattr(self, key):
+                    return getattr(self, key)
+                if isinstance(self.config, dict):
+                    return self.config.get(key, default)
+                return default
+
+        ctx = _Ctx()
+        ctx.url, ctx.scheme, ctx.config, ctx.driver = url, scheme, cfg, driver
+        ctx.target = url  # Faz 19 fix: faz runner'larının beklediği .target alanı
+        ctx.base_url = url  # Fix: base_url olmadan ffuf/feroxbuster/sqlmap/js_analysis atlıyordu
+        ctx.session, ctx.results, ctx.detailed = session, results, detailed
+        ctx.save_report, ctx.debug, ctx.logger = True, debug, logger
+        # Faz 19 fix: human_adapter'ı plan çalışmadan ÖNCE inject et
+        try:
+            ctx.human_adapter = _human_adapter_inst  # None olabilir, sorun değil
+        except (AttributeError, TypeError) as _fix_e:
+            _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
+
+        # [WS3] Inject manual phases for correct reporting
+        manual_plan = [
+            {"id": "discovery", "title": "Keşif", "enabled": True, "visible": True},
+            {"id": "portscan", "title": "Port Taraması", "enabled": True, "visible": True},
+            {"id": "tls", "title": "TLS Analizi", "enabled": True, "visible": True},
+            {"id": "headers", "title": "Güvenlik Başlıkları", "enabled": True, "visible": True},
+            {"id": "crawl", "title": "Gezinme (Crawl)", "enabled": True, "visible": True},
+        ]
+
+        # [WS3] INJECT FIX: Do NOT set base_plan manually.
+        # phases.py provides a complete default plan with functioning runners.
+        # Setting manual_plan without runners caused Discovery to be skipped.
+        # try:
+        #     ctx.base_plan = manual_plan
+        # except Exception:
+        #     pass
+
+        if callable(build_plan):
+            # Get the plan (which might be just offensive if base_plan failed)
+            raw_plan = build_plan(ctx)
+
+            # [WS3] ANTI-GHOST PROTOCOL: Never allow empty plan
+            if not raw_plan:
+                print("\n[!] UYARI: Otomatik plan oluşturulamadı, acil plan devreye giriyor...")
+                from websecure.core.phases import (
+                    phase_waf_detect,
+                    phase_discovery,
+                    phase_portscan,
+                    run_reporting_and_integration,
+                )
+                raw_plan = [
+                    {"id": "waf_detect", "title": "WAF Tespiti", "runner": phase_waf_detect, "enabled": True},
+                    {"id": "discovery", "title": "Keşif", "runner": phase_discovery, "enabled": True},
+                    {"id": "port_scan", "title": "Port Taraması", "runner": phase_portscan, "enabled": True},
+                    {"id": "reporting", "title": "Raporlama",
+                     "runner": run_reporting_and_integration, "enabled": True},
+                ]
+
+            # Merge manually if needed
+            plan_map = {p["id"]: p for p in manual_plan}
+            for p in raw_plan:
+                plan_map[p["id"]] = p
+
+            results["phase_plan"] = list(plan_map.values())
+        else:
+            results["phase_plan"] = manual_plan
+
+        return ctx
+
+    ctx = _build_ctx()
+
+    # [WS3] SAFETY CHECK: Localhost Warning
+    _turl = (url or "").lower()
+    if "localhost" in _turl or "127.0.0.1" in _turl:
+        print("\n" + "!" * 60)
+        print(" [DİKKAT] HEDEF LOCALHOST (KENDİ BİLGİSAYARINIZ)")
+        print(" Bu tarama güvenlidir çünkü sadece çalışan servise istek atar.")
+        print(" DOSYA SİSTEMİNİZE VEYA DİĞER PROGRAMLARA ZARAR VERMEZ.")
+        print("!" * 60 + "\n")
+
+    if callable(globals().get("_session_priming")):
+        _session_priming(session, url, cfg)
+
+    # Plan B: Reset false-positive reducer for this scan session
+    if _PLAN_B_AVAILABLE and _FalsePositiveReducer is not None:
+        try:
+            _FalsePositiveReducer.reset_session()
+            _logger.info("[PlanB] FalsePositiveReducer session reset.")
+        except Exception as _fpr_exc:
+            _logger.debug(f"[PlanB] FPR reset error: {_fpr_exc!r}")
+
+    # Soft-404/catch-all baseline cache is per-origin and MUST be cleared per
+    # scan (queue/API/multi-target mode reuses the process) — otherwise a stale
+    # baseline from a previous target would gate the next one.
+    try:
+        from websecure.core.fp_reducer import SoftNotFoundBaseline as _SNFB
+        _SNFB.reset()
+    except Exception as _snfb_exc:
+        _logger.debug(f"[PlanB] SoftNotFoundBaseline reset error: {_snfb_exc!r}")
+
+    # NOT: istek hızı http.configure_request_rate(cfg) ile (phases.run başında,
+    # profil uygulanmış config'ten) çözülür. Eskiden burada hiçbir tarayıcının
+    # okumadığı bir AdaptiveRateController results'a konup log'a gerçek dışı
+    # "init @ 10 rps" yazılıyordu (settings.rate_limit_rps config-ghost'u).
+
+    # [WS3] ROBUST AUTHENTICATION & SESSION CAPTURE
+    def _on_auth_event(evt: str, data: dict):
+        if not data.get("ok", True) and "final" not in evt:
             return
 
-        # Not: eski 'prime_session' çağrısı kaldırıldı — bu sembol hiçbir yerde
-        # tanımlanmıyordu (detect.py yok, core.http'de de yok) → globals().get hep None,
-        # blok hiç çalışmıyordu. Aktif oturum priming'i _session_priming() (aşağıda) yapar.
-
-        if callable(install_auth_retry_adapter):
-            install_auth_retry_adapter(session, cfg)
-
-        results.setdefault("phase_timings", {})
-
-        meta = results.setdefault("meta", {})
-        ci = current_identity(cfg)
-        meta["egress"] = ci if isinstance(ci, (dict, list, str)) else str(ci)
-
-        meta["scan_profile"] = profile
-        # Hedefi meta'ya YAZ — kesintiye uğrayan (Ctrl+C) taramalarda emergency rapor
-        # yolu yalnız bu meta'yı görüyordu; target yoksa rapor "Unknown Target" basıyordu.
-        if url:
-            meta["target"] = url
-        if callable(globals().get("add_result")):
-            add_result("meta", {"scan_profile": profile, **({"target": url} if url else {})})
-
-        auth_ok = False
-        if callable(run_auth_flow):
-            auth_ok = bool(run_auth_flow(session, cfg, driver=driver, base_url=url, debug=debug))
-
-        def _auth_is_configured(_cfg: dict) -> bool:
-            a = (_cfg.get('auth') or {}) if isinstance(_cfg, dict) else {}
-            if a.get('bearer') or a.get('bearer_token') or a.get('token'):
-                return True
-            if a.get('api_key_header') and a.get('api_key'):
-                return True
-            if a.get('headers'):
-                return True
-            if a.get('cookie') or a.get('cookies'):
-                return True
-            if a.get('login_url') and (a.get('creds') or {}).get('username') and (a.get('creds') or {}).get('password'):
-                return True
-            return False
-
-        _auth_node = (cfg.get('auth') or {}) if isinstance(cfg, dict) else {}
-        if _auth_node.get('enabled') and _auth_node.get('strict_required'):
-            if _auth_is_configured(cfg) and not auth_ok:
-                raise RuntimeError(
-                    'Kimlikli tarama başarısız (strict_required). Kimlik bilgileri var ama login kalıcı olmadı.')
-            if not _auth_is_configured(cfg):
-                raise RuntimeError(
-                    'strict_required=true fakat kullanılabilir kimlik yöntemi yapılandırılmamış '
-                    '(bearer/api_key/cookie veya login_url+creds eksik).')
-
-        # [Defensive] Ensure url is defined (e.g. if curl failed or logic skipped)
-        if 'url' not in locals() or url is None:
-            print("[WARN] 'url' variable resolved to None. Recovering from args...")
-            url = (args.target or "").strip()
-            if not url and isinstance(cfg, dict):
-                url = str(cfg.get("target") or "")
-            if not url:
-                url = "http://localhost"
-            scheme = "https" if url.startswith("https") else "http"
-
-        def _build_ctx():
-            required = {"url", "scheme", "config", "driver", "session", "results", "detailed", "save_report", "debug",
-                        "logger"}
-            if callable(ScanContext):
-                sig = inspect.signature(ScanContext)  # Python sınıfıysa bu güvenli; C-extension değilse istisna atmaz
-                params = set(sig.parameters.keys())
-                if required.issubset(params):
-                    return ScanContext(
-                        url=url, scheme=scheme, config=cfg, driver=driver,
-                        session=session, results=results, detailed=detailed,
-                        save_report=True, debug=debug, logger=logger
-                    )
-
-            class _Ctx:
-                __slots__ = (
-                    "url", "scheme", "config", "driver", "session", "results", "detailed",
-                    "save_report", "debug", "logger", "base_plan",
-                    # Faz 19 fix: faz runner'ların ihtiyaç duyduğu ek alanlar
-                    "human_adapter", "_plan_ran", "target", "waf_profile",
-                    "bypass_session", "technologies", "authenticated",
-                    "base_url",
-                    "auth_ctx", "auth",
-                )
-
-                @property
-                def endpoints(self):
-                    return self.results.get("endpoints", [])
-
-                def get(self, key, default=None):
-                    if hasattr(self, key):
-                        return getattr(self, key)
-                    if isinstance(self.config, dict):
-                        return self.config.get(key, default)
-                    return default
-
-            ctx = _Ctx()
-            ctx.url, ctx.scheme, ctx.config, ctx.driver = url, scheme, cfg, driver
-            ctx.target = url  # Faz 19 fix: faz runner'larının beklediği .target alanı
-            ctx.base_url = url  # Fix: base_url olmadan ffuf/feroxbuster/sqlmap/js_analysis atlıyordu
-            ctx.session, ctx.results, ctx.detailed = session, results, detailed
-            ctx.save_report, ctx.debug, ctx.logger = True, debug, logger
-            # Faz 19 fix: human_adapter'ı plan çalışmadan ÖNCE inject et
-            try:
-                ctx.human_adapter = _human_adapter_inst  # None olabilir, sorun değil
-            except (AttributeError, TypeError) as _fix_e:
-                _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
-
-            # [WS3] Inject manual phases for correct reporting
-            manual_plan = [
-                {"id": "discovery", "title": "Keşif", "enabled": True, "visible": True},
-                {"id": "portscan", "title": "Port Taraması", "enabled": True, "visible": True},
-                {"id": "tls", "title": "TLS Analizi", "enabled": True, "visible": True},
-                {"id": "headers", "title": "Güvenlik Başlıkları", "enabled": True, "visible": True},
-                {"id": "crawl", "title": "Gezinme (Crawl)", "enabled": True, "visible": True},
-            ]
-
-            # [WS3] INJECT FIX: Do NOT set base_plan manually.
-            # phases.py provides a complete default plan with functioning runners.
-            # Setting manual_plan without runners caused Discovery to be skipped.
-            # try:
-            #     ctx.base_plan = manual_plan
-            # except Exception:
-            #     pass
-
-            if callable(build_plan):
-                # Get the plan (which might be just offensive if base_plan failed)
-                raw_plan = build_plan(ctx)
-
-                # [WS3] ANTI-GHOST PROTOCOL: Never allow empty plan
-                if not raw_plan:
-                    print("\n[!] UYARI: Otomatik plan oluşturulamadı, acil plan devreye giriyor...")
-                    from websecure.core.phases import (
-                        phase_waf_detect,
-                        phase_discovery,
-                        phase_portscan,
-                        run_reporting_and_integration,
-                    )
-                    raw_plan = [
-                        {"id": "waf_detect", "title": "WAF Tespiti", "runner": phase_waf_detect, "enabled": True},
-                        {"id": "discovery", "title": "Keşif", "runner": phase_discovery, "enabled": True},
-                        {"id": "port_scan", "title": "Port Taraması", "runner": phase_portscan, "enabled": True},
-                        {"id": "reporting", "title": "Raporlama",
-                         "runner": run_reporting_and_integration, "enabled": True},
-                    ]
-
-                # Merge manually if needed
-                plan_map = {p["id"]: p for p in manual_plan}
-                for p in raw_plan:
-                    plan_map[p["id"]] = p
-
-                results["phase_plan"] = list(plan_map.values())
+        if evt == "auth.webdriver_login" and data.get("ok"):
+            print("\n" + "=" * 65)
+            print(" [KILL CAM] SESSION CAPTURED (BROWSER) ")
+            print("=" * 65)
+            print(" [+] Strategy: WebDriver Injection")
+            print(f" [+] Origin:   {url}")
+            print(" [+] Cookies:  Synced to Session")
+            print("=" * 65 + "\n")
+        elif evt == "auth.requests_login" and data.get("ok"):
+            print("\n" + "=" * 65)
+            print(" [KILL CAM] SESSION CAPTURED (API) ")
+            print("=" * 65)
+            print(" [+] Strategy: API/Form Login")
+            print(" [+] Status:   Authorized")
+            print("=" * 65 + "\n")
+        elif evt == "auth.final":
+            if data.get("authenticated"):
+                print("[+] Auth Flow Complete: Authenticated = TRUE")
             else:
-                results["phase_plan"] = manual_plan
+                pass  # Silent failure to allow fallback
 
-            return ctx
+    # Invoke Smart Login with Event Callback
+    if callable(smart_login):
+        print("[*] Akıllı Oturum Yönetimi başlatılıyor (Smart Auth)...")
+        smart_login(session, cfg, driver=driver, base_url=url, debug=debug, event_cb=_on_auth_event)
 
-        ctx = _build_ctx()
-
-        # [WS3] SAFETY CHECK: Localhost Warning
-        _turl = (url or "").lower()
-        if "localhost" in _turl or "127.0.0.1" in _turl:
-            print("\n" + "!" * 60)
-            print(" [DİKKAT] HEDEF LOCALHOST (KENDİ BİLGİSAYARINIZ)")
-            print(" Bu tarama güvenlidir çünkü sadece çalışan servise istek atar.")
-            print(" DOSYA SİSTEMİNİZE VEYA DİĞER PROGRAMLARA ZARAR VERMEZ.")
-            print("!" * 60 + "\n")
-
-        if callable(globals().get("_session_priming")):
-            _session_priming(session, url, cfg)
-
-        # Plan B: Reset false-positive reducer for this scan session
-        if _PLAN_B_AVAILABLE and _FalsePositiveReducer is not None:
-            try:
-                _FalsePositiveReducer.reset_session()
-                _logger.info("[PlanB] FalsePositiveReducer session reset.")
-            except Exception as _fpr_exc:
-                _logger.debug(f"[PlanB] FPR reset error: {_fpr_exc!r}")
-
-        # Soft-404/catch-all baseline cache is per-origin and MUST be cleared per
-        # scan (queue/API/multi-target mode reuses the process) — otherwise a stale
-        # baseline from a previous target would gate the next one.
+    # [WS3] SESSION SCANNER — weak session brute-force + timestamp prediction
+    # Runs on aggressive/safe_full profiles (already wired into phases runner;
+    # this block provides a direct call path for standalone main.py invocations)
+    _prof = (cfg.get("settings") or {}).get("scan_profile")
+    if _prof in ["aggressive", "safe_full"]:
         try:
-            from websecure.core.fp_reducer import SoftNotFoundBaseline as _SNFB
-            _SNFB.reset()
-        except Exception as _snfb_exc:
-            _logger.debug(f"[PlanB] SoftNotFoundBaseline reset error: {_snfb_exc!r}")
-
-        # NOT: istek hızı http.configure_request_rate(cfg) ile (phases.run başında,
-        # profil uygulanmış config'ten) çözülür. Eskiden burada hiçbir tarayıcının
-        # okumadığı bir AdaptiveRateController results'a konup log'a gerçek dışı
-        # "init @ 10 rps" yazılıyordu (settings.rate_limit_rps config-ghost'u).
-
-        # [WS3] ROBUST AUTHENTICATION & SESSION CAPTURE
-        def _on_auth_event(evt: str, data: dict):
-            if not data.get("ok", True) and "final" not in evt:
-                return
-
-            if evt == "auth.webdriver_login" and data.get("ok"):
-                print("\n" + "=" * 65)
-                print(" [KILL CAM] SESSION CAPTURED (BROWSER) ")
-                print("=" * 65)
-                print(" [+] Strategy: WebDriver Injection")
-                print(f" [+] Origin:   {url}")
-                print(" [+] Cookies:  Synced to Session")
-                print("=" * 65 + "\n")
-            elif evt == "auth.requests_login" and data.get("ok"):
-                print("\n" + "=" * 65)
-                print(" [KILL CAM] SESSION CAPTURED (API) ")
-                print("=" * 65)
-                print(" [+] Strategy: API/Form Login")
-                print(" [+] Status:   Authorized")
-                print("=" * 65 + "\n")
-            elif evt == "auth.final":
-                if data.get("authenticated"):
-                    print("[+] Auth Flow Complete: Authenticated = TRUE")
-                else:
-                    pass  # Silent failure to allow fallback
-
-        # Invoke Smart Login with Event Callback
-        if callable(smart_login):
-            print("[*] Akıllı Oturum Yönetimi başlatılıyor (Smart Auth)...")
-            smart_login(session, cfg, driver=driver, base_url=url, debug=debug, event_cb=_on_auth_event)
-
-        # [WS3] SESSION SCANNER — weak session brute-force + timestamp prediction
-        # Runs on aggressive/safe_full profiles (already wired into phases runner;
-        # this block provides a direct call path for standalone main.py invocations)
-        _prof = (cfg.get("settings") or {}).get("scan_profile")
-        if _prof in ["aggressive", "safe_full"]:
-            try:
-                from websecure.scanners.session_scanner import run
-                print("\n[*] Session Scanner Başlatılıyor (Brute Force + Tahmin)...")
-                hunter_res = run(url, session=session, threads=20)
-                if hunter_res:
-                    print(f"[!] DİKKAT: {len(hunter_res)} adet oturum güvenlik bulgusu!")
-                    if callable(globals().get("add_result")):
-                        add_result("vulnerability", {"session_findings": hunter_res})
-            except ImportError:
-                print("[!] Session Scanner modülü yüklenemedi.")
-            except Exception as e:
-                print(f"[!] Session Scanner hatası: {e}")
-
-        _auth = (cfg.get('auth') or {}) if isinstance(cfg, dict) else {}
-        _auto = (_auth.get('auto_signup') or {}) if isinstance(_auth, dict) else {}
-        _assi = (_auth.get('assisted') or {}) if isinstance(_auth, dict) else {}
-
-        if bool(_auto.get('enabled')) and callable(globals().get("run_auto_signup")):
-            if run_auto_signup(session, cfg):
-                print('[Auth] Auto-Signup başarılı.')
-        if bool(_assi.get('enabled')) and callable(globals().get("run_device_code_flow")):
-            if run_device_code_flow(session, cfg):
-                print('[Auth] Device Code ile token alındı.')
-
-        auth_ctx = _build_auth_ctx(session, cfg)
-        try:
-            ctx.auth_ctx = auth_ctx
-            ctx.auth = (cfg.get('auth') or {}) if isinstance(cfg, dict) else {}
-        except (AttributeError, TypeError):
-            pass
-
-        def mark(phase_name, start_t=None):
-            if 'phase_timings' not in results or not isinstance(results.get('phase_timings'), dict):
-                results['phase_timings'] = {}
-            if start_t is None:
-                return time.time()
-            results["phase_timings"][phase_name] = round(time.time() - start_t, 2)
-
-        print("[*] Standart tarama başlatılıyor…")
-
-        # [FIX] Legacy manual block replaced with Unified Plan Runner to ensure all
-        # configured scanners (SSRF, NoSQLi, JWT, etc.) are executed.
-        if callable(run_plan_if_needed):
-            print("[*] Gelismis tarama plani calistiriliyor (Unified Framework)...")
-            run_plan_if_needed(ctx)
-            # Faz 19 fix: _plan_ran'ı ctx'e değil results dict'e yaz
-            # ctx'e de yaz (slot varsa), ancak results dict her zaman paylaşılan referanstır.
-            results["_plan_ran"] = True
-            try:
-                ctx._plan_ran = True
-            except (AttributeError, TypeError) as _fix_e:
-                _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
-        else:
-            print("[!] CRITICAL: run_plan_if_needed fonksiyonu bulunamadi, manuel yedek calistiriliyor...")
-            # Fallback: phases.py:phase_portscan() doğrudan çağrılır
-            print("[•] Port taraması (TCP)…")
-            t = mark("ports")
-            try:
-                from websecure.core.phases import phase_portscan as _pp
-                _pp(ctx)
-            except Exception as _pe:
-                print(f"[PortScan] Fallback hata: {_pe}")
-            mark("ports", t)
-
-            discovery_enrich(url, results, open_ports=results.get("open_ports"), detailed=detailed, debug=debug)
-
-            # ... (minified fallback)
-            if callable(globals().get("run_owasp_and_nuclei")):
-                _safe_call(run_owasp_and_nuclei, url, results, session, config=cfg,
-                           debug=debug, auth_ctx=None, call_timeout=900.0)
-
-        # --- Coverage / Keşif Özeti ---
-        crawled_pages = _as_int(((results.get("crawl_summary") or {}).get("pages") or 0), 0)
-        cd_count = _as_int(results.pop("_content_discovery_count", 0) or 0, 0)
-        total_endpoints = len(set(results.get("endpoints", []) or []))
-        cov = {
-            "crawled_pages": crawled_pages,
-            "crawl_endpoints": _as_int(((results.get("crawl_summary") or {}).get("endpoints") or total_endpoints),
-                                       total_endpoints),
-            "content_discovery_endpoints": cd_count,
-            "total_unique_endpoints": total_endpoints,
-        }
-        results["coverage_summary"] = cov
-        if callable(globals().get("add_result")):
-            add_result("coverage_summary", cov)
-
-        # Plan B (B5): Technology fingerprinting — runs once on base URL before offensive scanning
-        if _PLAN_B_AVAILABLE and _TechFingerprinter is not None:
-            try:
-                _fp = _TechFingerprinter(session)
-                _tech_profile = _fp.fingerprint(url, timeout=10)
-                results["tech_profile"] = {
-                    "url": _tech_profile.url,
-                    "technologies": _tech_profile.technologies,
-                    "cms": _tech_profile.cms,
-                    "language": _tech_profile.language,
-                    "framework": _tech_profile.framework,
-                    "database": _tech_profile.database,
-                    "server": _tech_profile.server,
-                    "waf": _tech_profile.waf,
-                    "sqli_dialects": _tech_profile.sqli_dialects,
-                    "ssti_engines": _tech_profile.ssti_engines,
-                }
+            from websecure.scanners.session_scanner import run
+            print("\n[*] Session Scanner Başlatılıyor (Brute Force + Tahmin)...")
+            hunter_res = run(url, session=session, threads=20)
+            if hunter_res:
+                print(f"[!] DİKKAT: {len(hunter_res)} adet oturum güvenlik bulgusu!")
                 if callable(globals().get("add_result")):
-                    add_result("tech_profile", results["tech_profile"])
-                _logger.info(
-                    f"[PlanB/B5] Tech: {_tech_profile.top_technologies(3)} | "
-                    f"SQLi: {_tech_profile.sqli_dialects} | "
-                    f"SSTI: {_tech_profile.ssti_engines}"
-                )
-                print(
-                    f"[B5] Tech fingerprint: {', '.join(_tech_profile.top_technologies(3))}"
-                    + (f" | WAF: {_tech_profile.waf}" if _tech_profile.waf else "")
-                )
-            except Exception as _fp_exc:
-                _logger.debug(f"[PlanB] TechFingerprinter error: {_fp_exc!r}")
+                    add_result("vulnerability", {"session_findings": hunter_res})
+        except ImportError:
+            print("[!] Session Scanner modülü yüklenemedi.")
+        except Exception as e:
+            print(f"[!] Session Scanner hatası: {e}")
 
-        endpoints = list(results.get("endpoints", [])) or [url]
+    _auth = (cfg.get('auth') or {}) if isinstance(cfg, dict) else {}
+    _auto = (_auth.get('auto_signup') or {}) if isinstance(_auth, dict) else {}
+    _assi = (_auth.get('assisted') or {}) if isinstance(_auth, dict) else {}
 
-        # Defense-in-depth: crawler artefaktı çöp URL'leri (özyinelemeli urljoin,
-        # /[pagePath] route-şablonları, %5c kaçışları) enjeksiyon havuzuna sokma —
-        # ingestion'da elenmiş olmalı ama burada da süz ki Tor üzerinde boşa
-        # istek/zaman harcanmasın. Hepsi çöpse url'e düş (boş bırakma).
+    if bool(_auto.get('enabled')) and callable(globals().get("run_auto_signup")):
+        if run_auto_signup(session, cfg):
+            print('[Auth] Auto-Signup başarılı.')
+    if bool(_assi.get('enabled')) and callable(globals().get("run_device_code_flow")):
+        if run_device_code_flow(session, cfg):
+            print('[Auth] Device Code ile token alındı.')
+
+    auth_ctx = _build_auth_ctx(session, cfg)
+    try:
+        ctx.auth_ctx = auth_ctx
+        ctx.auth = (cfg.get('auth') or {}) if isinstance(cfg, dict) else {}
+    except (AttributeError, TypeError):
+        pass
+
+    def mark(phase_name, start_t=None):
+        if 'phase_timings' not in results or not isinstance(results.get('phase_timings'), dict):
+            results['phase_timings'] = {}
+        if start_t is None:
+            return time.time()
+        results["phase_timings"][phase_name] = round(time.time() - start_t, 2)
+
+    print("[*] Standart tarama başlatılıyor…")
+
+    # [FIX] Legacy manual block replaced with Unified Plan Runner to ensure all
+    # configured scanners (SSRF, NoSQLi, JWT, etc.) are executed.
+    if callable(run_plan_if_needed):
+        print("[*] Gelismis tarama plani calistiriliyor (Unified Framework)...")
+        run_plan_if_needed(ctx)
+        # Faz 19 fix: _plan_ran'ı ctx'e değil results dict'e yaz
+        # ctx'e de yaz (slot varsa), ancak results dict her zaman paylaşılan referanstır.
+        results["_plan_ran"] = True
         try:
-            from websecure.core.utils import is_junk_url as _is_junk, is_streaming_endpoint as _is_stream
-            # Çöp (crawler-artefaktı) + socket.io/SSE/long-poll transport uçları
-            # enjeksiyon havuzundan çıkar: ikincisi payload yansıtmaz, Tor'da ~45s
-            # asılı kalır (verim sıfır). ws_fuzz socket.io'yu kendi keşfedip test eder.
-            _clean_eps = [e for e in endpoints if not _is_junk(e) and not _is_stream(e)]
-            if _clean_eps:
-                if len(_clean_eps) != len(endpoints):
-                    _logger.info(
-                        "[main] %d çöp/stream endpoint enjeksiyon havuzundan elendi (%d→%d)",
-                        len(endpoints) - len(_clean_eps), len(endpoints), len(_clean_eps)
-                    )
-                endpoints = _clean_eps
-        except Exception as _je:
-            _logger.debug(f"[main] is_junk_url/stream filtresi atlandı: {_je!r}")
+            ctx._plan_ran = True
+        except (AttributeError, TypeError) as _fix_e:
+            _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
+    else:
+        print("[!] CRITICAL: run_plan_if_needed fonksiyonu bulunamadi, manuel yedek calistiriliyor...")
+        # Fallback: phases.py:phase_portscan() doğrudan çağrılır
+        print("[•] Port taraması (TCP)…")
+        t = mark("ports")
+        try:
+            from websecure.core.phases import phase_portscan as _pp
+            _pp(ctx)
+        except Exception as _pe:
+            print(f"[PortScan] Fallback hata: {_pe}")
+        mark("ports", t)
 
-        # Plan B (B8): Smart endpoint prioritization — re-rank after crawl
-        if _PLAN_B_AVAILABLE and _EndpointPrioritizer is not None and len(endpoints) > 1:
-            try:
-                # Fix 5: Build method_map from forms_meta so POST endpoints score higher
-                _method_map: dict[str, list] = {}
-                for _fm in results.get("forms_meta", []) or []:
-                    _fm_action = _fm.get("action") or ""
-                    _fm_method = (_fm.get("method") or "GET").upper()
-                    if _fm_action and _fm_method != "GET":
-                        _method_map.setdefault(_fm_action, []).append(_fm_method)
+        discovery_enrich(url, results, open_ports=results.get("open_ports"), detailed=detailed, debug=debug)
 
-                _prioritizer = _EndpointPrioritizer()
-                _ranked = _prioritizer.rank(endpoints, method_map=_method_map)
-                # Re-order endpoints: critical/high first
-                _grouped = _prioritizer.group_by_priority(_ranked)
-                _ordered_eps = (
-                    [e.url for e in _grouped["critical"]]
-                    + [e.url for e in _grouped["high"]]
-                    + [e.url for e in _grouped["medium"]]
-                    + [e.url for e in _grouped["low"]]
-                )
-                # Preserve any endpoints not ranked (e.g. no params)
-                _seen_set = set(_ordered_eps)
-                _ordered_eps += [u for u in endpoints if u not in _seen_set]
-                endpoints = _ordered_eps
-                results["endpoint_priority_summary"] = {
-                    "critical": len(_grouped["critical"]),
-                    "high": len(_grouped["high"]),
-                    "medium": len(_grouped["medium"]),
-                    "low": len(_grouped["low"]),
-                    "total": len(_ranked),
-                }
-                _logger.info(
-                    f"[PlanB/B8] Prioritized {len(_ranked)} endpoints: "
-                    f"critical={len(_grouped['critical'])} high={len(_grouped['high'])}"
-                )
-                print(
-                    f"[B8] Endpoint priority: critical={len(_grouped['critical'])} "
-                    f"high={len(_grouped['high'])} medium={len(_grouped['medium'])}"
-                )
-            except Exception as _ep_exc:
-                _logger.debug(f"[PlanB] EndpointPrioritizer error: {_ep_exc!r}")
+        # ... (minified fallback)
+        if callable(globals().get("run_owasp_and_nuclei")):
+            _safe_call(run_owasp_and_nuclei, url, results, session, config=cfg,
+                       debug=debug, auth_ctx=None, call_timeout=900.0)
 
-        # Enjeksiyon/fuzz hedef listesi: STATIK asset'leri (.js/.css/.png/.woff…)
-        # ele. Static chunk dosyaları query param işlemez; bunları SQLi/XSS/OAST/
-        # SSRF/fuzz'a sokmak yalnız zaman kaybı (logda ~7 dk boşa static .js
-        # fuzzing: 962-…js?q=, .js?redirect= …). Keşif/coverage için tam 'endpoints'
-        # korunur; YALNIZ enjeksiyon döngüleri _inj_endpoints kullanır.
-        _inj_endpoints = [u for u in endpoints
-                          if isinstance(u, str) and not is_static_asset(u)]
-        if not _inj_endpoints:
-            _inj_endpoints = list(endpoints)  # tümü static ise enjeksiyonu boş bırakma
-        _n_static = len(endpoints) - len(_inj_endpoints)
-        if _n_static > 0:
-            _logger.info(f"[fuzz] {_n_static} statik asset enjeksiyon listesinden elendi "
-                         f"({len(_inj_endpoints)} enjekte edilebilir hedef)")
+    # --- Coverage / Keşif Özeti ---
+    crawled_pages = _as_int(((results.get("crawl_summary") or {}).get("pages") or 0), 0)
+    cd_count = _as_int(results.pop("_content_discovery_count", 0) or 0, 0)
+    total_endpoints = len(set(results.get("endpoints", []) or []))
+    cov = {
+        "crawled_pages": crawled_pages,
+        "crawl_endpoints": _as_int(((results.get("crawl_summary") or {}).get("endpoints") or total_endpoints),
+                                   total_endpoints),
+        "content_discovery_endpoints": cd_count,
+        "total_unique_endpoints": total_endpoints,
+    }
+    results["coverage_summary"] = cov
+    if callable(globals().get("add_result")):
+        add_result("coverage_summary", cov)
 
-        crawled_pf_items = [{"url": u, "method": "GET", "params": {"query": {}, "body": {}, "json": {}}} for u in
-                            endpoints]
-        discovered = discover_params_from_crawl(crawled_pf_items) if callable(
-            globals().get("discover_params_from_crawl")) else {"query": [], "body": [], "json": []}
-
-        def _normalize_discovered(x):
-            keys = ("query", "body", "json", "headers", "cookies", "path")
-            out = {k: [] for k in keys}
-            if isinstance(x, dict):
-                for k in keys:
-                    v = x.get(k, [])
-                    if isinstance(v, (list, tuple)):
-                        out[k] = list(v)
-                    elif isinstance(v, set):
-                        out[k] = list(v)
-                    elif v is None:
-                        out[k] = []
-                    else:
-                        out[k] = [v]
-                return out
-            if isinstance(x, (set, list, tuple)):
-                out["query"] = list(x)
-                return out
-            return out
-
-        discovered_map = _normalize_discovered(discovered)
-        discovered = discovered_map
-        extra_names = set()
-        if callable(globals().get("guess_additional_params")):
-            extra_names = set(guess_additional_params(discovered_map, extra_words=list(
-                ((cfg.get("fuzz") or {}).get("extra_words") or []))))
-
-        _names = []
-        for _k in ("query", "body", "json", "headers", "cookies", "path"):
-            _v = discovered_map.get(_k, []) if isinstance(discovered_map, dict) else []
-            if isinstance(_v, (list, tuple, set)):
-                _names.extend(list(_v))
-        discovered_names_for_fuzz = set(str(x) for x in _names) | set(extra_names)
-        fuzz_cfg = (cfg.get("fuzz") or {})
-        fuzz_limits = {
-            "per_param": _as_int(fuzz_cfg.get("per_param", 6), 6),
-            "max_total": _as_int(fuzz_cfg.get("max_total", 250), 250),
-            "rate_ms": _as_int(fuzz_cfg.get("rate_ms", 0), 0),
-            "stop_on_high": bool(fuzz_cfg.get("stop_on_high", False)),
-            "backoff_factor": float((fuzz_cfg.get("rate_limit") or {}).get("backoff_factor", 2.0)) if isinstance(
-                fuzz_cfg.get("rate_limit"), dict) else 2.0,
-            "max_rate_ms": _as_int((fuzz_cfg.get("rate_limit") or {}).get("max_rate_ms", 2000), 2000) if isinstance(
-                fuzz_cfg.get("rate_limit"), dict) else 2000,
-            "max_consecutive_429": _as_int((fuzz_cfg.get("rate_limit") or {}).get("max_consecutive_429", 6),
-                                           6) if isinstance(fuzz_cfg.get("rate_limit"), dict) else 6,
-            "jitter_ms": _as_int((fuzz_cfg.get("rate_limit") or {}).get("jitter_ms", 0), 0) if isinstance(
-                fuzz_cfg.get("rate_limit"), dict) else 0,
-            "proxy": (current_identity(cfg).get("proxy_url") if callable(
-                globals().get("current_identity")) and current_identity(cfg) else None),
-        }
-
-        crawl_cfg = (cfg.get("crawler") or {}) if isinstance(cfg, dict) else {}
-
-        # Legacy stand-alone crawl. The Unified plan (run_plan_if_needed) ALREADY
-        # performs full discovery (Katana + CrawlerOrchestrator + WebCrawler via
-        # _runner_discovery), so re-running a 1000-page WebCrawler here is pure
-        # duplicate work. Worse: it is launched through _safe_call(timeout=600s),
-        # which ORPHANS the crawler thread on timeout — on a large site over Tor
-        # it then kept crawling for ~4h AFTER the scan had already reported done
-        # and printed the "press Enter to exit" prompt (salesforce.com Tor run).
-        # Run it ONLY as a fallback when the plan did not run.
-        _legacy_crawl = not (results.get("_plan_ran", False) or getattr(ctx, "_plan_ran", False))
-
-        # Static crawler via WebCrawler if available
-        if _legacy_crawl and 'WebCrawler' in globals() and callable(globals().get("WebCrawler")) and callable(
-                globals().get("CrawlerConfig")):
-            wc = WebCrawler(
-                session,
-                url,
-                driver=driver,
-                config=CrawlerConfig(
-                    max_depth=_as_int(crawl_cfg.get("max_depth", 4), 4),
-                    max_pages=_as_int(crawl_cfg.get("max_pages", 1000), 1000),
-                    timeout_http=_as_int(crawl_cfg.get("timeout_http", 12), 12),
-                    strict_same_origin=bool(crawl_cfg.get("strict_same_origin", True)),
-                    ignore_robots=bool(crawl_cfg.get("ignore_robots", False)),
-                ),
-                debug=debug,
+    # Plan B (B5): Technology fingerprinting — runs once on base URL before offensive scanning
+    if _PLAN_B_AVAILABLE and _TechFingerprinter is not None:
+        try:
+            _fp = _TechFingerprinter(session)
+            _tech_profile = _fp.fingerprint(url, timeout=10)
+            results["tech_profile"] = {
+                "url": _tech_profile.url,
+                "technologies": _tech_profile.technologies,
+                "cms": _tech_profile.cms,
+                "language": _tech_profile.language,
+                "framework": _tech_profile.framework,
+                "database": _tech_profile.database,
+                "server": _tech_profile.server,
+                "waf": _tech_profile.waf,
+                "sqli_dialects": _tech_profile.sqli_dialects,
+                "ssti_engines": _tech_profile.ssti_engines,
+            }
+            if callable(globals().get("add_result")):
+                add_result("tech_profile", results["tech_profile"])
+            _logger.info(
+                f"[PlanB/B5] Tech: {_tech_profile.top_technologies(3)} | "
+                f"SQLi: {_tech_profile.sqli_dialects} | "
+                f"SSTI: {_tech_profile.ssti_engines}"
             )
-            ok_wc, cout = _safe_call(wc.start, call_timeout=600.0)
-            if ok_wc and isinstance(cout, dict):
-                new_eps = list(set((cout.get("endpoints") or [])))
+            print(
+                f"[B5] Tech fingerprint: {', '.join(_tech_profile.top_technologies(3))}"
+                + (f" | WAF: {_tech_profile.waf}" if _tech_profile.waf else "")
+            )
+        except Exception as _fp_exc:
+            _logger.debug(f"[PlanB] TechFingerprinter error: {_fp_exc!r}")
+
+    endpoints = list(results.get("endpoints", [])) or [url]
+
+    # Defense-in-depth: crawler artefaktı çöp URL'leri (özyinelemeli urljoin,
+    # /[pagePath] route-şablonları, %5c kaçışları) enjeksiyon havuzuna sokma —
+    # ingestion'da elenmiş olmalı ama burada da süz ki Tor üzerinde boşa
+    # istek/zaman harcanmasın. Hepsi çöpse url'e düş (boş bırakma).
+    try:
+        from websecure.core.utils import is_junk_url as _is_junk, is_streaming_endpoint as _is_stream
+        # Çöp (crawler-artefaktı) + socket.io/SSE/long-poll transport uçları
+        # enjeksiyon havuzundan çıkar: ikincisi payload yansıtmaz, Tor'da ~45s
+        # asılı kalır (verim sıfır). ws_fuzz socket.io'yu kendi keşfedip test eder.
+        _clean_eps = [e for e in endpoints if not _is_junk(e) and not _is_stream(e)]
+        if _clean_eps:
+            if len(_clean_eps) != len(endpoints):
+                _logger.info(
+                    "[main] %d çöp/stream endpoint enjeksiyon havuzundan elendi (%d→%d)",
+                    len(endpoints) - len(_clean_eps), len(endpoints), len(_clean_eps)
+                )
+            endpoints = _clean_eps
+    except Exception as _je:
+        _logger.debug(f"[main] is_junk_url/stream filtresi atlandı: {_je!r}")
+
+    # Plan B (B8): Smart endpoint prioritization — re-rank after crawl
+    if _PLAN_B_AVAILABLE and _EndpointPrioritizer is not None and len(endpoints) > 1:
+        try:
+            # Fix 5: Build method_map from forms_meta so POST endpoints score higher
+            _method_map: dict[str, list] = {}
+            for _fm in results.get("forms_meta", []) or []:
+                _fm_action = _fm.get("action") or ""
+                _fm_method = (_fm.get("method") or "GET").upper()
+                if _fm_action and _fm_method != "GET":
+                    _method_map.setdefault(_fm_action, []).append(_fm_method)
+
+            _prioritizer = _EndpointPrioritizer()
+            _ranked = _prioritizer.rank(endpoints, method_map=_method_map)
+            # Re-order endpoints: critical/high first
+            _grouped = _prioritizer.group_by_priority(_ranked)
+            _ordered_eps = (
+                [e.url for e in _grouped["critical"]]
+                + [e.url for e in _grouped["high"]]
+                + [e.url for e in _grouped["medium"]]
+                + [e.url for e in _grouped["low"]]
+            )
+            # Preserve any endpoints not ranked (e.g. no params)
+            _seen_set = set(_ordered_eps)
+            _ordered_eps += [u for u in endpoints if u not in _seen_set]
+            endpoints = _ordered_eps
+            results["endpoint_priority_summary"] = {
+                "critical": len(_grouped["critical"]),
+                "high": len(_grouped["high"]),
+                "medium": len(_grouped["medium"]),
+                "low": len(_grouped["low"]),
+                "total": len(_ranked),
+            }
+            _logger.info(
+                f"[PlanB/B8] Prioritized {len(_ranked)} endpoints: "
+                f"critical={len(_grouped['critical'])} high={len(_grouped['high'])}"
+            )
+            print(
+                f"[B8] Endpoint priority: critical={len(_grouped['critical'])} "
+                f"high={len(_grouped['high'])} medium={len(_grouped['medium'])}"
+            )
+        except Exception as _ep_exc:
+            _logger.debug(f"[PlanB] EndpointPrioritizer error: {_ep_exc!r}")
+
+    # Enjeksiyon/fuzz hedef listesi: STATIK asset'leri (.js/.css/.png/.woff…)
+    # ele. Static chunk dosyaları query param işlemez; bunları SQLi/XSS/OAST/
+    # SSRF/fuzz'a sokmak yalnız zaman kaybı (logda ~7 dk boşa static .js
+    # fuzzing: 962-…js?q=, .js?redirect= …). Keşif/coverage için tam 'endpoints'
+    # korunur; YALNIZ enjeksiyon döngüleri _inj_endpoints kullanır.
+    _inj_endpoints = [u for u in endpoints
+                      if isinstance(u, str) and not is_static_asset(u)]
+    if not _inj_endpoints:
+        _inj_endpoints = list(endpoints)  # tümü static ise enjeksiyonu boş bırakma
+    _n_static = len(endpoints) - len(_inj_endpoints)
+    if _n_static > 0:
+        _logger.info(f"[fuzz] {_n_static} statik asset enjeksiyon listesinden elendi "
+                     f"({len(_inj_endpoints)} enjekte edilebilir hedef)")
+
+    crawled_pf_items = [{"url": u, "method": "GET", "params": {"query": {}, "body": {}, "json": {}}} for u in
+                        endpoints]
+    discovered = discover_params_from_crawl(crawled_pf_items) if callable(
+        globals().get("discover_params_from_crawl")) else {"query": [], "body": [], "json": []}
+
+    def _normalize_discovered(x):
+        keys = ("query", "body", "json", "headers", "cookies", "path")
+        out = {k: [] for k in keys}
+        if isinstance(x, dict):
+            for k in keys:
+                v = x.get(k, [])
+                if isinstance(v, (list, tuple)):
+                    out[k] = list(v)
+                elif isinstance(v, set):
+                    out[k] = list(v)
+                elif v is None:
+                    out[k] = []
+                else:
+                    out[k] = [v]
+            return out
+        if isinstance(x, (set, list, tuple)):
+            out["query"] = list(x)
+            return out
+        return out
+
+    discovered_map = _normalize_discovered(discovered)
+    discovered = discovered_map
+    extra_names = set()
+    if callable(globals().get("guess_additional_params")):
+        extra_names = set(guess_additional_params(discovered_map, extra_words=list(
+            ((cfg.get("fuzz") or {}).get("extra_words") or []))))
+
+    _names = []
+    for _k in ("query", "body", "json", "headers", "cookies", "path"):
+        _v = discovered_map.get(_k, []) if isinstance(discovered_map, dict) else []
+        if isinstance(_v, (list, tuple, set)):
+            _names.extend(list(_v))
+    discovered_names_for_fuzz = set(str(x) for x in _names) | set(extra_names)
+    fuzz_cfg = (cfg.get("fuzz") or {})
+    fuzz_limits = {
+        "per_param": _as_int(fuzz_cfg.get("per_param", 6), 6),
+        "max_total": _as_int(fuzz_cfg.get("max_total", 250), 250),
+        "rate_ms": _as_int(fuzz_cfg.get("rate_ms", 0), 0),
+        "stop_on_high": bool(fuzz_cfg.get("stop_on_high", False)),
+        "backoff_factor": float((fuzz_cfg.get("rate_limit") or {}).get("backoff_factor", 2.0)) if isinstance(
+            fuzz_cfg.get("rate_limit"), dict) else 2.0,
+        "max_rate_ms": _as_int((fuzz_cfg.get("rate_limit") or {}).get("max_rate_ms", 2000), 2000) if isinstance(
+            fuzz_cfg.get("rate_limit"), dict) else 2000,
+        "max_consecutive_429": _as_int((fuzz_cfg.get("rate_limit") or {}).get("max_consecutive_429", 6),
+                                       6) if isinstance(fuzz_cfg.get("rate_limit"), dict) else 6,
+        "jitter_ms": _as_int((fuzz_cfg.get("rate_limit") or {}).get("jitter_ms", 0), 0) if isinstance(
+            fuzz_cfg.get("rate_limit"), dict) else 0,
+        "proxy": (current_identity(cfg).get("proxy_url") if callable(
+            globals().get("current_identity")) and current_identity(cfg) else None),
+    }
+
+    crawl_cfg = (cfg.get("crawler") or {}) if isinstance(cfg, dict) else {}
+
+    # Legacy stand-alone crawl. The Unified plan (run_plan_if_needed) ALREADY
+    # performs full discovery (Katana + CrawlerOrchestrator + WebCrawler via
+    # _runner_discovery), so re-running a 1000-page WebCrawler here is pure
+    # duplicate work. Worse: it is launched through _safe_call(timeout=600s),
+    # which ORPHANS the crawler thread on timeout — on a large site over Tor
+    # it then kept crawling for ~4h AFTER the scan had already reported done
+    # and printed the "press Enter to exit" prompt (salesforce.com Tor run).
+    # Run it ONLY as a fallback when the plan did not run.
+    _legacy_crawl = not (results.get("_plan_ran", False) or getattr(ctx, "_plan_ran", False))
+
+    # Static crawler via WebCrawler if available
+    if _legacy_crawl and 'WebCrawler' in globals() and callable(globals().get("WebCrawler")) and callable(
+            globals().get("CrawlerConfig")):
+        wc = WebCrawler(
+            session,
+            url,
+            driver=driver,
+            config=CrawlerConfig(
+                max_depth=_as_int(crawl_cfg.get("max_depth", 4), 4),
+                max_pages=_as_int(crawl_cfg.get("max_pages", 1000), 1000),
+                timeout_http=_as_int(crawl_cfg.get("timeout_http", 12), 12),
+                strict_same_origin=bool(crawl_cfg.get("strict_same_origin", True)),
+                ignore_robots=bool(crawl_cfg.get("ignore_robots", False)),
+            ),
+            debug=debug,
+        )
+        ok_wc, cout = _safe_call(wc.start, call_timeout=600.0)
+        if ok_wc and isinstance(cout, dict):
+            new_eps = list(set((cout.get("endpoints") or [])))
+            endpoints.extend([u for u in new_eps if u not in endpoints])
+            if callable(globals().get("add_result")):
+                add_result("crawl", {"static": {"new": len(new_eps)}})
+        elif not ok_wc and callable(globals().get("add_result")):
+            add_result("errors", {"stage": "crawl_static", "error": str(cout)})
+
+    if _legacy_crawl and bool(crawl_cfg.get("browser_js_discovery", True)) and callable(globals().get("discover_dynamic_endpoints")):
+        ok_dyn, res = _safe_call(
+            discover_dynamic_endpoints,
+            url,
+            headless=bool(crawl_cfg.get("headless", True)),
+            timeout_ms=_as_int(crawl_cfg.get("browser_timeout_ms", 15000), 15000),
+            max_pages=_as_int(crawl_cfg.get("browser_max_pages", 200), 200),
+            record_dir=crawl_cfg.get("record_dir"),
+            prefer=str(crawl_cfg.get("browser_prefer", "playwright")),
+            return_artifacts=True,
+            call_timeout=900.0,
+        )
+        if ok_dyn:
+            eps, artifacts = (res or ([], []))
+            if eps:
+                new_eps = [e.get("url") if isinstance(e, dict) else e for e in (eps or [])]
+                new_eps = [u for u in new_eps if isinstance(u, str)]
                 endpoints.extend([u for u in new_eps if u not in endpoints])
                 if callable(globals().get("add_result")):
-                    add_result("crawl", {"static": {"new": len(new_eps)}})
-            elif not ok_wc and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "crawl_static", "error": str(cout)})
-
-        if _legacy_crawl and bool(crawl_cfg.get("browser_js_discovery", True)) and callable(globals().get("discover_dynamic_endpoints")):
-            ok_dyn, res = _safe_call(
-                discover_dynamic_endpoints,
-                url,
-                headless=bool(crawl_cfg.get("headless", True)),
-                timeout_ms=_as_int(crawl_cfg.get("browser_timeout_ms", 15000), 15000),
-                max_pages=_as_int(crawl_cfg.get("browser_max_pages", 200), 200),
-                record_dir=crawl_cfg.get("record_dir"),
-                prefer=str(crawl_cfg.get("browser_prefer", "playwright")),
-                return_artifacts=True,
-                call_timeout=900.0,
-            )
-            if ok_dyn:
-                eps, artifacts = (res or ([], []))
-                if eps:
-                    new_eps = [e.get("url") if isinstance(e, dict) else e for e in (eps or [])]
-                    new_eps = [u for u in new_eps if isinstance(u, str)]
-                    endpoints.extend([u for u in new_eps if u not in endpoints])
-                    if callable(globals().get("add_result")):
-                        add_result("crawl", {"browser": {"new": len(new_eps)}})
-                if artifacts and callable(globals().get("add_result")):
-                    add_result("artifacts", {"browser": artifacts})
-            else:
-                if callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "crawl_browser", "error": str(res)})
-
-        print("[•] SSRF/XXE sezgisel kontroller…")
-        t = mark("ssrf_xxe")
-        if callable(globals().get("ssrf_xxe_scan")):
-            # B1 FIX: ssrf_xxe_scan = run_ssrf_xxe_scan(ctx, oast_cfg=None, **kwargs).
-            # `ctx` ZORUNLU positional ve scanner session/endpoints/results/config'i
-            # ctx'ten okur. Eskiden kw'de ctx YOKTU → _kw_filter yalnız `oast_cfg`'yi
-            # eşliyor, çağrı run_ssrf_xxe_scan(oast_cfg=...) oluyordu → her seferinde
-            # "missing 1 required positional argument: 'ctx'" ile çöküyordu (ssrf_xxe
-            # fazı 0.0s — hiç çalışmadı). ctx'i kw'ye ekle; eski imza için pozisyonel
-            # ctx fallback'i de düzeltildi (önceki fallback session'ı ctx sanıyordu).
-            kw = dict(ctx=ctx, session=session, endpoints=_inj_endpoints[:40], oast_cfg=oast_cfg,
-                      results=results, debug=debug, auth_ctx=auth_ctx)
-            fk = _kw_filter(ssrf_xxe_scan, **kw)
-            if "ctx" not in fk:
-                ok_ssrf, res_ssrf = _safe_call(ssrf_xxe_scan, ctx, oast_cfg, call_timeout=900.0)
-            else:
-                ok_ssrf, res_ssrf = _safe_call(ssrf_xxe_scan, **fk, call_timeout=900.0)
-            if not ok_ssrf and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "ssrf_xxe", "error": str(res_ssrf)})
+                    add_result("crawl", {"browser": {"new": len(new_eps)}})
+            if artifacts and callable(globals().get("add_result")):
+                add_result("artifacts", {"browser": artifacts})
         else:
             if callable(globals().get("add_result")):
-                add_result("errors", {"stage": "ssrf_xxe", "error": "module_missing"})
-        mark("ssrf_xxe", t)
+                add_result("errors", {"stage": "crawl_browser", "error": str(res)})
 
-        gql_eps = [u for u in endpoints if isinstance(u, str) and ("/graphql" in u.lower())]
-        gql_cfg = (cfg.get("graphql") or {})
-        cfg_eps = list(gql_cfg.get("endpoints") or [])
-        all_gql_eps = list(dict.fromkeys((gql_eps or []) + cfg_eps))
-
-        if all_gql_eps:
-            print("[•] GraphQL RPC testleri…")
-            t = mark("graphql")
-            _gql_func = globals().get("graphql_scan")
-            if callable(_gql_func):
-                base_kw = dict(
-                    session=session,
-                    endpoints=all_gql_eps[:10],
-                    results=results,
-                    debug=debug,
-                    base_url=url,
-                    verify=bool(cfg.get('tls_verify', True)),
-                    timeout=int((cfg.get('graphql') or {}).get('timeout', 20)),
-                )
-                fkw = _kw_filter(_gql_func, **base_kw)
-
-                ok_gql, err_or_none = _safe_call(_gql_func, **fkw,
-                                                 call_timeout=900.0) if fkw else _safe_call(
-                    _gql_func, session, all_gql_eps[:10], results, call_timeout=900.0
-                )
-                if not ok_gql and callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "graphql", "error": str(err_or_none)})
-            else:
-                if callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "graphql", "error": "module_missing"})
-            mark("graphql", t)
-
-            if bool(gql_cfg.get("deep", True)):
-                print("[•] GraphQL derin saldırı testleri…")
-                t = mark("graphql_deep")
-                _gql_att_func = globals().get("graphql_attack_scan")
-                if callable(_gql_att_func):
-                    deep_kw = dict(session=session, endpoints=all_gql_eps[:10], results=results, debug=debug,
-                                   config=cfg)
-                    fkw = _kw_filter(_gql_att_func, **deep_kw)
-                    ok_gqa, err_or_none = _safe_call(_gql_att_func, **fkw,
-                                                     call_timeout=900.0) if fkw else _safe_call(
-                        _gql_att_func, session, all_gql_eps[:10], results, call_timeout=900.0
-                    )
-                    if not ok_gqa and callable(globals().get("add_result")):
-                        add_result("errors", {"stage": "graphql_deep", "error": str(err_or_none)})
-                else:
-                    if callable(globals().get("add_result")):
-                        add_result("errors", {"stage": "graphql_deep", "error": "module_missing"})
-                mark("graphql_deep", t)
-
-        upload_eps = []
-        for fm in results.get("forms_meta", []):
-            if any(inp.get("type") == "file" for inp in (fm.get("inputs") or [])):
-                upload_eps.append(fm.get("action") or fm.get("page"))
-        upload_eps = list(dict.fromkeys([u for u in upload_eps if u]))
-        # File-Upload
-        if upload_eps and callable(globals().get("file_upload_scan")):
-            print("[•] Dosya yükleme testleri…")
-            t = mark("file_upload")
-            ok_fu, err_or_none = _safe_call(
-                file_upload_scan,
-                session, upload_eps[:15], results,
-                debug=debug, base_url=url,
-                call_timeout=900.0
-            )
-            if not ok_fu and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "file_upload", "error": str(err_or_none)})
-            mark("file_upload", t)
-
-        # [Fix] Fallback: If no endpoints found, force base URL to ensure offensive phase runs
-        if not results.get("endpoints"):
-            print("[WARN] Keşif başarısız (0 endpoints). Base URL ile saldırı zorlanıyor.")
-            results.setdefault("endpoints", []).append(url)
-
-        # Construct Context for flow_runner compatibility
-        class Context:
-            pass
-        ctx = Context()
-        ctx.config = cfg
-        ctx.session = session
-        ctx.results = (locals().get("results") or {})  # Capture local results
-        # Sync results from discovery
-        if "discovery" not in ctx.results and "discovered" in locals():
-            ctx.results["discovery"] = locals().get("discovered")
-        ctx.debug = debug
-        ctx.target = url  # Use 'url' variable which represents the verified target
-        ctx.base_url = url  # Fix: base_url olmadan ffuf/feroxbuster/sqlmap/js_analysis atlıyordu
-        ctx.url = url
-
-        # Faz 19 fix: human_adapter'ı ikinci ctx'e de plan öncesi inject et
-        if _human_adapter_inst is not None:
-            try:
-                ctx.human_adapter = _human_adapter_inst
-            except (AttributeError, TypeError) as _fix_e:
-                _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
-
-        # [Fix] Direct Phase Execution — only runs if first call at line ~1911 did NOT execute
-        # Faz 19 fix: _plan_ran kontrolü results dict üzerinden yapılır (ctx nesne değiştiğinden)
-        if not results.get("_plan_ran", False) and not getattr(ctx, "_plan_ran", False):
-            print("[•] Faz planı çalıştırılıyor…")
-            t = mark("phase_plan")
-            _safe_call(run_plan_if_needed, ctx, call_timeout=None)  # No timeout for full plan
-            mark("phase_plan", t)
-            results["_plan_ran"] = True
-            try:
-                ctx._plan_ran = True
-            except (AttributeError, TypeError) as _fix_e:
-                _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
+    print("[•] SSRF/XXE sezgisel kontroller…")
+    t = mark("ssrf_xxe")
+    if callable(globals().get("ssrf_xxe_scan")):
+        # B1 FIX: ssrf_xxe_scan = run_ssrf_xxe_scan(ctx, oast_cfg=None, **kwargs).
+        # `ctx` ZORUNLU positional ve scanner session/endpoints/results/config'i
+        # ctx'ten okur. Eskiden kw'de ctx YOKTU → _kw_filter yalnız `oast_cfg`'yi
+        # eşliyor, çağrı run_ssrf_xxe_scan(oast_cfg=...) oluyordu → her seferinde
+        # "missing 1 required positional argument: 'ctx'" ile çöküyordu (ssrf_xxe
+        # fazı 0.0s — hiç çalışmadı). ctx'i kw'ye ekle; eski imza için pozisyonel
+        # ctx fallback'i de düzeltildi (önceki fallback session'ı ctx sanıyordu).
+        kw = dict(ctx=ctx, session=session, endpoints=_inj_endpoints[:40], oast_cfg=oast_cfg,
+                  results=results, debug=debug, auth_ctx=auth_ctx)
+        fk = _kw_filter(ssrf_xxe_scan, **kw)
+        if "ctx" not in fk:
+            ok_ssrf, res_ssrf = _safe_call(ssrf_xxe_scan, ctx, oast_cfg, call_timeout=900.0)
         else:
-            _logger.debug("[main] Faz planı zaten çalıştırıldı, ikinci çağrı atlandı.")
+            ok_ssrf, res_ssrf = _safe_call(ssrf_xxe_scan, **fk, call_timeout=900.0)
+        if not ok_ssrf and callable(globals().get("add_result")):
+            add_result("errors", {"stage": "ssrf_xxe", "error": str(res_ssrf)})
+    else:
+        if callable(globals().get("add_result")):
+            add_result("errors", {"stage": "ssrf_xxe", "error": "module_missing"})
+    mark("ssrf_xxe", t)
 
-        # --- Exploit Orchestrator (exploitation.enabled=true ise) ---
-        _exploit_cfg = (cfg.get("exploitation") or {}) if isinstance(cfg, dict) else {}
-        if _exploit_cfg.get("enabled", True) is not False:
-            print("[•] Exploit Orchestrator: bulgular zincire alınıyor…")
-            try:
-                from websecure.core.exploit_orchestrator import exploit_from_results as _exploit_fr  # noqa: PLC0415
-                _exp_findings: list = []
-                for _k, _lst in get_bucket_results().items():
-                    if isinstance(_lst, list):
-                        _exp_findings.extend([i for i in _lst if isinstance(i, dict)])
-                if _exp_findings:
-                    t_ex = mark("exploit_orchestrator")
-                    _exp_res = _exploit_fr(
-                        scan_results={"findings": _exp_findings, "target": url},
-                        cfg=cfg,
-                        lhost=_exploit_cfg.get("lhost", ""),
-                        lport=int(_exploit_cfg.get("lport", 4444)),
-                    )
-                    mark("exploit_orchestrator", t_ex)
-                    if _exp_res and callable(globals().get("add_result")):
-                        _exp_summary = _exp_res.get("exploit_summary", {})
-                        add_result("exploitation", {"results": _exp_res,
-                                   "total": _exp_summary.get("total_exploited", 0)})
-                    _n_ex = _exp_res.get("exploit_summary", {}).get(
-                        "total_exploited", 0) if isinstance(_exp_res, dict) else 0
-                    print(f"[+] Exploit Orchestrator tamamlandı: {_n_ex} senaryo")
-            except ImportError:
-                _logger.debug("[ExploitOrchestrator] Modül bulunamadı, atlandı.")
-            except Exception as _ex_exc:
-                _logger.warning(f"[ExploitOrchestrator] Hata: {_ex_exc}")
+    gql_eps = [u for u in endpoints if isinstance(u, str) and ("/graphql" in u.lower())]
+    gql_cfg = (cfg.get("graphql") or {})
+    cfg_eps = list(gql_cfg.get("endpoints") or [])
+    all_gql_eps = list(dict.fromkeys((gql_eps or []) + cfg_eps))
 
-        # 6) OFFENSIVE 3A
-        print("[•] Offensive modüller…")
-        if results.get("_skip_legacy_offensive"):
-            print("    [i] Faz planı etkin: legacy offensive bloğu atlanıyor.")
-        else:
-            def _profile_allows(key: str) -> bool:
-                fn = globals().get("_off_profile_allows")
-                return bool(fn(cfg, key)) if callable(fn) else True
-
-            def _run_offensive(fn, **kw):
-                if not callable(fn):
-                    return
-                fkw = _kw_filter(fn, **kw) if callable(globals().get("_kw_filter")) else kw
-                ok_off, err_or_none = _safe_call(fn, **fkw, call_timeout=900.0)
-                if not ok_off and callable(globals().get("add_result")):
-                    add_result("errors",
-                               {"stage": "offensive", "error": str(err_or_none),
-                                "fn": getattr(fn, "__name__", "unknown")})
-
-            t = mark("offensive")
-            off_root = (cfg.get("offensive") or {}) if isinstance(cfg, dict) else {}
-            # KONSOLİDASYON: faz planı (run_plan_if_needed) bu offensive scanner'ların
-            # HEPSİNİ zaten çalıştırdı (_runner_request_smuggling/mass_assignment/jwt/
-            # nosqli/ws_fuzz). Plan çalıştıysa legacy tekrarı atlanır → ~2x süre tasarrufu,
-            # sıfır kapsam kaybı. (chain_reactor/authorization/business_logic faz planında
-            # YOK → aşağıda koşulsuz çalışmaya devam eder.)
-            if bool(off_root.get("enabled", False)) and not results.get("_plan_ran"):
-                # Request Smuggling
-                if _off_enabled(cfg, "request_smuggling") and _profile_allows("request_smuggling"):
-                    _run_offensive(offensive_request_smuggling, url=url, session=session, debug=debug,
-                                   auth_ctx=auth_ctx)
-
-                # Mass Assignment
-                if _off_enabled(cfg, "mass_assignment") and _profile_allows("mass_assignment"):
-                    fields = ((off_root.get("mass_assignment") or {}).get("fields"))
-                    _run_offensive(offensive_mass_assignment, url=url, session=session, debug=debug,
-                                   fields=fields,
-                                   auth_ctx=auth_ctx)
-
-                # JWT
-                if _off_enabled(cfg, "jwt_attacks") and _profile_allows("jwt_attacks"):
-                    _run_offensive(offensive_jwt, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
-
-                # NoSQLi
-                if _off_enabled(cfg, "nosql_injection") and _profile_allows("nosql_injection"):
-                    _run_offensive(offensive_nosqli, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
-
-                # WebSocket Fuzz
-                if _off_enabled(cfg, "websocket_fuzz") and _profile_allows("websocket_fuzz"):
-                    _run_offensive(offensive_ws_fuzz, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
-
-            mark("offensive", t)
-
-        # NOT (akış düzeltmesi): Skorlama + raporlama bloğu ESKİDEN burada,
-        # fuzzing/offensive taramalarından ÖNCE çalışıyordu. Sonuç:
-        #   (1) fuzzing/NoSQLi/SSRF/SQLi/XSS/CSRF/ChainReactor/bizlogic/OAST
-        #       bulguları resmî rapora GİRMİYORDU (rapor erken üretiliyordu),
-        #   (2) program "Tamamlandı" deyip fuzzing'e devam ediyordu (kullanıcıya
-        #       "bitti ama hâlâ çalışıyor" görünüyordu),
-        #   (3) session.close() fuzzing session'ı KULLANMADAN önce çağrılıyordu,
-        #   (4) en sonda finally safety-net İKİNCİ bir rapor basıyordu.
-        # Çözüm: skorlama+raporlama+temizlik artık tüm taramalardan SONRA, bu
-        # fonksiyonun en altında (_finalize_reporting) tek seferde yapılıyor.
-        print("fuzzing başlıyor…")
-        t = mark("fuzzing")
-
-        # Akış düzeltmesi: auth_ctx burada None'a sıfırlanıyordu; bu, 1891'de kurulan
-        # ve offensive taramalarda kullanılan kimlik bağlamını fuzzing ve (aşağıdaki) OAST
-        # için kaybettiriyordu. Kimlikli taramalarda fuzz/OAST'ın da auth bağlamını
-        # taşıması için sıfırlama kaldırıldı.
-
-        fuzz_fn = fuzz_endpoint if callable(globals().get("fuzz_endpoint")) else None
-        sig_params = set(inspect.signature(fuzz_fn).parameters.keys()) if callable(fuzz_fn) else set()
-
-        t_fz = mark("fuzzing")
-        for u in _inj_endpoints[:50]:  # güvenli üst sınır (static asset'ler elendi)
-            if not callable(fuzz_fn):
-                if callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "fuzz", "url": u, "error": "fuzz_endpoint_missing"})
-                continue
-
-            kwargs = dict(
+    if all_gql_eps:
+        print("[•] GraphQL RPC testleri…")
+        t = mark("graphql")
+        _gql_func = globals().get("graphql_scan")
+        if callable(_gql_func):
+            base_kw = dict(
                 session=session,
-                target={"url": u, "method": "GET"},
-                method="GET",
-                base_headers=(fuzz_cfg.get("base_headers") or {}),
-                base_cookies=(fuzz_cfg.get("base_cookies") or {}),
-                discovered=discovered_names_for_fuzz,
-                limits=fuzz_limits,
-                report_cb=lambda f: add_result("vulnerability", {**redact_sensitive(f), "source": "fuzz"}) if callable(
-                    globals().get("add_result")) else None,
+                endpoints=all_gql_eps[:10],
+                results=results,
                 debug=debug,
-                heuristics_cfg=(cfg.get('fuzz') or {}).get('heuristics'),
+                base_url=url,
+                verify=bool(cfg.get('tls_verify', True)),
+                timeout=int((cfg.get('graphql') or {}).get('timeout', 20)),
             )
-            if "auth_ctx" in sig_params:
-                kwargs["auth_ctx"] = auth_ctx
+            fkw = _kw_filter(_gql_func, **base_kw)
 
-            ok_fz, err_or_none = _safe_call(fuzz_fn, **kwargs, call_timeout=900.0)
-            if not ok_fz and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "fuzz", "url": u, "error": str(err_or_none)})
+            ok_gql, err_or_none = _safe_call(_gql_func, **fkw,
+                                             call_timeout=900.0) if fkw else _safe_call(
+                _gql_func, session, all_gql_eps[:10], results, call_timeout=900.0
+            )
+            if not ok_gql and callable(globals().get("add_result")):
+                add_result("errors", {"stage": "graphql", "error": str(err_or_none)})
+        else:
+            if callable(globals().get("add_result")):
+                add_result("errors", {"stage": "graphql", "error": "module_missing"})
+        mark("graphql", t)
 
-        mark("fuzzing", t_fz)
-
-        # --- Offensive Scans (NoSQLi, SSRF, etc.) ---
-
-        # 1. NoSQL Injection
-        _nosqli_fn = getattr(nosqli, "run_nosqli_scan", None) if nosqli else None
-        if callable(_nosqli_fn) and (cfg.get("scanners") or {}).get("nosqli") and not results.get("_plan_ran"):
-            print("[•] NoSQL Enjeksiyon taraması…")
-            _safe_call(_nosqli_fn, ctx=ctx)
-
-        # 2. SSRF / XXE
-        _ssrf_fn = getattr(_ssrf_mod, "run_ssrf_xxe_scan", None) if _ssrf_mod else None
-        if callable(_ssrf_fn) and (cfg.get("scanners") or {}).get("ssrf_xxe") and not results.get("_plan_ran"):
-            print("[•] SSRF & XXE taraması…")
-            _safe_call(_ssrf_fn, ctx=ctx)
-
-        merged_eps = list(set(_inj_endpoints + (ctx.results.get("discovery", {}).get("query") or [])))
-        # Filter valid URLs + static asset'leri ele (discovery query'si de içerebilir)
-        merged_eps = [u for u in merged_eps
-                      if isinstance(u, str) and "://" in u and not is_static_asset(u)]
-
-        # Saldırı-yüzeyi dedup: birebir-string set() yetmez. WordPress/WooCommerce
-        # gibi sitelerde `?add_to_wishlist=<id>&_wpnonce=<nonce>` linki HER ürün/
-        # kategori/sayfalama varyantında tekrarlanır → aynı handler binlerce ayrı
-        # "hedef" olarak fuzz'lanır (neuneon: 6207 wishlist URL'i, 2385 hedef,
-        # ~5 saat). İmza = (host, sayısal-segmentleri normalize edilmiş path,
-        # param-İSİM seti). Aynı imzadan tek temsilci tutulur: param DEĞERLERİ
-        # fuzzing için önemsizdir (parametrenin kendisini test ederiz), volatil
-        # nonce/id/pagination yüzünden kombinasyon patlaması engellenir.
-        def _ep_signature(u: str):
-            pr = urlparse(u)
-            segs = tuple("#" if s.isdigit() else s for s in pr.path.split("/"))
-            names = tuple(sorted(n for n, _ in parse_qsl(pr.query, keep_blank_values=True)))
-            return (pr.netloc, segs, names)
-
-        _seen_sig: set = set()
-        _deduped_eps = []
-        for u in merged_eps:
-            sig = _ep_signature(u)
-            if sig in _seen_sig:
-                continue
-            _seen_sig.add(sig)
-            _deduped_eps.append(u)
-        if len(_deduped_eps) < len(merged_eps):
-            print(f"[•] Saldırı yüzeyi dedup: {len(merged_eps)} → {len(_deduped_eps)} "
-                  f"hedef (volatil nonce/id/pagination varyantları birleştirildi)")
-        merged_eps = _deduped_eps
-
-        # 3. SQL Injection (New Robust Module)
-        # Import dynamically to handle 'shim' modules
-        _run_sqli = _opt_import('websecure.scanners.sqli', 'run')
-        if callable(_run_sqli) and (cfg.get("scanners") or {}).get("sqli") and not results.get("_plan_ran"):
-            print(f"[•] SQL Enjeksiyon taraması (Robust) - {len(merged_eps)} hedefe...")
-            # Note: sqli.run takes (url, session, results, debug) where url can be a list.
-            # results MUST be passed so the scanner can read forms_meta and fuzz the
-            # discovered login/register/payment FORM fields (name/email/password/card)
-            # via POST/JSON — without it self.results is empty and scan_forms is a no-op
-            # (only URL-query params got tested → the "input fields untested" gap).
-            _safe_call(_run_sqli, merged_eps, session=session, results=results, debug=debug)
-
-        # 4. Reflected XSS (New Robust Module)
-        _run_xss = _opt_import('websecure.scanners.xss', 'run')
-        if callable(_run_xss) and (cfg.get("scanners") or {}).get("xss") and not results.get("_plan_ran"):
-            print(f"[•] XSS taraması (Reflected) - {len(merged_eps)} hedefe...")
-            # results MUST be passed (forms_meta) so XSS also fuzzes form fields, not
-            # just URL-query params (see SQLi note above).
-            _safe_call(_run_xss, merged_eps, session=session, results=results, debug=debug)
-
-        # 5. CSRF (New Module)
-        if csrf and (cfg.get("scanners") or {}).get("csrf") and not results.get("_plan_ran"):
-            print("[•] CSRF taraması…")
-            try:
-                csrf.run_scan(ctx.url, session, results)
-            except Exception as e:
-                _logger.error(f"CSRF failed: {e}")
-
-        # 7. Chain Reactor (Detection + Exploitation)
-        if chain_reactor and isinstance(results, dict):
-            _logger.info("[ChainReactor] Zincirleme analizi + exploit başlatılıyor…")
-            try:
-                # phase_chain_reactor: detection VE exploitation (credential dump, ATO, RCE)
-                # analyze_chains sadece detection yapıyor — exploit pipeline çalışmıyordu (P3/P8)
-                chain_reactor.phase_chain_reactor({"results": results, "session": session})
-            except Exception as e:
-                _logger.error(f"Chain Reactor failed: {e}")
-
-        # Authorization / IDOR benzerlik kontrolleri (opsiyonel, bastırmasız)
-        auth_cfg = (cfg.get("authorization") or {}) if isinstance(cfg, dict) else {}
-        if RoleContext and bool(auth_cfg.get("enabled", False)) and callable(
-                globals().get("authorization_run")):
-            roles_cfg = auth_cfg.get("roles") or [{"name": "user", "headers": {}, "cookies": {}}]
-            roles = []
-            for rc in roles_cfg:
-                roles.append(
-                    RoleProfile(name=rc.get("name", "user"), headers=rc.get("headers", {}),
-                                cookies=rc.get("cookies", {})))
-            rctx = RoleContext(base=session, roles=roles)
-            ok_authz, auth_findings = _safe_call(authorization_run, rctx, _inj_endpoints[:30], call_timeout=600.0)
-            if ok_authz and isinstance(auth_findings, (list, tuple)):
-                for f in auth_findings:
-                    if callable(globals().get("add_result")):
-                        add_result("vulnerability", f)
-            elif not ok_authz and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "authorization", "error": str(auth_findings)})
-
-        bl_cfg = (cfg.get("business_logic") or {}) if isinstance(cfg, dict) else {}
-        if bl_cfg.get("enabled", True):
-            print("[•] İş mantığı akış testleri…")
-            t = mark("bizlogic_flows")
-            if callable(globals().get("run_business_logic_flows")):
-                ok_bl, err_or_none = _safe_call(run_business_logic_flows, session, url, cfg, results,
-                                                debug=debug,
-                                                call_timeout=900.0)
-                if not ok_bl and callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "bizlogic_flows", "error": str(err_or_none)})
+        if bool(gql_cfg.get("deep", True)):
+            print("[•] GraphQL derin saldırı testleri…")
+            t = mark("graphql_deep")
+            _gql_att_func = globals().get("graphql_attack_scan")
+            if callable(_gql_att_func):
+                deep_kw = dict(session=session, endpoints=all_gql_eps[:10], results=results, debug=debug,
+                               config=cfg)
+                fkw = _kw_filter(_gql_att_func, **deep_kw)
+                ok_gqa, err_or_none = _safe_call(_gql_att_func, **fkw,
+                                                 call_timeout=900.0) if fkw else _safe_call(
+                    _gql_att_func, session, all_gql_eps[:10], results, call_timeout=900.0
+                )
+                if not ok_gqa and callable(globals().get("add_result")):
+                    add_result("errors", {"stage": "graphql_deep", "error": str(err_or_none)})
             else:
                 if callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "bizlogic_flows", "error": "module_missing"})
-            mark("bizlogic_flows", t)
+                    add_result("errors", {"stage": "graphql_deep", "error": "module_missing"})
+            mark("graphql_deep", t)
 
-            print("[•] Race/Concurrency testleri…")
-            t = mark("bizlogic_race")
-            if callable(globals().get("run_race_conditions")):
-                ok_rc, err_or_none = _safe_call(run_race_conditions, session, url, cfg, results, debug=debug,
-                                                call_timeout=900.0)
-                if not ok_rc and callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "bizlogic_race", "error": str(err_or_none)})
-            else:
+    upload_eps = []
+    for fm in results.get("forms_meta", []):
+        if any(inp.get("type") == "file" for inp in (fm.get("inputs") or [])):
+            upload_eps.append(fm.get("action") or fm.get("page"))
+    upload_eps = list(dict.fromkeys([u for u in upload_eps if u]))
+    # File-Upload
+    if upload_eps and callable(globals().get("file_upload_scan")):
+        print("[•] Dosya yükleme testleri…")
+        t = mark("file_upload")
+        ok_fu, err_or_none = _safe_call(
+            file_upload_scan,
+            session, upload_eps[:15], results,
+            debug=debug, base_url=url,
+            call_timeout=900.0
+        )
+        if not ok_fu and callable(globals().get("add_result")):
+            add_result("errors", {"stage": "file_upload", "error": str(err_or_none)})
+        mark("file_upload", t)
+
+    # [Fix] Fallback: If no endpoints found, force base URL to ensure offensive phase runs
+    if not results.get("endpoints"):
+        print("[WARN] Keşif başarısız (0 endpoints). Base URL ile saldırı zorlanıyor.")
+        results.setdefault("endpoints", []).append(url)
+
+    # Construct Context for flow_runner compatibility
+    class Context:
+        pass
+    ctx = Context()
+    ctx.config = cfg
+    ctx.session = session
+    ctx.results = (locals().get("results") or {})  # Capture local results
+    # Sync results from discovery
+    if "discovery" not in ctx.results and "discovered" in locals():
+        ctx.results["discovery"] = locals().get("discovered")
+    ctx.debug = debug
+    ctx.target = url  # Use 'url' variable which represents the verified target
+    ctx.base_url = url  # Fix: base_url olmadan ffuf/feroxbuster/sqlmap/js_analysis atlıyordu
+    ctx.url = url
+
+    # Faz 19 fix: human_adapter'ı ikinci ctx'e de plan öncesi inject et
+    if _human_adapter_inst is not None:
+        try:
+            ctx.human_adapter = _human_adapter_inst
+        except (AttributeError, TypeError) as _fix_e:
+            _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
+
+    # [Fix] Direct Phase Execution — only runs if first call at line ~1911 did NOT execute
+    # Faz 19 fix: _plan_ran kontrolü results dict üzerinden yapılır (ctx nesne değiştiğinden)
+    if not results.get("_plan_ran", False) and not getattr(ctx, "_plan_ran", False):
+        print("[•] Faz planı çalıştırılıyor…")
+        t = mark("phase_plan")
+        _safe_call(run_plan_if_needed, ctx, call_timeout=None)  # No timeout for full plan
+        mark("phase_plan", t)
+        results["_plan_ran"] = True
+        try:
+            ctx._plan_ran = True
+        except (AttributeError, TypeError) as _fix_e:
+            _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
+    else:
+        _logger.debug("[main] Faz planı zaten çalıştırıldı, ikinci çağrı atlandı.")
+
+    # --- Exploit Orchestrator (exploitation.enabled=true ise) ---
+    _exploit_cfg = (cfg.get("exploitation") or {}) if isinstance(cfg, dict) else {}
+    if _exploit_cfg.get("enabled", True) is not False:
+        print("[•] Exploit Orchestrator: bulgular zincire alınıyor…")
+        try:
+            from websecure.core.exploit_orchestrator import exploit_from_results as _exploit_fr  # noqa: PLC0415
+            _exp_findings: list = []
+            for _k, _lst in get_bucket_results().items():
+                if isinstance(_lst, list):
+                    _exp_findings.extend([i for i in _lst if isinstance(i, dict)])
+            if _exp_findings:
+                t_ex = mark("exploit_orchestrator")
+                _exp_res = _exploit_fr(
+                    scan_results={"findings": _exp_findings, "target": url},
+                    cfg=cfg,
+                    lhost=_exploit_cfg.get("lhost", ""),
+                    lport=int(_exploit_cfg.get("lport", 4444)),
+                )
+                mark("exploit_orchestrator", t_ex)
+                if _exp_res and callable(globals().get("add_result")):
+                    _exp_summary = _exp_res.get("exploit_summary", {})
+                    add_result("exploitation", {"results": _exp_res,
+                               "total": _exp_summary.get("total_exploited", 0)})
+                _n_ex = _exp_res.get("exploit_summary", {}).get(
+                    "total_exploited", 0) if isinstance(_exp_res, dict) else 0
+                print(f"[+] Exploit Orchestrator tamamlandı: {_n_ex} senaryo")
+        except ImportError:
+            _logger.debug("[ExploitOrchestrator] Modül bulunamadı, atlandı.")
+        except Exception as _ex_exc:
+            _logger.warning(f"[ExploitOrchestrator] Hata: {_ex_exc}")
+
+    # 6) OFFENSIVE 3A
+    print("[•] Offensive modüller…")
+    if results.get("_skip_legacy_offensive"):
+        print("    [i] Faz planı etkin: legacy offensive bloğu atlanıyor.")
+    else:
+        def _profile_allows(key: str) -> bool:
+            fn = globals().get("_off_profile_allows")
+            return bool(fn(cfg, key)) if callable(fn) else True
+
+        def _run_offensive(fn, **kw):
+            if not callable(fn):
+                return
+            fkw = _kw_filter(fn, **kw) if callable(globals().get("_kw_filter")) else kw
+            ok_off, err_or_none = _safe_call(fn, **fkw, call_timeout=900.0)
+            if not ok_off and callable(globals().get("add_result")):
+                add_result("errors",
+                           {"stage": "offensive", "error": str(err_or_none),
+                            "fn": getattr(fn, "__name__", "unknown")})
+
+        t = mark("offensive")
+        off_root = (cfg.get("offensive") or {}) if isinstance(cfg, dict) else {}
+        # KONSOLİDASYON: faz planı (run_plan_if_needed) bu offensive scanner'ların
+        # HEPSİNİ zaten çalıştırdı (_runner_request_smuggling/mass_assignment/jwt/
+        # nosqli/ws_fuzz). Plan çalıştıysa legacy tekrarı atlanır → ~2x süre tasarrufu,
+        # sıfır kapsam kaybı. (chain_reactor/authorization/business_logic faz planında
+        # YOK → aşağıda koşulsuz çalışmaya devam eder.)
+        if bool(off_root.get("enabled", False)) and not results.get("_plan_ran"):
+            # Request Smuggling
+            if _off_enabled(cfg, "request_smuggling") and _profile_allows("request_smuggling"):
+                _run_offensive(offensive_request_smuggling, url=url, session=session, debug=debug,
+                               auth_ctx=auth_ctx)
+
+            # Mass Assignment
+            if _off_enabled(cfg, "mass_assignment") and _profile_allows("mass_assignment"):
+                fields = ((off_root.get("mass_assignment") or {}).get("fields"))
+                _run_offensive(offensive_mass_assignment, url=url, session=session, debug=debug,
+                               fields=fields,
+                               auth_ctx=auth_ctx)
+
+            # JWT
+            if _off_enabled(cfg, "jwt_attacks") and _profile_allows("jwt_attacks"):
+                _run_offensive(offensive_jwt, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
+
+            # NoSQLi
+            if _off_enabled(cfg, "nosql_injection") and _profile_allows("nosql_injection"):
+                _run_offensive(offensive_nosqli, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
+
+            # WebSocket Fuzz
+            if _off_enabled(cfg, "websocket_fuzz") and _profile_allows("websocket_fuzz"):
+                _run_offensive(offensive_ws_fuzz, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
+
+        mark("offensive", t)
+
+    # NOT (akış düzeltmesi): Skorlama + raporlama bloğu ESKİDEN burada,
+    # fuzzing/offensive taramalarından ÖNCE çalışıyordu. Sonuç:
+    #   (1) fuzzing/NoSQLi/SSRF/SQLi/XSS/CSRF/ChainReactor/bizlogic/OAST
+    #       bulguları resmî rapora GİRMİYORDU (rapor erken üretiliyordu),
+    #   (2) program "Tamamlandı" deyip fuzzing'e devam ediyordu (kullanıcıya
+    #       "bitti ama hâlâ çalışıyor" görünüyordu),
+    #   (3) session.close() fuzzing session'ı KULLANMADAN önce çağrılıyordu,
+    #   (4) en sonda finally safety-net İKİNCİ bir rapor basıyordu.
+    # Çözüm: skorlama+raporlama+temizlik artık tüm taramalardan SONRA, bu
+    # fonksiyonun en altında (_finalize_reporting) tek seferde yapılıyor.
+    print("fuzzing başlıyor…")
+    t = mark("fuzzing")
+
+    # Akış düzeltmesi: auth_ctx burada None'a sıfırlanıyordu; bu, 1891'de kurulan
+    # ve offensive taramalarda kullanılan kimlik bağlamını fuzzing ve (aşağıdaki) OAST
+    # için kaybettiriyordu. Kimlikli taramalarda fuzz/OAST'ın da auth bağlamını
+    # taşıması için sıfırlama kaldırıldı.
+
+    fuzz_fn = fuzz_endpoint if callable(globals().get("fuzz_endpoint")) else None
+    sig_params = set(inspect.signature(fuzz_fn).parameters.keys()) if callable(fuzz_fn) else set()
+
+    t_fz = mark("fuzzing")
+    for u in _inj_endpoints[:50]:  # güvenli üst sınır (static asset'ler elendi)
+        if not callable(fuzz_fn):
+            if callable(globals().get("add_result")):
+                add_result("errors", {"stage": "fuzz", "url": u, "error": "fuzz_endpoint_missing"})
+            continue
+
+        kwargs = dict(
+            session=session,
+            target={"url": u, "method": "GET"},
+            method="GET",
+            base_headers=(fuzz_cfg.get("base_headers") or {}),
+            base_cookies=(fuzz_cfg.get("base_cookies") or {}),
+            discovered=discovered_names_for_fuzz,
+            limits=fuzz_limits,
+            report_cb=lambda f: add_result("vulnerability", {**redact_sensitive(f), "source": "fuzz"}) if callable(
+                globals().get("add_result")) else None,
+            debug=debug,
+            heuristics_cfg=(cfg.get('fuzz') or {}).get('heuristics'),
+        )
+        if "auth_ctx" in sig_params:
+            kwargs["auth_ctx"] = auth_ctx
+
+        ok_fz, err_or_none = _safe_call(fuzz_fn, **kwargs, call_timeout=900.0)
+        if not ok_fz and callable(globals().get("add_result")):
+            add_result("errors", {"stage": "fuzz", "url": u, "error": str(err_or_none)})
+
+    mark("fuzzing", t_fz)
+
+    # --- Offensive Scans (NoSQLi, SSRF, etc.) ---
+
+    # 1. NoSQL Injection
+    _nosqli_fn = getattr(nosqli, "run_nosqli_scan", None) if nosqli else None
+    if callable(_nosqli_fn) and (cfg.get("scanners") or {}).get("nosqli") and not results.get("_plan_ran"):
+        print("[•] NoSQL Enjeksiyon taraması…")
+        _safe_call(_nosqli_fn, ctx=ctx)
+
+    # 2. SSRF / XXE
+    _ssrf_fn = getattr(_ssrf_mod, "run_ssrf_xxe_scan", None) if _ssrf_mod else None
+    if callable(_ssrf_fn) and (cfg.get("scanners") or {}).get("ssrf_xxe") and not results.get("_plan_ran"):
+        print("[•] SSRF & XXE taraması…")
+        _safe_call(_ssrf_fn, ctx=ctx)
+
+    merged_eps = list(set(_inj_endpoints + (ctx.results.get("discovery", {}).get("query") or [])))
+    # Filter valid URLs + static asset'leri ele (discovery query'si de içerebilir)
+    merged_eps = [u for u in merged_eps
+                  if isinstance(u, str) and "://" in u and not is_static_asset(u)]
+
+    # Saldırı-yüzeyi dedup: birebir-string set() yetmez. WordPress/WooCommerce
+    # gibi sitelerde `?add_to_wishlist=<id>&_wpnonce=<nonce>` linki HER ürün/
+    # kategori/sayfalama varyantında tekrarlanır → aynı handler binlerce ayrı
+    # "hedef" olarak fuzz'lanır (neuneon: 6207 wishlist URL'i, 2385 hedef,
+    # ~5 saat). İmza = (host, sayısal-segmentleri normalize edilmiş path,
+    # param-İSİM seti). Aynı imzadan tek temsilci tutulur: param DEĞERLERİ
+    # fuzzing için önemsizdir (parametrenin kendisini test ederiz), volatil
+    # nonce/id/pagination yüzünden kombinasyon patlaması engellenir.
+    def _ep_signature(u: str):
+        pr = urlparse(u)
+        segs = tuple("#" if s.isdigit() else s for s in pr.path.split("/"))
+        names = tuple(sorted(n for n, _ in parse_qsl(pr.query, keep_blank_values=True)))
+        return (pr.netloc, segs, names)
+
+    _seen_sig: set = set()
+    _deduped_eps = []
+    for u in merged_eps:
+        sig = _ep_signature(u)
+        if sig in _seen_sig:
+            continue
+        _seen_sig.add(sig)
+        _deduped_eps.append(u)
+    if len(_deduped_eps) < len(merged_eps):
+        print(f"[•] Saldırı yüzeyi dedup: {len(merged_eps)} → {len(_deduped_eps)} "
+              f"hedef (volatil nonce/id/pagination varyantları birleştirildi)")
+    merged_eps = _deduped_eps
+
+    # 3. SQL Injection (New Robust Module)
+    # Import dynamically to handle 'shim' modules
+    _run_sqli = _opt_import('websecure.scanners.sqli', 'run')
+    if callable(_run_sqli) and (cfg.get("scanners") or {}).get("sqli") and not results.get("_plan_ran"):
+        print(f"[•] SQL Enjeksiyon taraması (Robust) - {len(merged_eps)} hedefe...")
+        # Note: sqli.run takes (url, session, results, debug) where url can be a list.
+        # results MUST be passed so the scanner can read forms_meta and fuzz the
+        # discovered login/register/payment FORM fields (name/email/password/card)
+        # via POST/JSON — without it self.results is empty and scan_forms is a no-op
+        # (only URL-query params got tested → the "input fields untested" gap).
+        _safe_call(_run_sqli, merged_eps, session=session, results=results, debug=debug)
+
+    # 4. Reflected XSS (New Robust Module)
+    _run_xss = _opt_import('websecure.scanners.xss', 'run')
+    if callable(_run_xss) and (cfg.get("scanners") or {}).get("xss") and not results.get("_plan_ran"):
+        print(f"[•] XSS taraması (Reflected) - {len(merged_eps)} hedefe...")
+        # results MUST be passed (forms_meta) so XSS also fuzzes form fields, not
+        # just URL-query params (see SQLi note above).
+        _safe_call(_run_xss, merged_eps, session=session, results=results, debug=debug)
+
+    # 5. CSRF (New Module)
+    if csrf and (cfg.get("scanners") or {}).get("csrf") and not results.get("_plan_ran"):
+        print("[•] CSRF taraması…")
+        try:
+            csrf.run_scan(ctx.url, session, results)
+        except Exception as e:
+            _logger.error(f"CSRF failed: {e}")
+
+    # 7. Chain Reactor (Detection + Exploitation)
+    if chain_reactor and isinstance(results, dict):
+        _logger.info("[ChainReactor] Zincirleme analizi + exploit başlatılıyor…")
+        try:
+            # phase_chain_reactor: detection VE exploitation (credential dump, ATO, RCE)
+            # analyze_chains sadece detection yapıyor — exploit pipeline çalışmıyordu (P3/P8)
+            chain_reactor.phase_chain_reactor({"results": results, "session": session})
+        except Exception as e:
+            _logger.error(f"Chain Reactor failed: {e}")
+
+    # Authorization / IDOR benzerlik kontrolleri (opsiyonel, bastırmasız)
+    auth_cfg = (cfg.get("authorization") or {}) if isinstance(cfg, dict) else {}
+    if RoleContext and bool(auth_cfg.get("enabled", False)) and callable(
+            globals().get("authorization_run")):
+        roles_cfg = auth_cfg.get("roles") or [{"name": "user", "headers": {}, "cookies": {}}]
+        roles = []
+        for rc in roles_cfg:
+            roles.append(
+                RoleProfile(name=rc.get("name", "user"), headers=rc.get("headers", {}),
+                            cookies=rc.get("cookies", {})))
+        rctx = RoleContext(base=session, roles=roles)
+        ok_authz, auth_findings = _safe_call(authorization_run, rctx, _inj_endpoints[:30], call_timeout=600.0)
+        if ok_authz and isinstance(auth_findings, (list, tuple)):
+            for f in auth_findings:
                 if callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "bizlogic_race", "error": "module_missing"})
-            mark("bizlogic_race", t)
+                    add_result("vulnerability", f)
+        elif not ok_authz and callable(globals().get("add_result")):
+            add_result("errors", {"stage": "authorization", "error": str(auth_findings)})
 
-            # faz6: idempotency anomali testi (config.business_logic.idempotency.checks).
-            # checks tanımlı değilse run_idempotency_checks içinde "skipped" döner → gate-safe.
-            print("[•] İdempotensi (tekrarlı istek) testleri…")
-            t = mark("bizlogic_idempotency")
-            if callable(globals().get("run_idempotency_checks")):
-                ok_idem, err_or_none = _safe_call(run_idempotency_checks, session, url, cfg, results,
-                                                  debug=debug,
-                                                  call_timeout=900.0)
-                if not ok_idem and callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "bizlogic_idempotency", "error": str(err_or_none)})
-            else:
-                if callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "bizlogic_idempotency", "error": "module_missing"})
-            mark("bizlogic_idempotency", t)
+    bl_cfg = (cfg.get("business_logic") or {}) if isinstance(cfg, dict) else {}
+    if bl_cfg.get("enabled", True):
+        print("[•] İş mantığı akış testleri…")
+        t = mark("bizlogic_flows")
+        if callable(globals().get("run_business_logic_flows")):
+            ok_bl, err_or_none = _safe_call(run_business_logic_flows, session, url, cfg, results,
+                                            debug=debug,
+                                            call_timeout=900.0)
+            if not ok_bl and callable(globals().get("add_result")):
+                add_result("errors", {"stage": "bizlogic_flows", "error": str(err_or_none)})
+        else:
+            if callable(globals().get("add_result")):
+                add_result("errors", {"stage": "bizlogic_flows", "error": "module_missing"})
+        mark("bizlogic_flows", t)
 
-        oast_cfg = (cfg.get("oast") or {})
-        if bool(oast_cfg.get("enabled")) and callable(globals().get("OASTClient")) and callable(
-                globals().get("run_oast_on_target")):
-            print("[•] OAST (out-of-band) testleri…")
-            t = mark("oast")
-            # B4 FIX (süre anomalisi): OAST döngüsünün TOPLAM duvar-saati bütçesi yoktu
-            # ve her hedef için call_timeout=900s (15 dk!) veriliyordu. Tor gibi yavaş
-            # taşımalarda her OAST isteği ~50-70s sürünce, 20 hedef × ~6 param × 3 varyant
-            # tek bir taramada OAST fazını 67 DAKİKAYA (4018s) çıkardı — üstelik 0 bulgu.
-            # Artık: (1) faz için toplam bütçe (varsayılan 300s, config'ten ayarlanır),
-            # (2) hedef başına bütçe-farkındalıklı makul timeout. Bütçe dolunca kalan
-            # hedefler atlanır ve durum meta'ya yazılır.
-            _oast_budget = float(oast_cfg.get("phase_budget_secs", 300) or 300)
-            _oast_per_call = float(oast_cfg.get("per_target_timeout_secs", 120) or 120)
-            # Max-power: OAST faz bütçesini ve 20-hedef sınırını kaldır — tüm enjeksiyon
-            # endpoint'lerinde OOB testi yapılır, hiçbiri "kalanlar atlandı" ile geçilmez.
+        print("[•] Race/Concurrency testleri…")
+        t = mark("bizlogic_race")
+        if callable(globals().get("run_race_conditions")):
+            ok_rc, err_or_none = _safe_call(run_race_conditions, session, url, cfg, results, debug=debug,
+                                            call_timeout=900.0)
+            if not ok_rc and callable(globals().get("add_result")):
+                add_result("errors", {"stage": "bizlogic_race", "error": str(err_or_none)})
+        else:
+            if callable(globals().get("add_result")):
+                add_result("errors", {"stage": "bizlogic_race", "error": "module_missing"})
+        mark("bizlogic_race", t)
+
+        # faz6: idempotency anomali testi (config.business_logic.idempotency.checks).
+        # checks tanımlı değilse run_idempotency_checks içinde "skipped" döner → gate-safe.
+        print("[•] İdempotensi (tekrarlı istek) testleri…")
+        t = mark("bizlogic_idempotency")
+        if callable(globals().get("run_idempotency_checks")):
+            ok_idem, err_or_none = _safe_call(run_idempotency_checks, session, url, cfg, results,
+                                              debug=debug,
+                                              call_timeout=900.0)
+            if not ok_idem and callable(globals().get("add_result")):
+                add_result("errors", {"stage": "bizlogic_idempotency", "error": str(err_or_none)})
+        else:
+            if callable(globals().get("add_result")):
+                add_result("errors", {"stage": "bizlogic_idempotency", "error": "module_missing"})
+        mark("bizlogic_idempotency", t)
+
+    oast_cfg = (cfg.get("oast") or {})
+    if bool(oast_cfg.get("enabled")) and callable(globals().get("OASTClient")) and callable(
+            globals().get("run_oast_on_target")):
+        print("[•] OAST (out-of-band) testleri…")
+        t = mark("oast")
+        # B4 FIX (süre anomalisi): OAST döngüsünün TOPLAM duvar-saati bütçesi yoktu
+        # ve her hedef için call_timeout=900s (15 dk!) veriliyordu. Tor gibi yavaş
+        # taşımalarda her OAST isteği ~50-70s sürünce, 20 hedef × ~6 param × 3 varyant
+        # tek bir taramada OAST fazını 67 DAKİKAYA (4018s) çıkardı — üstelik 0 bulgu.
+        # Artık: (1) faz için toplam bütçe (varsayılan 300s, config'ten ayarlanır),
+        # (2) hedef başına bütçe-farkındalıklı makul timeout. Bütçe dolunca kalan
+        # hedefler atlanır ve durum meta'ya yazılır.
+        _oast_budget = float(oast_cfg.get("phase_budget_secs", 300) or 300)
+        _oast_per_call = float(oast_cfg.get("per_target_timeout_secs", 120) or 120)
+        # Max-power: OAST faz bütçesini ve 20-hedef sınırını kaldır — tüm enjeksiyon
+        # endpoint'lerinde OOB testi yapılır, hiçbiri "kalanlar atlandı" ile geçilmez.
+        _oast_unlimited = False
+        try:
+            from websecure.core.http import no_timeout_enabled as _nt
+            _oast_unlimited = bool(_nt())
+        except Exception:
             _oast_unlimited = False
+        if _oast_unlimited:
+            # B4 FIX (2026-06-20): no_timeout'ta bile FİRM tavan. Eskiden
+            # _oast_budget=inf idi → kayıt-ölü/Tor'da OAST fazı 91 DAKİKA boşa
+            # koştu (0 bulgu). Tam güç korunur ama mutlak tavanla (Tor 1800s /
+            # doğrudan 1200s). per-call Tor'da uzun olabilir.
+            _tor_active = False
             try:
-                from websecure.core.http import no_timeout_enabled as _nt
-                _oast_unlimited = bool(_nt())
+                import os as _os
+                _tor_active = (_os.environ.get("TOR_ACTIVE", "").lower() in ("1", "true", "yes"))
             except Exception:
-                _oast_unlimited = False
-            if _oast_unlimited:
-                # B4 FIX (2026-06-20): no_timeout'ta bile FİRM tavan. Eskiden
-                # _oast_budget=inf idi → kayıt-ölü/Tor'da OAST fazı 91 DAKİKA boşa
-                # koştu (0 bulgu). Tam güç korunur ama mutlak tavanla (Tor 1800s /
-                # doğrudan 1200s). per-call Tor'da uzun olabilir.
                 _tor_active = False
-                try:
-                    import os as _os
-                    _tor_active = (_os.environ.get("TOR_ACTIVE", "").lower() in ("1", "true", "yes"))
-                except Exception:
-                    _tor_active = False
-                _oast_budget = float(oast_cfg.get("phase_budget_secs_max", 1800 if _tor_active else 1200))
-                _oast_per_call = max(_oast_per_call, 180.0)
-            ok_client, client = _safe_call(OASTClient, session, oast_cfg, call_timeout=30.0)
-            # FIX-3 (2026-06-20): OOB kanalı GERÇEKTEN canlı mı? interactsh kaydı
-            # TypeError/ağ ile başarısızsa (bu taramada olduğu gibi) her hedefe
-            # asla doğrulanamayacak OOB payload atıp timeout'a düşmek anlamsız —
-            # 91 dk israf. Kayıt-ölüyse TÜM fazı atla, durumu dürüstçe yaz.
-            _oob_live = True
-            _oast_skipped = False
-            if ok_client and hasattr(client, "is_oob_live"):
-                try:
-                    _oob_live = bool(client.is_oob_live(timeout=30.0))
-                except Exception as _live_exc:
-                    _oob_live = False
-                    _logger.debug(f"[OAST] is_oob_live check failed: {_live_exc!r}")
-            if ok_client and not _oob_live:
-                print("[i] OAST (ikincil OOB testi) atlandı: public interact.sh "
-                      "kaydı yanıt vermedi. Bu, taramanın BAŞARISIZ olduğu anlamına "
-                      "GELMEZ — yalnız kör/OOB (sunucudan dışarı çağrı) doğrulaması "
-                      "bu tarama için devre dışı; diğer tüm fazlar normal çalışır. "
-                      "(interact.sh public sunucusu sık sık erişilemez olur.)")
-                if callable(globals().get("add_result")):
-                    add_result("meta", {"stage": "oast",
-                                        "status": "skipped:oob_registration_failed"})
-                _oast_skipped = True  # döngüyü atla (ama init-fail DEĞİL)
-            if ok_client and not _oast_skipped:
-                _oast_done = 0
-                for u in (_inj_endpoints if _oast_unlimited else _inj_endpoints[:20]):
-                    _elapsed = time.time() - t
-                    if _elapsed >= _oast_budget:
-                        print(f"[i] OAST bütçesi ({int(_oast_budget)}s) doldu — "
-                              f"{_oast_done} hedef tarandı, kalanlar atlandı.")
-                        if callable(globals().get("add_result")):
-                            add_result("meta", {"stage": "oast",
-                                                "status": f"budget_exceeded:{int(_oast_budget)}s",
-                                                "targets_scanned": _oast_done})
-                        break
-                    disc = {"query": discovered.get("query", []), "body": [], "json": [], "headers": [],
-                            "cookies": []}
-                    limits = {"max_injections_per_loc": int(oast_cfg.get("max_injections_per_loc", 3))}
-                    kw = dict(
-                        session=session,
-                        target={"url": u, "method": "GET"},
-                        oast_client=client,
-                        discovered=disc,
-                        report_cb=(lambda f: add_result("oast", redact_sensitive(f)) if callable(
-                            globals().get("add_result")) else None),
-                        limits=limits,
-                        auth_ctx=auth_ctx,
-                    )
-                    fkw = _kw_filter(run_oast_on_target, **kw)
-                    # Hedef başına timeout: per-call tavanı ile kalan bütçenin küçüğü.
-                    _call_to = max(15.0, min(_oast_per_call, _oast_budget - _elapsed))
-                    ok_oast, findings = _safe_call(run_oast_on_target, **fkw, call_timeout=_call_to)
-                    _oast_done += 1
-                    if ok_oast and findings:
-                        for f in findings:
-                            if callable(globals().get("add_result")):
-                                add_result("oast", redact_sensitive(f))
-                    elif not ok_oast and callable(globals().get("add_result")):
-                        add_result("errors", {"stage": "oast", "url": u, "error": str(findings)})
-            elif not ok_client:
-                if callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "oast", "error": f"client_init_failed:{client}"})
-            mark("oast", t)
-
-        # ===================== SKORLAMA + RAPORLAMA (EN SON) =====================
-        # Tüm taramalar (pasif/aktif/offensive/fuzz/OAST) bittikten SONRA tek
-        # seferde skorla + raporla. Böylece rapor HER bulguyu kapsar ve program
-        # "Tamamlandı" dediğinde gerçekten bitmiş olur.
-        print("[•] Skorlama/Doğrulama (MD)…")
-        t = mark("reporting")
-        buckets = get_bucket_results()
-
-        all_dicts = []
-        for _k, _lst in (buckets or {}).items():
-            if isinstance(_lst, list):
-                for _it in _lst:
-                    if isinstance(_it, dict):
-                        all_dicts.append(_it)
-
-        # OAST event'lerini TÜM kayıtlardan topla (filtrelemeden önce — event
-        # taşıyan kayıt elensin istemeyiz).
-        oast_events = []
-        for _it in all_dicts:
-            evs = _it.get("events")
-            if isinstance(evs, list):
-                for _ev in evs:
-                    if isinstance(_ev, dict):
-                        oast_events.append(_ev)
-
-        # B3 FIX (saçmalayan kayıt): get_bucket_results() TÜM kovaları döndürür —
-        # "errors", "meta", "oast" timeout kayıtları dahil. Eskiden bunların hepsi
-        # skorlanıp `final`'e (ve SARIF/JUnit/results.json'a) sahte CVSS 6.1/Medium
-        # ile giriyordu: 142 adet type'sız/severity'siz hayalet "bulgu" (ör.
-        # {stage:oast, error:timeout}). HTML rapor bunları _has_label ile zaten
-        # eliyordu ama makine-okur çıktılar kirleniyordu. Gerçek bulgu en az bir
-        # kimlik alanı taşır (type/title/severity/name/vuln); taşımayan saf hata/
-        # meta/timeout kayıtlarını skorlamadan önce ele.
-        # Tutma kümesi HTML raporun _has_label filtresiyle (type/title/message)
-        # hizalı — artı severity/name/vuln. Böylece rapor ile final/SARIF tutarlı:
-        # raporun göstereceği hiçbir bulgu elenmez, kimliksiz hata/meta/timeout
-        # kayıtları (message dahil hiçbir kimlik alanı yok) ise elenir.
-        def _is_real_finding(it: dict) -> bool:
-            return any(it.get(k) for k in ("type", "title", "message", "severity", "name", "vuln"))
-
-        all_findings = [_it for _it in all_dicts if _is_real_finding(_it)]
-        _n_dropped = len(all_dicts) - len(all_findings)
-        if _n_dropped:
-            _logger.debug(
-                "[main] %d bulgu-olmayan kayıt (errors/meta/timeout) skorlamadan elendi",
-                _n_dropped,
-            )
-
-        final = verify_and_score(all_findings, oast_events)
-
-        # Plan B (B9): Evidence chain builder — correlate findings into attack chains
-        if _PLAN_B_AVAILABLE and _EvidenceChainBuilder is not None and all_findings:
+            _oast_budget = float(oast_cfg.get("phase_budget_secs_max", 1800 if _tor_active else 1200))
+            _oast_per_call = max(_oast_per_call, 180.0)
+        ok_client, client = _safe_call(OASTClient, session, oast_cfg, call_timeout=30.0)
+        # FIX-3 (2026-06-20): OOB kanalı GERÇEKTEN canlı mı? interactsh kaydı
+        # TypeError/ağ ile başarısızsa (bu taramada olduğu gibi) her hedefe
+        # asla doğrulanamayacak OOB payload atıp timeout'a düşmek anlamsız —
+        # 91 dk israf. Kayıt-ölüyse TÜM fazı atla, durumu dürüstçe yaz.
+        _oob_live = True
+        _oast_skipped = False
+        if ok_client and hasattr(client, "is_oob_live"):
             try:
-                _chain_builder = _EvidenceChainBuilder()
-                _chain_builder.annotate_results(results)
-                chains = results.get("attack_chains", [])
-                if chains:
-                    _logger.info(f"[PlanB/B9] Built {len(chains)} attack chains")
-                    print(f"[B9] Attack chains: {len(chains)} correlation(s) found")
-                    critical_chains = [c for c in chains if c.get("chain_severity") == "Critical"]
-                    if critical_chains:
-                        print(f"  [!!] Critical chains: {len(critical_chains)}")
-                        for c in critical_chains[:3]:
-                            print(f"      - {c['title']} (score={c['chain_score']})")
-            except Exception as _cb_exc:
-                _logger.debug(f"[PlanB] EvidenceChainBuilder error: {_cb_exc!r}")
+                _oob_live = bool(client.is_oob_live(timeout=30.0))
+            except Exception as _live_exc:
+                _oob_live = False
+                _logger.debug(f"[OAST] is_oob_live check failed: {_live_exc!r}")
+        if ok_client and not _oob_live:
+            print("[i] OAST (ikincil OOB testi) atlandı: public interact.sh "
+                  "kaydı yanıt vermedi. Bu, taramanın BAŞARISIZ olduğu anlamına "
+                  "GELMEZ — yalnız kör/OOB (sunucudan dışarı çağrı) doğrulaması "
+                  "bu tarama için devre dışı; diğer tüm fazlar normal çalışır. "
+                  "(interact.sh public sunucusu sık sık erişilemez olur.)")
+            if callable(globals().get("add_result")):
+                add_result("meta", {"stage": "oast",
+                                    "status": "skipped:oob_registration_failed"})
+            _oast_skipped = True  # döngüyü atla (ama init-fail DEĞİL)
+        if ok_client and not _oast_skipped:
+            _oast_done = 0
+            for u in (_inj_endpoints if _oast_unlimited else _inj_endpoints[:20]):
+                _elapsed = time.time() - t
+                if _elapsed >= _oast_budget:
+                    print(f"[i] OAST bütçesi ({int(_oast_budget)}s) doldu — "
+                          f"{_oast_done} hedef tarandı, kalanlar atlandı.")
+                    if callable(globals().get("add_result")):
+                        add_result("meta", {"stage": "oast",
+                                            "status": f"budget_exceeded:{int(_oast_budget)}s",
+                                            "targets_scanned": _oast_done})
+                    break
+                disc = {"query": discovered.get("query", []), "body": [], "json": [], "headers": [],
+                        "cookies": []}
+                limits = {"max_injections_per_loc": int(oast_cfg.get("max_injections_per_loc", 3))}
+                kw = dict(
+                    session=session,
+                    target={"url": u, "method": "GET"},
+                    oast_client=client,
+                    discovered=disc,
+                    report_cb=(lambda f: add_result("oast", redact_sensitive(f)) if callable(
+                        globals().get("add_result")) else None),
+                    limits=limits,
+                    auth_ctx=auth_ctx,
+                )
+                fkw = _kw_filter(run_oast_on_target, **kw)
+                # Hedef başına timeout: per-call tavanı ile kalan bütçenin küçüğü.
+                _call_to = max(15.0, min(_oast_per_call, _oast_budget - _elapsed))
+                ok_oast, findings = _safe_call(run_oast_on_target, **fkw, call_timeout=_call_to)
+                _oast_done += 1
+                if ok_oast and findings:
+                    for f in findings:
+                        if callable(globals().get("add_result")):
+                            add_result("oast", redact_sensitive(f))
+                elif not ok_oast and callable(globals().get("add_result")):
+                    add_result("errors", {"stage": "oast", "url": u, "error": str(findings)})
+        elif not ok_client:
+            if callable(globals().get("add_result")):
+                add_result("errors", {"stage": "oast", "error": f"client_init_failed:{client}"})
+        mark("oast", t)
 
-        report_payload = dict(results)
-        report_payload.update(get_bucket_results())
-        report_payload.update(buckets)
-        # Bucket'lardan nmap/tls/discovery verilerini açıkça al
-        _bkts = get_bucket_results()
-        report_payload.update({
-            "meta": {
-                "target": url,
-                "mode": mode,
-                "detailed": detailed,
-            },
-            "final": final,
-            # 'final' burada verify_and_score'un ürettiği TAM konsolide listedir →
-            # otoriter işaretle ki rapor katmanı (html_dashboard/_iter_findings) onu
-            # tek-kaynak kabul edip ham kovalarla yeniden agregasyona gitmesin.
-            "_final_authoritative": True,
-            "phase_timings": results.get("phase_timings", {}),
-            "crawl_summary": results.get("crawl_summary"),
-            "security_headers_summary": results.get("security_headers_summary"),
-            "port_scan_summary": results.get("port_scan_summary"),
-            "discovery_summary": results.get("discovery_summary"),
-            # Nmap: bucket veya results'tan
-            "nmap": _bkts.get("nmap") or results.get("nmap") or results.get("port_scan") or [],
-            # TLS: bucket veya results'tan; _e_table_tls_headers normalize eder
-            "tls": _bkts.get("tls") or results.get("tls") or [],
-            "tls_summary": results.get("tls_summary") or [],
-            # Discovery: bucket'lardan
-            "discovery": _bkts.get("discovery") or results.get("discovery") or [],
-            "files_discovered": _bkts.get("files_discovered") or results.get("files_discovered") or [],
-            # Plan B data
-            "attack_chains": results.get("attack_chains") or [],
-            "tech_profile": results.get("tech_profile") or {},
-            "endpoint_priority_summary": results.get("endpoint_priority_summary") or {},
-        })
+    # ===================== SKORLAMA + RAPORLAMA (EN SON) =====================
+    # Tüm taramalar (pasif/aktif/offensive/fuzz/OAST) bittikten SONRA tek
+    # seferde skorla + raporla. Böylece rapor HER bulguyu kapsar ve program
+    # "Tamamlandı" dediğinde gerçekten bitmiş olur.
+    print("[•] Skorlama/Doğrulama (MD)…")
+    t = mark("reporting")
+    buckets = get_bucket_results()
 
-        out = perform_reporting(session, cfg, report_payload)
-        written = (out or {}).get("written", {})
-        mark("reporting", t)
+    all_dicts = []
+    for _k, _lst in (buckets or {}).items():
+        if isinstance(_lst, list):
+            for _it in _lst:
+                if isinstance(_it, dict):
+                    all_dicts.append(_it)
 
-        # Rapor başarıyla üretildi → finally safety-net'in İKİNCİ kez raporlamasını
-        # engelle (çift "Raporlama süreci" çıktısını önler).
-        globals()["_REPORTING_DONE"] = True
+    # OAST event'lerini TÜM kayıtlardan topla (filtrelemeden önce — event
+    # taşıyan kayıt elensin istemeyiz).
+    oast_events = []
+    for _it in all_dicts:
+        evs = _it.get("events")
+        if isinstance(evs, list):
+            for _ev in evs:
+                if isinstance(_ev, dict):
+                    oast_events.append(_ev)
 
-        if driver is not None:
-            quit_driver(driver)  # kapat + reaper kaydından düş
-        s = session
-        if s is not None:
-            getattr(s, 'close', lambda: None)()
-        print("\n[i] Tamamlandı.")
-        print(
-            # yazılan dosyalar ve webhook sonucunu içerir
-            f"[i] Üretilen dosyalar: {json.dumps(written, ensure_ascii=False)}")
+    # B3 FIX (saçmalayan kayıt): get_bucket_results() TÜM kovaları döndürür —
+    # "errors", "meta", "oast" timeout kayıtları dahil. Eskiden bunların hepsi
+    # skorlanıp `final`'e (ve SARIF/JUnit/results.json'a) sahte CVSS 6.1/Medium
+    # ile giriyordu: 142 adet type'sız/severity'siz hayalet "bulgu" (ör.
+    # {stage:oast, error:timeout}). HTML rapor bunları _has_label ile zaten
+    # eliyordu ama makine-okur çıktılar kirleniyordu. Gerçek bulgu en az bir
+    # kimlik alanı taşır (type/title/severity/name/vuln); taşımayan saf hata/
+    # meta/timeout kayıtlarını skorlamadan önce ele.
+    # Tutma kümesi HTML raporun _has_label filtresiyle (type/title/message)
+    # hizalı — artı severity/name/vuln. Böylece rapor ile final/SARIF tutarlı:
+    # raporun göstereceği hiçbir bulgu elenmez, kimliksiz hata/meta/timeout
+    # kayıtları (message dahil hiçbir kimlik alanı yok) ise elenir.
+    def _is_real_finding(it: dict) -> bool:
+        return any(it.get(k) for k in ("type", "title", "message", "severity", "name", "vuln"))
+
+    all_findings = [_it for _it in all_dicts if _is_real_finding(_it)]
+    _n_dropped = len(all_dicts) - len(all_findings)
+    if _n_dropped:
+        _logger.debug(
+            "[main] %d bulgu-olmayan kayıt (errors/meta/timeout) skorlamadan elendi",
+            _n_dropped,
+        )
+
+    final = verify_and_score(all_findings, oast_events)
+
+    # Plan B (B9): Evidence chain builder — correlate findings into attack chains
+    if _PLAN_B_AVAILABLE and _EvidenceChainBuilder is not None and all_findings:
+        try:
+            _chain_builder = _EvidenceChainBuilder()
+            _chain_builder.annotate_results(results)
+            chains = results.get("attack_chains", [])
+            if chains:
+                _logger.info(f"[PlanB/B9] Built {len(chains)} attack chains")
+                print(f"[B9] Attack chains: {len(chains)} correlation(s) found")
+                critical_chains = [c for c in chains if c.get("chain_severity") == "Critical"]
+                if critical_chains:
+                    print(f"  [!!] Critical chains: {len(critical_chains)}")
+                    for c in critical_chains[:3]:
+                        print(f"      - {c['title']} (score={c['chain_score']})")
+        except Exception as _cb_exc:
+            _logger.debug(f"[PlanB] EvidenceChainBuilder error: {_cb_exc!r}")
+
+    report_payload = dict(results)
+    report_payload.update(get_bucket_results())
+    report_payload.update(buckets)
+    # Bucket'lardan nmap/tls/discovery verilerini açıkça al
+    _bkts = get_bucket_results()
+    report_payload.update({
+        "meta": {
+            "target": url,
+            "mode": mode,
+            "detailed": detailed,
+        },
+        "final": final,
+        # 'final' burada verify_and_score'un ürettiği TAM konsolide listedir →
+        # otoriter işaretle ki rapor katmanı (html_dashboard/_iter_findings) onu
+        # tek-kaynak kabul edip ham kovalarla yeniden agregasyona gitmesin.
+        "_final_authoritative": True,
+        "phase_timings": results.get("phase_timings", {}),
+        "crawl_summary": results.get("crawl_summary"),
+        "security_headers_summary": results.get("security_headers_summary"),
+        "port_scan_summary": results.get("port_scan_summary"),
+        "discovery_summary": results.get("discovery_summary"),
+        # Nmap: bucket veya results'tan
+        "nmap": _bkts.get("nmap") or results.get("nmap") or results.get("port_scan") or [],
+        # TLS: bucket veya results'tan; _e_table_tls_headers normalize eder
+        "tls": _bkts.get("tls") or results.get("tls") or [],
+        "tls_summary": results.get("tls_summary") or [],
+        # Discovery: bucket'lardan
+        "discovery": _bkts.get("discovery") or results.get("discovery") or [],
+        "files_discovered": _bkts.get("files_discovered") or results.get("files_discovered") or [],
+        # Plan B data
+        "attack_chains": results.get("attack_chains") or [],
+        "tech_profile": results.get("tech_profile") or {},
+        "endpoint_priority_summary": results.get("endpoint_priority_summary") or {},
+    })
+
+    out = perform_reporting(session, cfg, report_payload)
+    written = (out or {}).get("written", {})
+    mark("reporting", t)
+
+    # Rapor başarıyla üretildi → finally safety-net'in İKİNCİ kez raporlamasını
+    # engelle (çift "Raporlama süreci" çıktısını önler).
+    globals()["_REPORTING_DONE"] = True
+
+    if driver is not None:
+        quit_driver(driver)  # kapat + reaper kaydından düş
+    s = session
+    if s is not None:
+        getattr(s, 'close', lambda: None)()
+    print("\n[i] Tamamlandı.")
+    print(
+        # yazılan dosyalar ve webhook sonucunu içerir
+        f"[i] Üretilen dosyalar: {json.dumps(written, ensure_ascii=False)}")
 
 
 def _as_int(x, default: int = 0) -> int:

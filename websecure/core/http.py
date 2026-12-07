@@ -1401,7 +1401,7 @@ def classify_access_block(status: int, headers, body: str) -> str:
 # ---------------------------------------------------------------------------
 def hpm_current_policy() -> dict:
     try:
-        from websecure.core.phases import hpm_current_policy as _hpm_pol
+        from websecure.core.phases._hprofile import hpm_current_policy as _hpm_pol
         return _hpm_pol()
     except (ImportError, AttributeError) as exc:
         _logger.debug(f"[HTTP] hpm_current_policy import failed: {exc!r}")
@@ -1409,7 +1409,7 @@ def hpm_current_policy() -> dict:
 
 def hpm_record_status(status_code: int) -> None:
     try:
-        from websecure.core.phases import hpm_record_status as _hpm_rec
+        from websecure.core.phases._hprofile import hpm_record_status as _hpm_rec
         _hpm_rec(int(status_code))
     except (ImportError, AttributeError) as exc:
         _logger.debug(f"[HTTP] hpm_record_status import failed: {exc!r}")

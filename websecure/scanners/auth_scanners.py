@@ -991,18 +991,17 @@ class OAuth2AttackSurface(BaseScanner):
                 if not (isinstance(payload, dict) and "active" in payload
                         and isinstance(payload.get("active"), bool)):
                     continue
-                if True:
-                    results.append({
-                        "vuln_type": "OAuth2 Token Introspection Endpoint Exposed",
-                        "url": url, "severity": "High",
-                        "description": (
-                            "Token introspection endpoint is accessible without client authentication. "
-                            "Allows any party to probe token validity and extract claims (sub, scope, exp)."
-                        ),
-                        "evidence": {"path": path, "status": r.status_code, "body_snippet": (r.text or "")[:200]},
-                    })
-                    self.report_finding(**results[-1])
-                    break
+                results.append({
+                    "vuln_type": "OAuth2 Token Introspection Endpoint Exposed",
+                    "url": url, "severity": "High",
+                    "description": (
+                        "Token introspection endpoint is accessible without client authentication. "
+                        "Allows any party to probe token validity and extract claims (sub, scope, exp)."
+                    ),
+                    "evidence": {"path": path, "status": r.status_code, "body_snippet": (r.text or "")[:200]},
+                })
+                self.report_finding(**results[-1])
+                break
             except Exception as exc:
                 _logger6.debug("[OAuth2] introspect %s: %s", path, exc)
         return results

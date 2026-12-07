@@ -759,7 +759,7 @@ class HumanLikeAdapter:
         kwargs["headers"] = merged
         return kwargs
 
-    def _human_sleep(self, response_size: int = 0) -> None:
+    def _human_sleep(self) -> None:
         """
         Apply a realistic inter-request delay.
 
