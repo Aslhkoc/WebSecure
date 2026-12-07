@@ -210,12 +210,21 @@ class KatanaWrapper(ToolIntegration):
 
             timed_out = False
             stderr_b = b""
+            # Çağıran fazın İŞBİRLİKÇİ son anı (monotonic) verildiyse subprocess
+            # beklemesi onu AŞMAZ: aksi halde faz watchdog'u (katana=180s) katana'nın
+            # 240s beklemesinden ÖNCE dolup fazı terk ediyor ve kısmi çıktı bile
+            # hiç ayrıştırılmıyordu.
+            comm_timeout = effective_timeout(self.crawl_duration_s)
+            _dl = kwargs.get("deadline")
+            if isinstance(_dl, (int, float)):
+                _left = float(_dl) - time.monotonic()
+                comm_timeout = max(5.0, _left) if comm_timeout is None else max(5.0, min(comm_timeout, _left))
             try:
-                _, stderr_b = proc.communicate(timeout=effective_timeout(self.crawl_duration_s))
+                _, stderr_b = proc.communicate(timeout=comm_timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 logger.warning(
-                    f"[katana] Subprocess zaman aşımı ({self.crawl_duration_s}s) — "
+                    f"[katana] Subprocess zaman aşımı ({round(comm_timeout)}s) — "
                     "process öldürülüyor, kısmi sonuçlar kullanılacak"
                 )
                 proc.kill()

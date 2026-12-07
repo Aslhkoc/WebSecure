@@ -1715,16 +1715,22 @@ def flush(ctx=None):
         _logger.debug(f"[phases] flush skipped: {exc!r}")
 
 
+_KATANA_CLAIM_LOCK = threading.Lock()
+
+
 def _runner_katana(ctx) -> None:
     """katana web crawler — keşif fazı öncesi JS-aware endpoint tarama."""
     try:
-        # İDEMPOTENCY (2026-06-22): katana HEM bağımsız 'katana' fazı HEM de
-        # _runner_discovery içinden çağrılır (ikisi de Stage-1, paralel) → eskiden
-        # iki kez koşup discovery'nin watchdog bütçesini yiyordu. Bir kez koştuysa
-        # tekrar etme (sonuç ctx.results["endpoints"]'te).
+        # İDEMPOTENCY: tek çağıran artık bağımsız 'katana' fazıdır (2026-12-07'de
+        # _runner_discovery'deki inline çağrı kaldırıldı). Bayrak yine de İŞ
+        # BAŞINDA ve kilit altında alınır: eskiden iş BİTİNCE set ediliyordu →
+        # eşzamanlı iki çağıran ikisi de geçip katana'yı çift koşuyordu.
         _cr = getattr(ctx, "results", None)
-        if isinstance(_cr, dict) and _cr.get("_katana_done"):
-            return
+        if isinstance(_cr, dict):
+            with _KATANA_CLAIM_LOCK:
+                if _cr.get("_katana_done"):
+                    return
+                _cr["_katana_done"] = True
         from websecure.integrations.katana import KatanaWrapper
         wrapper = KatanaWrapper()
         if not wrapper.is_available():
@@ -1746,12 +1752,20 @@ def _runner_katana(ctx) -> None:
         # taramada kısmi sonuçla kesiliyordu — subprocess timeout buna bağlı)
         crawl_duration_s = int(katana_cfg.get("crawl_duration_s") or 240)
         rate_limit = int(katana_cfg.get("rate_limit") or 50)
+        # Faz watchdog'u (katana=180s) varsayılan 240s crawl'dan KISAYDI → katana
+        # yavaşladığında faz terk ediliyor, kısmi sonuç da kayboluyordu. Crawl
+        # süresi (katana -ct graceful çıkışı) fazın işbirlikçi son anına sığdırılır;
+        # parse+merge için ~10s pay bırakılır.
+        _kdl = _phase_deadline()
+        if _kdl is not None:
+            crawl_duration_s = max(15, min(crawl_duration_s, int(_kdl - _t.monotonic()) - 10))
         wrapper.depth = depth
         wrapper.crawl_duration_s = crawl_duration_s
         wrapper.rate_limit = rate_limit
         # Proxy'i geç — Tor aktifse gerçek IP sızmasın
         _katana_proxy = _resolve_proxy(ctx)
-        result = wrapper.run(url, depth=depth, js_crawl=js_crawl, proxy=_katana_proxy)
+        result = wrapper.run(url, depth=depth, js_crawl=js_crawl, proxy=_katana_proxy,
+                             deadline=_kdl)
         unique_urls = result.extra.get("unique_urls", [])
         endpoints_data = result.extra.get("endpoints", [])
         timed_out = result.extra.get("timed_out", False)
@@ -1795,8 +1809,6 @@ def _runner_katana(ctx) -> None:
             f"[phases] katana: {len(unique_urls)} URL keşfedildi"
             f"{'  [kısmi-timeout]' if timed_out else ''}"
         )
-        if isinstance(_cr, dict):
-            _cr["_katana_done"] = True
     except Exception as e:
         _logger.warning(f"[phases] katana runner error: {e}")
         _report_phase_error("katana", "phases._runner_katana", e)
@@ -2211,8 +2223,12 @@ def _runner_discovery(ctx) -> None:
     if is_blocked(ctx):
         add_result('meta', {'stage': 'discovery', 'status': 'skipped:blocked'})
         return
-    # Katana kuruluysa keşif öncesi çalıştır — endpoint havuzunu zenginleştirir
-    _runner_katana(ctx)
+    # Katana burada ÇAĞRILMAZ (2026-12-07). Kendi Aşama-1 fazı ('katana') var ve
+    # Aşama-2 tüm Aşama-1'i beklediği için URL'leri saldırı fazlarına yine ulaşır.
+    # Eskiden burada senkron çağrılıyordu: (1) config'te katana KAPALI olsa da
+    # koşuyordu (config-ghost), (2) katana'nın 240s'si discovery watchdog'unu (240s)
+    # tek başına yiyip fazı terk ettiriyordu → HTTP crawler/form keşfi hiç koşmuyor,
+    # aynı kodla e2e bir GEÇİP bir KALIYORDU (0 form).
     # CrawlerOrchestrator: HTTP + OpenAPI + GraphQL + gRPC + ParameterMiner + Sitemap
     _runner_http_crawler_orchestrator(ctx)
     run_discovery_extended(ctx)
