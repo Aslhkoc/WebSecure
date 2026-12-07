@@ -246,18 +246,9 @@ from websecure.core.reporting import (
     perform_reporting,
     redact_sensitive,
 )
-from websecure.scanners.graphql import run as _gql_run
 from websecure.core.oast import OASTClient, run_oast_on_target
 from websecure.core.flows import run_business_logic_flows, run_idempotency_checks
 from websecure.core.bl_concurrency import run_race_conditions
-
-
-def graphql_scan(session=None, endpoints=None, results=None, debug=False, **_k):
-    """scanners.graphql.run tek hedef alır; uç listesi üzerinde dönen ince adaptör."""
-    for _ep in list(endpoints or [])[:10]:
-        if isinstance(_ep, str):
-            _gql_run(_ep, session=session, results=results, debug=debug)
-    return None
 
 
 # ------------------ Yardımcılar ------------------
@@ -1355,57 +1346,6 @@ def _run_scan_phases(
     if _n_static > 0:
         _logger.info(f"[fuzz] {_n_static} statik asset enjeksiyon listesinden elendi "
                      f"({len(_inj_endpoints)} enjekte edilebilir hedef)")
-
-    gql_eps = [u for u in endpoints if isinstance(u, str) and ("/graphql" in u.lower())]
-    gql_cfg = (cfg.get("graphql") or {})
-    cfg_eps = list(gql_cfg.get("endpoints") or [])
-    all_gql_eps = list(dict.fromkeys((gql_eps or []) + cfg_eps))
-
-    if all_gql_eps:
-        print("[•] GraphQL RPC testleri…")
-        t = mark("graphql")
-        _gql_func = globals().get("graphql_scan")
-        if callable(_gql_func):
-            base_kw = dict(
-                session=session,
-                endpoints=all_gql_eps[:10],
-                results=results,
-                debug=debug,
-                base_url=url,
-                verify=bool(cfg.get('tls_verify', True)),
-                timeout=int((cfg.get('graphql') or {}).get('timeout', 20)),
-            )
-            fkw = _kw_filter(_gql_func, **base_kw)
-
-            ok_gql, err_or_none = _safe_call(_gql_func, **fkw,
-                                             call_timeout=900.0) if fkw else _safe_call(
-                _gql_func, session, all_gql_eps[:10], results, call_timeout=900.0
-            )
-            if not ok_gql and callable(globals().get("add_result")):
-                add_result("errors", {"stage": "graphql", "error": str(err_or_none)})
-        else:
-            if callable(globals().get("add_result")):
-                add_result("errors", {"stage": "graphql", "error": "module_missing"})
-        mark("graphql", t)
-
-        if bool(gql_cfg.get("deep", True)):
-            print("[•] GraphQL derin saldırı testleri…")
-            t = mark("graphql_deep")
-            _gql_att_func = globals().get("graphql_attack_scan")
-            if callable(_gql_att_func):
-                deep_kw = dict(session=session, endpoints=all_gql_eps[:10], results=results, debug=debug,
-                               config=cfg)
-                fkw = _kw_filter(_gql_att_func, **deep_kw)
-                ok_gqa, err_or_none = _safe_call(_gql_att_func, **fkw,
-                                                 call_timeout=900.0) if fkw else _safe_call(
-                    _gql_att_func, session, all_gql_eps[:10], results, call_timeout=900.0
-                )
-                if not ok_gqa and callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "graphql_deep", "error": str(err_or_none)})
-            else:
-                if callable(globals().get("add_result")):
-                    add_result("errors", {"stage": "graphql_deep", "error": "module_missing"})
-            mark("graphql_deep", t)
 
     # --- Exploit Orchestrator (exploitation.enabled=true ise) ---
     _exploit_cfg = (cfg.get("exploitation") or {}) if isinstance(cfg, dict) else {}

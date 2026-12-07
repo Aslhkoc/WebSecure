@@ -2889,11 +2889,19 @@ def _runner_scanners_graphql(ctx) -> None:
         return
     base_url = (getattr(ctx, "url", None) or getattr(ctx, "base_url", None) or "")
     sess = getattr(ctx, "session", None)
+    cfg = getattr(ctx, "config", {}) or {}
+    # GraphQLScanner.run(url) her çağrıda base'den /graphql common-path keşfi yapar.
+    # Ek olarak config.graphql.endpoints'te elle verilen uçları da tara (eski main.py
+    # graphql bloğunun tek benzersiz davranışı buydu) — tekrarları ele.
+    _cfg_eps = [e for e in ((cfg.get("graphql") or {}).get("endpoints") or []) if isinstance(e, str)]
+    targets = list(dict.fromkeys(([base_url] if base_url else []) + _cfg_eps))
+    if not targets:
+        return
     scanner = mod.GraphQLScanner(sess, debug=bool(getattr(ctx, "debug", False)))
     # It updates ctx.results internally if it inherits keys
-    # But checks return.
-    res = scanner.run(base_url)
-    _merge_results(ctx, res)
+    for _gql_ep in targets:
+        res = scanner.run(_gql_ep)
+        _merge_results(ctx, res)
 
 def _runner_scanners_tls(ctx) -> None:
     # Use scanners.tls if available
