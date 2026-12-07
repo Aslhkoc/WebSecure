@@ -248,7 +248,6 @@ from websecure.core.reporting import (
 )
 from websecure.scanners.graphql import run as _gql_run
 from websecure.scanners.ssrf_xxe import scan as ssrf_xxe_scan
-from websecure.scanners.file_upload import run as file_upload_scan
 from websecure.core.oast import OASTClient, run_oast_on_target
 from websecure.core.flows import run_business_logic_flows, run_idempotency_checks
 from websecure.core.bl_concurrency import run_race_conditions
@@ -1432,25 +1431,6 @@ def _run_scan_phases(
                 if callable(globals().get("add_result")):
                     add_result("errors", {"stage": "graphql_deep", "error": "module_missing"})
             mark("graphql_deep", t)
-
-    upload_eps = []
-    for fm in results.get("forms_meta", []):
-        if any(inp.get("type") == "file" for inp in (fm.get("inputs") or [])):
-            upload_eps.append(fm.get("action") or fm.get("page"))
-    upload_eps = list(dict.fromkeys([u for u in upload_eps if u]))
-    # File-Upload
-    if upload_eps and callable(globals().get("file_upload_scan")):
-        print("[•] Dosya yükleme testleri…")
-        t = mark("file_upload")
-        ok_fu, err_or_none = _safe_call(
-            file_upload_scan,
-            session, upload_eps[:15], results,
-            debug=debug, base_url=url,
-            call_timeout=900.0
-        )
-        if not ok_fu and callable(globals().get("add_result")):
-            add_result("errors", {"stage": "file_upload", "error": str(err_or_none)})
-        mark("file_upload", t)
 
     # --- Exploit Orchestrator (exploitation.enabled=true ise) ---
     _exploit_cfg = (cfg.get("exploitation") or {}) if isinstance(cfg, dict) else {}
