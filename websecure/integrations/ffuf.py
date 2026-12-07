@@ -583,10 +583,16 @@ class FFUFWrapper(ToolIntegration):
         threads: int = 20,
         match_codes: str = "200,204,301,302,401,403",
         proxy: Optional[str] = None,
+        deadline: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         """
         Fuzz header names — inject FUZZ as the header name with a fixed value of '1'.
         Useful for discovering hidden/undocumented headers that change behavior.
+
+        Ham sonuçları döndürür; ffuf -mc ile eşleşen HER header gelir (normal sayfada
+        hepsi 200). Gerçek "davranış değiştiren header" ayrımı çağıranın baseline
+        karşılaştırmasıdır (phases._is_real_header_bypass). ``deadline`` (monotonic)
+        verilirse alt süreç onu aşmaz.
         """
         if not self.is_available():
             logger.warning("[Ffuf] fuzz_headers: binary bulunamadı, atlanıyor.")
@@ -620,15 +626,19 @@ class FFUFWrapper(ToolIntegration):
             proc, _unreg = _run_proc_tracked(
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
+            _comm_to = effective_timeout(120)
+            if deadline is not None:
+                _left = max(5.0, deadline - time.monotonic())
+                _comm_to = _left if _comm_to is None else min(_comm_to, _left)
             try:
-                proc.communicate(timeout=effective_timeout(120))
+                proc.communicate(timeout=_comm_to)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 try:
                     proc.communicate(timeout=10)
                 except subprocess.TimeoutExpired:
                     pass
-                logger.warning("[FFUF] Header name fuzz timed out (120s)")
+                logger.warning(f"[FFUF] Header name fuzz timed out ({_comm_to}s)")
             finally:
                 if _unreg:
                     _unreg(proc)

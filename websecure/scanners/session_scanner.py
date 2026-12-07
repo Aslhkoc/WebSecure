@@ -869,6 +869,34 @@ class SessionScanner(BaseScanner):
             except Exception as e:
                 logger.warning(f"[SessionScanner] {name} hatası: {e}")
 
+        # Logout sonrası oturum geçersizleştirme — yalnız kullanıcı auth tanımladıysa
+        # (logout_url + auth_check_url dahil); kanıt zinciri prober içinde.
+        cfg = kwargs.get("config") or {}
+        if ((cfg.get("auth") or {}).get("logout_url")):
+            try:
+                res = SessionLifecycleProber(timeout=_TIMEOUT, session=self.session) \
+                    .test_post_logout_validity(cfg)
+                if res.get("tested") and res.get("post_logout_valid"):
+                    self.report_finding(
+                        type="Session Not Invalidated After Logout",
+                        severity="High",
+                        url=res.get("protected_url"),
+                        logout_url=res.get("logout_url"),
+                        replayed=res.get("replayed"),
+                        replay_status=res.get("replay_status"),
+                        description=res.get("description", ""),
+                        remediation=(
+                            "Logout'ta oturumu SUNUCU tarafında sonlandırın (session store'dan "
+                            "silin / token'ı iptal listesine alın); yalnız istemci cookie'sini "
+                            "silmek yeterli değildir."
+                        ),
+                    )
+                    all_findings.append({**res, "scanner": "SessionLifecycleProber"})
+                elif not res.get("tested"):
+                    logger.info(f"[SessionScanner] Logout testi atlandı: {res.get('reason') or res.get('error')}")
+            except Exception as e:
+                logger.debug(f"[SessionScanner] Logout invalidation test failed: {e}")
+
         # Session entropy analysis (non-destructive, no credentials needed)
         try:
             entropy_analyzer = SessionEntropyAnalyzer(sample_count=6, session=self.session)

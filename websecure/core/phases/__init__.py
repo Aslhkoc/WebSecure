@@ -3291,7 +3291,9 @@ def _runner_session_scanner(ctx) -> None:
     try:
         scanner_cls = getattr(mod, "SessionScanner", None)
         if scanner_cls:
-            scanner_cls(session=sess, results=results, debug=False).run(url)
+            # config: auth tanımlıysa logout-sonrası oturum testi koşar
+            scanner_cls(session=sess, results=results, debug=False).run(
+                url, config=getattr(ctx, "config", {}) or {})
         else:
             run_fn = getattr(mod, "run", None)
             if callable(run_fn):
@@ -6576,6 +6578,49 @@ def run_ffuf_scan(ctx) -> None:
                     )
             except Exception as _hdr_exc:
                 _logger.debug(f"[FFUF] Header fuzzing skipped: {_hdr_exc!r}")
+
+            # --- Gizli header ADI keşfi (FUZZ: 1) ---
+            # Değer-fuzz'dan farkı: bilinen header'a değer denemez, header'ın
+            # VARLIĞININ davranışı değiştirip değiştirmediğine bakar (debug/iç
+            # header'lar). Aynı baseline kuralı: yalnız erişim durumu ya da içerik
+            # belirgin değişirse bulgu — yoksa normal sayfada her ad 200 döner.
+            try:
+                _hn_raw = wrapper.fuzz_header_names(
+                    url=url,
+                    proxy=proxy,
+                    threads=min(int(_ffuf_profile.get("threads", 20)), 20),
+                    deadline=_phase_deadline(),
+                )
+                if _hn_raw:
+                    _hn_session = getattr(ctx, "session", None) or hardened_session({})
+                    _hn_bs, _hn_bl = _header_fuzz_baseline(_hn_session, url)
+                    _hn_kept = [h for h in _hn_raw
+                                if _is_real_header_bypass(_hn_bs, _hn_bl, h)]
+                    for h in _hn_kept:
+                        _hn_name = h.get("input", "") or "unknown"
+                        add_result("offensive", {
+                            "type": "Hidden Header Changes Response",
+                            "severity": "Low",
+                            "url": url,
+                            "tool": "ffuf",
+                            "fuzz_mode": "header_name",
+                            "fuzzed_header": _hn_name,
+                            "fuzzed_value": "1",
+                            "status": h.get("status", 0),
+                            "baseline_status": _hn_bs,
+                            "message": (
+                                f"'{_hn_name}: 1' header'ı yanıtı değiştirdi → HTTP "
+                                f"{h.get('status', 0)} / {h.get('length', '?')} bayt "
+                                f"(baseline: HTTP {_hn_bs} / {_hn_bl} bayt) — gizli/iç "
+                                "header davranışı, elle doğrulayın"
+                            ),
+                        })
+                    _logger.info(
+                        f"[FFUF] Header-adı keşfi: {len(_hn_kept)} davranış değiştiren "
+                        f"/ {len(_hn_raw)} aday (baseline HTTP {_hn_bs})"
+                    )
+            except Exception as _hn_exc:
+                _logger.debug(f"[FFUF] Header-adı keşfi atlandı: {_hn_exc!r}")
 
     finally:
         # Cleanup — dizin + API + uzantı bütçeli temp listelerinin hepsi silinmeli.

@@ -327,52 +327,93 @@ class SessionLifecycleProber:
         self.timeout = timeout
         self._session = session  # optional parent SmartSession reference
 
-    def test_post_logout_validity(
-        self,
-        login_url: str,
-        logout_url: str,
-        protected_url: str,
-        credentials: Dict[str, str],
-    ) -> Dict[str, Any]:
+    @staticmethod
+    def _authed_view(resp, anon_body: str, marker: Optional[str]) -> bool:
+        """Yanıt OTURUMLU görünümü mü? ``marker`` (auth.valid_marker) verildiyse
+        kesin ölçüt odur; yoksa 2xx + login/logout'a yönlenmemiş + anonim
+        görünümden belirgin FARKLI gövde (oran < 0.9)."""
+        if resp is None or not (200 <= resp.status_code < 300):
+            return False
+        body = resp.text or ""
+        if marker:
+            return marker in body
+        final = (getattr(resp, "url", "") or "").lower()
+        if any(k in final for k in ("login", "logout", "signin", "sign-in")):
+            return False
+        import difflib
+        return difflib.SequenceMatcher(None, anon_body[:20000], body[:20000]).quick_ratio() < 0.9
+
+    def test_post_logout_validity(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """Logout sunucu tarafında oturumu geçersiz kılıyor mu (OWASP WSTG-SESS-06)?
+
+        Yalnız kullanıcı tanımlı ``auth`` ile koşar (login_url, username, password,
+        logout_url, auth_check_url; ops. valid_marker) — URL TAHMİN EDİLMEZ: yanlış
+        logout URL'i "logout hiç olmadı"yı "oturum geçersizleşmedi" gibi gösterir.
+
+        Kanıt zinciri — biri tutmazsa ``tested=False`` (bulgu YOK):
+          1. anonim istek korumalı sayfayı GÖREMEZ, login sonrası GÖRÜR
+             (login gerçekten çalıştı + sayfa gerçekten korumalı);
+          2. logout yapan oturumun KENDİSİ artık göremez (logout gerçekten oldu);
+          3. logout ÖNCESİ cookie/Authorization yeni bir istemciden yeniden
+             gönderilince sayfa hâlâ GÖRÜNÜYORSA → sunucu oturumu öldürmemiş.
         """
-        1. Login -> save session cookies
-        2. Logout
-        3. Re-use saved session cookies on protected_url
-        Returns whether old session is still valid (vulnerability).
-        """
-        s = hardened_session({})
-        s.verify = False
+        auth = (config or {}).get("auth") or {}
+        logout_url = (auth.get("logout_url") or "").strip()
+        protected_url = (auth.get("auth_check_url") or "").strip()
+        marker = auth.get("valid_marker") or None
+        if not (auth.get("login_url") and auth.get("username") and auth.get("password")
+                and logout_url.startswith(("http://", "https://"))
+                and protected_url.startswith(("http://", "https://"))):
+            return {"tested": False, "reason": "auth.login_url/username/password/logout_url/auth_check_url gerekli"}
+
+        def _fresh():
+            s = hardened_session({})
+            s.verify = False
+            return s
+
         try:
-            # Step 1: Login (yanıt gövdesi değil, oluşan oturum cookie'leri önemli)
-            s.post(login_url, data=credentials, timeout=self.timeout, allow_redirects=True)
-            pre_logout_cookies = dict(s.cookies)
-            if not pre_logout_cookies:
-                return {"error": "No cookies after login", "tested": False}
+            from websecure.core.auth_flow import login as _login
+            anon_resp = _fresh().get(protected_url, timeout=self.timeout, allow_redirects=True)
+            anon_body = anon_resp.text or ""
 
-            # Step 2: Logout
+            s = _fresh()
+            _login(s, config)
+            pre_cookies = dict(s.cookies)
+            pre_authz = s.headers.get("Authorization")
+            r_auth = s.get(protected_url, timeout=self.timeout, allow_redirects=True)
+            if self._authed_view(anon_resp, anon_body, marker) or not self._authed_view(r_auth, anon_body, marker):
+                return {"tested": False, "reason": "login doğrulanamadı ya da sayfa korumalı değil"}
+            if not (pre_cookies or pre_authz):
+                return {"tested": False, "reason": "login sonrası cookie/token yok"}
+
             s.get(logout_url, timeout=self.timeout, allow_redirects=True)
+            r_self = s.get(protected_url, timeout=self.timeout, allow_redirects=True)
+            # Logout eden oturumun kendisi hâlâ görebiliyorsa "logout olmadı" (yanlış
+            # URL) ile "sunucu geçersiz kılmadı" AYIRT EDİLEMEZ → belirsiz, bulgu yok.
+            # (Yalnız Authorization header'lı durumsuz token'lar bu yüzden test dışı:
+            # istemci header'ı tutmaya devam eder.)
+            if self._authed_view(r_self, anon_body, marker):
+                return {"tested": False, "reason": "logout doğrulanamadı (logout_url yanlış ya da yalnız bearer token)"}
 
-            # Step 3: Replay old session with a fresh hardened session
-            replay_session = hardened_session({})
-            replay_session.verify = False
-            replay_session.cookies.update(pre_logout_cookies)
-            r_replay = replay_session.get(protected_url, timeout=self.timeout, allow_redirects=True)
-
-            still_valid = r_replay.status_code == 200 and (
-                "logout" not in r_replay.url.lower()
-                and "login" not in r_replay.url.lower()
-                and "sign" not in r_replay.url.lower()
-            )
+            replay = _fresh()
+            replay.cookies.update(pre_cookies)
+            if pre_authz:
+                replay.headers["Authorization"] = pre_authz
+            r_replay = replay.get(protected_url, timeout=self.timeout, allow_redirects=True)
+            still_valid = self._authed_view(r_replay, anon_body, marker)
             return {
                 "tested": True,
                 "post_logout_valid": still_valid,
+                "protected_url": protected_url,
+                "logout_url": logout_url,
                 "replay_status": r_replay.status_code,
-                "replay_url": r_replay.url,
+                "replayed": sorted(pre_cookies) + (["Authorization"] if pre_authz else []),
                 "severity": "High" if still_valid else "Informational",
                 "description": (
-                    "Logout sonrası eski oturum cookie'si hâlâ geçerli — session invalidation eksik"
+                    "Logout sonrası eski oturum kimliği hâlâ geçerli — sunucu tarafı "
+                    "session invalidation eksik (çalınan cookie/token logout'tan sonra da kullanılabilir)"
                     if still_valid
-                    else "Session logout sonrası geçersiz kılınmış (doğru davranış)"
+                    else "Oturum logout sonrası sunucu tarafında geçersiz kılınmış (doğru davranış)"
                 ),
             }
         except Exception as e:
