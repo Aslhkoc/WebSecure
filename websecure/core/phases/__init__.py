@@ -1122,6 +1122,7 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     "reporting":           60,
     "exploit_orchestrator": 120,
     "chain_reactor":        120,
+    "oast_active":          300,
 }
 _DEFAULT_PHASE_TIMEOUT = 120  # 2 min default (was 5 min — too long for light scanners)
 
@@ -1258,6 +1259,9 @@ _PHASE_PRIORITY: Dict[str, int] = {
     # Düşük / en son (pasif veya türev)
     "headers_scanner": 35, "session_scanner": 35, "waf_fingerprint": 35,
     "polyglot_probe": 30, "dalfox_verify": 25,
+    # OAST: önce aktif OOB enjeksiyon, sonra callback doğrulama (poll) — scanner'lardan
+    # sonra, exploit/zincir türevlerinden önce. Yüksek sayı = daha erken.
+    "oast_active": 22, "oast_verification": 18,
     # Exploit/zincir türev fazları EN SON — tüm scanner bulguları birikmeli
     "exploit_orchestrator": 15, "chain_reactor": 12,
 }
@@ -2160,6 +2164,82 @@ def _runner_discovery(ctx) -> None:
 
 def _runner_fuzz_and_param_discovery(ctx) -> None:
     run_fuzz_and_param_discovery(ctx)
+
+def _runner_oast_active(ctx) -> None:
+    """Aktif OAST (OOB) enjeksiyonu — enjekte edilebilir TÜM uçlara query/body/json/
+    header/cookie konumlarında out-of-band payload gönderir. oast_verification fazı
+    sonrasında callback'leri poll eder. Eski main.py OAST bloğunun port'u; FİRM bütçe
+    tavanı (no_timeout'ta bile) korunur. OOB kanalı canlı değilse tüm faz atlanır."""
+    cfg = getattr(ctx, "config", {}) or {}
+    oast_cfg = dict(cfg.get("oast", {}) or {})
+    if not bool(oast_cfg.get("enabled")):
+        add_result("meta", {"stage": "oast_active", "status": "disabled"})
+        return
+    try:
+        from websecure.core.oast import OASTClient, run_oast_on_target  # noqa: PLC0415
+        from websecure.core.http import no_timeout_enabled as _nt  # noqa: PLC0415
+    except ImportError:
+        add_result("meta", {"stage": "oast_active", "status": "skipped:module-not-found"})
+        return
+
+    session = getattr(ctx, "session", None)
+    auth_ctx = getattr(ctx, "auth_ctx", None) or getattr(ctx, "auth", None)
+    endpoints = _param_targets(ctx) or _ctx_endpoints(ctx) or []
+    endpoints = [u for u in endpoints if isinstance(u, str) and not _is_static_asset(u)]
+    if not endpoints:
+        add_result("meta", {"stage": "oast_active", "status": "skipped:no-endpoints"})
+        return
+
+    _budget = float(oast_cfg.get("phase_budget_secs", 300) or 300)
+    _per_call = float(oast_cfg.get("per_target_timeout_secs", 120) or 120)
+    _unlimited = False
+    try:
+        _unlimited = bool(_nt())
+    except Exception:
+        _unlimited = False
+    if _unlimited:
+        # no_timeout'ta bile FİRM tavan (Tor 1800s / doğrudan 1200s) — eskiden inf
+        # idi → kayıt-ölü/Tor'da OAST fazı saatlerce boşa koşuyordu.
+        _tor_active = (os.environ.get("TOR_ACTIVE", "").lower() in ("1", "true", "yes"))
+        _budget = float(oast_cfg.get("phase_budget_secs_max", 1800 if _tor_active else 1200))
+        _per_call = max(_per_call, 180.0)
+
+    client = OASTClient(session, oast_cfg)
+    # OOB kanalı gerçekten canlı mı? Değilse doğrulanamayacak payload'ları salmak israf.
+    if hasattr(client, "is_oob_live"):
+        try:
+            if not bool(client.is_oob_live(timeout=30.0)):
+                add_result("meta", {"stage": "oast_active",
+                                    "status": "skipped:oob_registration_failed"})
+                return
+        except Exception:
+            add_result("meta", {"stage": "oast_active", "status": "skipped:oob_check_failed"})
+            return
+
+    limits = {"max_injections_per_loc": int(oast_cfg.get("max_injections_per_loc", 3))}
+    _t0 = _t.time()
+    _done = 0
+    _targets = endpoints if _unlimited else endpoints[:20]
+    for u in _targets:
+        _elapsed = _t.time() - _t0
+        if _elapsed >= _budget:
+            add_result("meta", {"stage": "oast_active",
+                                "status": f"budget_exceeded:{int(_budget)}s",
+                                "targets_scanned": _done})
+            break
+        disc = {"query": [], "body": [], "json": [], "headers": [], "cookies": []}
+        try:
+            findings = run_oast_on_target(
+                session, target={"url": u, "method": "GET"}, oast_client=client,
+                discovered=disc, limits=limits, auth_ctx=auth_ctx,
+            )
+            _done += 1
+            for f in (findings or []):
+                add_result("oast", redact_sensitive(f) if callable(globals().get("redact_sensitive")) else f)
+        except Exception as exc:
+            add_result("errors", {"stage": "oast_active", "url": u, "error": str(exc)})
+    add_result("meta", {"stage": "oast_active", "targets_scanned": _done})
+
 
 def _runner_oast_verification(ctx) -> None:
     run_oast_verification(ctx)
@@ -4296,6 +4376,13 @@ def _offensive_phases(ctx) -> List[Phase]:
             enabled=_flag("chain_reactor", default=True),
             runner=lambda c: _safe(c, lambda: _runner_chain_reactor(c), "chain_reactor"),
             tags=["exploitation", "chain", "correlation", "post_exploit"],
+        ),
+        Phase(
+            id="oast_active",
+            title="Aktif OAST (OOB Enjeksiyon)",
+            enabled=_flag("oast_active", default=True),
+            runner=lambda c: _safe(c, lambda: _runner_oast_active(c), "oast_active"),
+            tags=["oast", "blind", "active", "ssrf"],
         ),
         Phase(
             id="oast_verification",
