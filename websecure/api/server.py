@@ -32,14 +32,15 @@ SOLID
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 import threading
 import traceback
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import HTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
+
+from websecure.core.utils.net import JSONRequestHandler
 
 logger = logging.getLogger(__name__)
 
@@ -69,14 +70,13 @@ def _err(code: int, message: str) -> Tuple[int, Dict]:
 # APIHandler
 # ---------------------------------------------------------------------------
 
-class APIHandler(BaseHTTPRequestHandler):
+class APIHandler(JSONRequestHandler):
     """HTTP istek yöneticisi."""
 
     # Sunucu tarafından enjekte edilir
     api_server: "APIServer" = None  # type: ignore[assignment]
-
-    def log_message(self, fmt: str, *args: Any) -> None:
-        logger.debug(f"[API] {self.address_string()} {fmt % args}")
+    log_label = "API"
+    cors_allow_headers = "X-API-Key, Content-Type"
 
     # ------------------------------------------------------------------
     # Ortak yardımcılar
@@ -88,15 +88,6 @@ class APIHandler(BaseHTTPRequestHandler):
         params = {k: v[0] for k, v in qs.items()}
         return parsed.path.rstrip("/"), params
 
-    def _read_body(self) -> Dict[str, Any]:
-        length = int(self.headers.get("Content-Length", 0))
-        if length <= 0:
-            return {}
-        try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
-        except Exception:
-            return {}
-
     def _auth(self, params: Optional[Dict[str, str]] = None) -> Optional[str]:
         """API key -> tenant_id. None -> auth başarısız."""
         key = (
@@ -107,37 +98,25 @@ class APIHandler(BaseHTTPRequestHandler):
             return None
         return self.api_server.resolve_tenant(key)
 
-    def _send_json(self, code: int, data: Any) -> None:
-        body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(body)
-
     def _dispatch(self, method: str) -> None:
         path, params = self._parse_url()
-        body = self._read_body() if method == "POST" else {}
+        body = (self._read_json_body() or {}) if method == "POST" else {}
 
         # OPTIONS preflight
         if method == "OPTIONS":
-            self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "X-API-Key, Content-Type")
-            self.end_headers()
+            self._send_cors_preflight(204)
             return
 
         # Public endpoint (auth gereksiz)
         if path == "/api/v1/health":
-            self._send_json(200, {"status": "ok", "version": "20.0.0"})
+            self._send_json({"status": "ok", "version": "20.0.0"}, 200)
             return
 
         # Auth gerekli — params zaten parse edildi, tekrar parse etme
         tenant_id = self._auth(params)
         if tenant_id is None and not self.api_server.no_auth:
-            self._send_json(*_err(401, "API key gerekli (X-API-Key header)"))
+            code, data = _err(401, "API key gerekli (X-API-Key header)")
+            self._send_json(data, code)
             return
 
         # Rota eşleştirme
@@ -147,7 +126,7 @@ class APIHandler(BaseHTTPRequestHandler):
             logger.error(f"[API] İşleme hatası:\n{traceback.format_exc()}")
             code, data = _err(500, "Sunucu hatası")
 
-        self._send_json(code, data)
+        self._send_json(data, code)
 
     def do_GET(self) -> None:
         self._dispatch("GET")

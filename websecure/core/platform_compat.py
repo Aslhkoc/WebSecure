@@ -25,6 +25,7 @@ __all__ = [
     "exe_suffix",
     "binary_name",
     "binary_candidates",
+    "find_tool_binary",
     "github_release_info",
     "extract_binary_from_archive",
     "tor_browser_exe_candidates",
@@ -82,6 +83,16 @@ def binary_candidates(root: Path, tool: str) -> list[Path]:
         candidates.append(root / "tools" / tool)
 
     return candidates
+
+
+def find_tool_binary(root: Path, tool: str) -> "Path | None":
+    """``binary_candidates`` içinden ilk GERÇEK dosya; yoksa None.
+
+    ``.exists()`` değil ``.is_file()``: Windows dosya sistemi büyük/küçük harf
+    duyarsız → ``tools/nmap`` adayı ``tools/Nmap/`` (kurulum) DİZİNİyle eşleşip
+    binary yolu olarak bir klasör seçiliyordu.
+    """
+    return next((c for c in binary_candidates(root, tool) if c.is_file()), None)
 
 
 # ---------------------------------------------------------------------------

@@ -16,10 +16,8 @@ import logging
 import os
 import random
 import re
-import shutil
 import socket
 import subprocess
-import tempfile
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
@@ -236,199 +234,73 @@ class DNSBruteForce:
 # Subfinder: güçlü integration (effective_timeout/TAM GUC, kısmi-sonuç, ToolResult)
 # tek kaynaktır. Bu sınıf yalnızca arayüz uyarlar (ToolResult → List[Dict]) ve her
 # subdomain için IP çözer — tıpkı aşağıdaki AmassWrapper adapter'ı gibi. Eski yerel
-# subprocess kopyası (sabit timeout=120, no_timeout'a uymuyordu) integration yoksa
-# devreye giren ImportError fallback'ına indirildi.
-try:
-    from websecure.integrations.amass import SubfinderIntegration as _SubfinderIntegration
+# subprocess kopyası (sabit timeout=120, no_timeout'a uymuyordu) kaldırıldı.
+from websecure.integrations.amass import SubfinderIntegration as _SubfinderIntegration
 
-    class SubfinderWrapper:
-        """
-        Adapter: integrations/amass.SubfinderIntegration'ı subdomain tarayıcısının
-        beklediği List[Dict] arayüzüne dönüştürür (ToolResult → List[Dict], IP çözümü dahil).
-        """
 
-        def __init__(self, binary: str = "subfinder"):
-            self._impl = _SubfinderIntegration(
-                binary_path=binary if binary != "subfinder" else None
-            )
+class SubfinderWrapper:
+    """
+    Adapter: integrations/amass.SubfinderIntegration'ı subdomain tarayıcısının
+    beklediği List[Dict] arayüzüne dönüştürür (ToolResult → List[Dict], IP çözümü dahil).
+    """
 
-        def is_available(self) -> bool:
-            return self._impl.is_available()
+    def __init__(self, binary: str = "subfinder"):
+        self._impl = _SubfinderIntegration(
+            binary_path=binary if binary != "subfinder" else None
+        )
 
-        def run(self, domain: str, timeout: int = 120) -> List[Dict[str, Any]]:
-            result = self._impl.run(domain, timeout_s=timeout)
-            # ToolResult.extra["subdomains"] -> List[str] (lowercase, dedup)
-            extra = getattr(result, "extra", None) or {}
-            subdomains: List[str] = extra.get("subdomains") or []
-            out: List[Dict[str, Any]] = []
-            for sub in subdomains:
-                if sub:
-                    ip = _resolve(str(sub))
-                    out.append({"subdomain": str(sub), "ip": ip or "", "method": "subfinder"})
-            logger.info(f"[Subfinder] {len(out)} subdomain bulundu (integration adapter)")
-            return out
+    def is_available(self) -> bool:
+        return self._impl.is_available()
 
-except ImportError:
-    class SubfinderWrapper:  # type: ignore[no-redef]
-        """Subfinder binary wrapper (passive OSINT) — integration yoksa fallback."""
-
-        def __init__(self, binary: str = "subfinder"):
-            self.binary = binary
-            self._find_binary()
-
-        def _find_binary(self):
-            if shutil.which(self.binary):
-                return
-            from websecure.core.platform_compat import binary_candidates as _bc
-            from websecure.core.paths import writable_root as _ws_root
-            root = _ws_root()
-            for _cand in _bc(root, "subfinder"):
-                if _cand.exists():
-                    self.binary = str(_cand)
-                    return
-
-        def is_available(self) -> bool:
-            return bool(shutil.which(self.binary) or os.path.isfile(self.binary))
-
-        def run(self, domain: str, timeout: int = 120) -> List[Dict[str, Any]]:
-            if not self.is_available():
-                logger.debug("[Subfinder] Binary bulunamadı, atlanıyor.")
-                return []
-
-            fd, tmp = tempfile.mkstemp(suffix=".txt")
-            os.close(fd)
-            try:
-                cmd = [self.binary, "-d", domain, "-o", tmp, "-silent", "-all"]
-                logger.info(f"[Subfinder] Pasif OSINT başlıyor: {domain}")
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               check=False, timeout=timeout)
-                results = []
-                if os.path.isfile(tmp):
-                    with open(tmp, encoding="utf-8", errors="ignore") as f:
-                        for line in f:
-                            sub = line.strip()
-                            if sub:
-                                ip = _resolve(sub)
-                                results.append({"subdomain": sub, "ip": ip or "", "method": "subfinder"})
-                logger.info(f"[Subfinder] {len(results)} subdomain bulundu")
-                return results
-            except subprocess.TimeoutExpired:
-                logger.warning("[Subfinder] Zaman aşımı")
-                return []
-            except Exception as e:
-                logger.error(f"[Subfinder] Hata: {e}")
-                return []
-            finally:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+    def run(self, domain: str, timeout: int = 120) -> List[Dict[str, Any]]:
+        result = self._impl.run(domain, timeout_s=timeout)
+        # ToolResult.extra["subdomains"] -> List[str] (lowercase, dedup)
+        extra = getattr(result, "extra", None) or {}
+        subdomains: List[str] = extra.get("subdomains") or []
+        out: List[Dict[str, Any]] = []
+        for sub in subdomains:
+            if sub:
+                ip = _resolve(str(sub))
+                out.append({"subdomain": str(sub), "ip": ip or "", "method": "subfinder"})
+        logger.info(f"[Subfinder] {len(out)} subdomain bulundu (integration adapter)")
+        return out
 
 
 # ---------------------------------------------------------------------------
 # 3. Amass entegrasyonu
 # ---------------------------------------------------------------------------
 
-try:
-    from websecure.integrations.amass import AmassWrapper as _AmassIntegration
+from websecure.integrations.amass import AmassWrapper as _AmassIntegration
 
-    class AmassWrapper:
-        """
-        Adapter: integrations/amass.AmassWrapper'ı subdomain tarayıcısının
-        beklediği List[Dict] arayüzüne dönüştürür (ToolResult → List[Dict]).
-        """
 
-        def __init__(self, binary: str = "amass"):
-            self._impl = _AmassIntegration(
-                binary_path=binary if binary != "amass" else None
-            )
+class AmassWrapper:
+    """
+    Adapter: integrations/amass.AmassWrapper'ı subdomain tarayıcısının
+    beklediği List[Dict] arayüzüne dönüştürür (ToolResult → List[Dict]).
+    """
 
-        def is_available(self) -> bool:
-            return self._impl.is_available()
+    def __init__(self, binary: str = "amass"):
+        self._impl = _AmassIntegration(
+            binary_path=binary if binary != "amass" else None
+        )
 
-        def run(
-            self, domain: str, passive: bool = True, timeout: int = 180
-        ) -> List[Dict[str, Any]]:
-            result = self._impl.run(domain, passive_only=passive, timeout_s=timeout)
-            # ToolResult.extra["subdomains"] -> List[str]
-            extra = getattr(result, "extra", None) or {}
-            subdomains: List[str] = extra.get("subdomains") or []
-            out: List[Dict[str, Any]] = []
-            for sub in subdomains:
-                if sub:
-                    ip = _resolve(str(sub))
-                    out.append({"subdomain": str(sub), "ip": ip or "", "method": "amass"})
-            logger.info(f"[Amass] {len(out)} subdomain bulundu (integration adapter)")
-            return out
+    def is_available(self) -> bool:
+        return self._impl.is_available()
 
-except ImportError:
-    class AmassWrapper:  # type: ignore[no-redef]
-        """Amass binary wrapper (pasif + aktif enum) — integration yoksa fallback."""
-
-        def __init__(self, binary: str = "amass"):
-            self.binary = binary
-            self._find_binary()
-
-        def _find_binary(self):
-            if shutil.which(self.binary):
-                return
-            from websecure.core.platform_compat import binary_candidates as _bc
-            from websecure.core.paths import writable_root as _ws_root
-            root = _ws_root()
-            for _cand in _bc(root, "amass"):
-                if _cand.exists():
-                    self.binary = str(_cand)
-                    return
-
-        def is_available(self) -> bool:
-            return bool(shutil.which(self.binary) or os.path.isfile(self.binary))
-
-        def run(
-            self, domain: str, passive: bool = True, timeout: int = 180
-        ) -> List[Dict[str, Any]]:
-            if not self.is_available():
-                logger.debug("[Amass] Binary bulunamadı, atlanıyor.")
-                return []
-
-            fd, tmp = tempfile.mkstemp(suffix=".txt")
-            os.close(fd)
-            try:
-                cmd = [self.binary, "enum", "-d", domain, "-o", tmp]
-                if passive:
-                    cmd.append("-passive")
-                logger.info(
-                    f"[Amass] {'Pasif' if passive else 'Aktif'} enum başlıyor: {domain}"
-                )
-                subprocess.run(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                    timeout=timeout,
-                )
-                results: List[Dict[str, Any]] = []
-                if os.path.isfile(tmp):
-                    with open(tmp, encoding="utf-8", errors="ignore") as f:
-                        for line in f:
-                            sub = line.strip()
-                            if sub and domain in sub:
-                                ip = _resolve(sub)
-                                results.append(
-                                    {"subdomain": sub, "ip": ip or "", "method": "amass"}
-                                )
-                logger.info(f"[Amass] {len(results)} subdomain bulundu")
-                return results
-            except subprocess.TimeoutExpired:
-                logger.warning("[Amass] Zaman aşımı")
-                return []
-            except Exception as e:
-                logger.error(f"[Amass] Hata: {e}")
-                return []
-            finally:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+    def run(
+        self, domain: str, passive: bool = True, timeout: int = 180
+    ) -> List[Dict[str, Any]]:
+        result = self._impl.run(domain, passive_only=passive, timeout_s=timeout)
+        # ToolResult.extra["subdomains"] -> List[str]
+        extra = getattr(result, "extra", None) or {}
+        subdomains: List[str] = extra.get("subdomains") or []
+        out: List[Dict[str, Any]] = []
+        for sub in subdomains:
+            if sub:
+                ip = _resolve(str(sub))
+                out.append({"subdomain": str(sub), "ip": ip or "", "method": "amass"})
+        logger.info(f"[Amass] {len(out)} subdomain bulundu (integration adapter)")
+        return out
 
 
 # ---------------------------------------------------------------------------

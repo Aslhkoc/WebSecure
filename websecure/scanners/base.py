@@ -14,24 +14,17 @@ from ..core.http import hardened_session
 from ..core.reporting import add_result, redact_sensitive
 from ..core.payloads import get_payloads
 from websecure.core.concurrency import ContextThreadPoolExecutor
+from websecure.core.utils.net import injection_point
 
 # Circuit breaker — when the global breaker is OPEN (e.g. WAF returning a
 # storm of 403s), every further request raises CircuitBreakerTripped. This is
 # an *expected* operational condition, not a bug, so probe loops must treat it
 # as a stop-signal rather than logging a full traceback per payload.
-try:  # pragma: no cover - import guard mirrors core.http
-    from ..core.circuit_breaker import CircuitBreakerTripped as _CircuitBreakerTripped
-except ImportError:  # pragma: no cover
-    class _CircuitBreakerTripped(Exception):  # type: ignore[no-redef]
-        pass
+from ..core.circuit_breaker import CircuitBreakerTripped as _CircuitBreakerTripped
 
 # PhaseAbandoned — raised by the HTTP layer when this phase was skipped by the
 # watchdog; treated exactly like a tripped breaker (abort the batch quietly).
-try:  # pragma: no cover
-    from ..core.http import PhaseAbandoned as _PhaseAbandoned
-except ImportError:  # pragma: no cover
-    class _PhaseAbandoned(Exception):  # type: ignore[no-redef]
-        pass
+from ..core.http import PhaseAbandoned as _PhaseAbandoned
 
 # Turkish → English severity normalization (lowercase keys for case-insensitive lookup)
 # Canonical values MUST match what the DB layer and reporting use: "Info" not "Informational"
@@ -302,17 +295,6 @@ class BaseScanner:
 
     _SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
-    @staticmethod
-    def _slot_endpoint(url: str) -> str:
-        """Enjeksiyon noktası kimliği: şema+host+yol + parametre ADLARI (değerler hariç).
-        ``/dl?file=../../etc/passwd`` ile ``/dl?file=/etc/passwd%00`` aynı noktadır."""
-        try:
-            pu = urlparse(str(url))
-            names = sorted({k for k, _ in parse_qsl(pu.query, keep_blank_values=True)})
-            return f"{pu.scheme}://{pu.netloc}{pu.path}?{'&'.join(names)}"
-        except Exception:
-            return str(url)
-
     def _admit_slot(self, vuln_type: str, url: str, param: Any, severity: str) -> bool:
         """(tür, url, parametre) slotu için bulguya izin ver/verme (``_seen_lock`` altında).
 
@@ -323,7 +305,7 @@ class BaseScanner:
         if not param or cap <= 0:
             return True
         slots = self.__dict__.setdefault("_finding_slots", {})
-        key = (vuln_type, self._slot_endpoint(url), str(param))
+        key = (vuln_type, injection_point(url), str(param))
         rank = self._SEV_RANK.get(self._normalize_severity(severity).lower(), 0)
         count, best = slots.get(key, (0, -1))
         if count >= cap and rank <= best:

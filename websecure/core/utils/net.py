@@ -1,10 +1,72 @@
+import json
 import logging
+from http.server import BaseHTTPRequestHandler
 import re as _re
 from collections import Counter as _Counter
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qsl, urlparse, urlunparse
 from typing import Dict, Any, List, Optional, Tuple, Mapping
 
 _logger = logging.getLogger(__name__)
+
+
+def injection_point(url: Any) -> str:
+    """Enjeksiyon noktası kimliği: şema+host+yol + parametre ADLARI (değerler hariç).
+
+    ``/dl?file=../../etc/passwd`` ile ``/dl?file=/etc/passwd%00`` aynı noktadır —
+    payload URL'ye gömülü gelen bulguların tekilleştirmesi bu kimlik üzerinden yapılır
+    (BaseScanner slot sınırı + rapor-seviyesi tekilleştirme).
+    """
+    try:
+        pu = urlparse(str(url))
+        names = sorted({k for k, _ in parse_qsl(pu.query, keep_blank_values=True)})
+        path = pu.path.rstrip("/")
+        return f"{pu.scheme}://{pu.netloc}{path}?{'&'.join(names)}" if names else f"{pu.scheme}://{pu.netloc}{path}"
+    except (TypeError, ValueError):
+        return str(url)
+
+
+class JSONRequestHandler(BaseHTTPRequestHandler):
+    """Gömülü JSON HTTP sunucuları için ortak taban (REST API + Web panosu).
+
+    Tek kaynak: sessiz/debug log, JSON yanıt (CORS), JSON gövde okuma, CORS
+    preflight. Alt sınıf yalnız log_label / cors_allow_headers ve rotaları verir.
+    """
+
+    log_label = "HTTP"
+    cors_allow_headers = "Content-Type"
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # stdlib varsayılanı stderr'e basar
+        _logger.debug(f"[{self.log_label}] {self.address_string()} {fmt % args}")
+
+    def _send_json(self, data: Any, status: int = 200) -> None:
+        body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json_body(self) -> Optional[Dict[str, Any]]:
+        """Gövde yoksa {}; geçerli JSON nesnesi ise dict; bozuksa None."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        if length <= 0:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _send_cors_preflight(self, status: int = 204) -> None:
+        self.send_response(status)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", self.cors_allow_headers)
+        self.end_headers()
 
 try:
     import requests

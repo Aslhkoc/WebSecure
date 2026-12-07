@@ -20,7 +20,6 @@ SOLID
 """
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
@@ -29,6 +28,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from websecure.core.utils.helpers import read_json, write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -378,20 +378,15 @@ class CronScheduler:
 
     def _save(self) -> None:
         try:
-            self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._db_path.with_suffix(".tmp")
             with self._lock:
                 data = [e.to_dict() for e in self._entries.values()]
-            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self._db_path)
+            write_json_atomic(self._db_path, data)
         except Exception as exc:
             logger.error(f"[Scheduler] Kaydetme hatası: {exc!r}")
 
     def _load(self) -> None:
-        if not self._db_path.exists():
-            return
         try:
-            data = json.loads(self._db_path.read_text(encoding="utf-8"))
+            data = read_json(self._db_path, [])
             for d in data:
                 try:
                     e = ScheduleEntry.from_dict(d)

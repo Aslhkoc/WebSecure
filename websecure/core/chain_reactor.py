@@ -36,12 +36,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Set
 
 _logger = logging.getLogger(__name__)
 
-try:
-    from websecure.core.http import hardened_session as _hardened_session
-except ImportError:
-    def _hardened_session(*_args, **_kw):  # type: ignore[misc]
-        import requests as _r
-        return _r.Session()
+from websecure.core.http import hardened_session as _hardened_session
 
 # -----------------------------------------------------------------------------
 # Data Classes
@@ -1595,11 +1590,7 @@ class ChainExploitRunner:
         if not sqli_node:
             return None
 
-        try:
-            from websecure.scanners.sqli import SQLiExploiter
-        except ImportError:
-            _logger.warning("[ChainExploitRunner] SQLiExploiter import failed")
-            return None
+        from websecure.scanners.sqli import SQLiExploiter
 
         exploiter = SQLiExploiter(session=self.session)
         param = sqli_node.raw.get("parameter", sqli_node.raw.get("param", "id"))

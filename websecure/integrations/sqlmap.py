@@ -17,6 +17,7 @@ from websecure.integrations.base import (
     ToolSeverity,
     ToolStatus,
     effective_timeout,
+    run_tracked_proc,
 )
 
 logger = logging.getLogger(__name__)
@@ -94,7 +95,7 @@ class SQLMapWrapper(ToolIntegration):
             root / "tools" / "sqlmapproject-sqlmap-4a40101" / "sqlmap.py",
         ]
         for candidate in _script_candidates + list(_bc(root, "sqlmap")):
-            if candidate.exists():
+            if candidate.is_file():
                 self._binary_path = str(candidate)
                 return True
         return False
@@ -235,7 +236,7 @@ class SQLMapWrapper(ToolIntegration):
             # kod b"","" yapıp her şeyi atıyordu). stderr → stdout'a birleştirilir.
             import threading as _threading
             import queue as _queue
-            proc = subprocess.Popen(
+            proc, _unreg = run_tracked_proc(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -243,13 +244,6 @@ class SQLMapWrapper(ToolIntegration):
                 bufsize=1,
                 errors="replace",
             )
-            _unreg = None
-            try:
-                from websecure.core.phases import register_child_proc, unregister_child_proc
-                register_child_proc(proc)
-                _unreg = unregister_child_proc
-            except Exception:
-                pass
 
             _lines: List[str] = []
             _dbms_seen = ""
@@ -306,11 +300,7 @@ class SQLMapWrapper(ToolIntegration):
                 proc.wait(timeout=10)
             except Exception:
                 pass
-            if _unreg:
-                try:
-                    _unreg(proc)
-                except Exception:
-                    pass
+            _unreg(proc)
 
             stdout = "".join(_lines)
             stderr = ""

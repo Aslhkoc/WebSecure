@@ -30,6 +30,7 @@ from websecure.integrations.base import (
     ToolSeverity,
     ToolStatus,
     effective_timeout,
+    run_tracked_proc,
 )
 
 logger = logging.getLogger(__name__)
@@ -98,19 +99,7 @@ class DalfoxWrapper(ToolIntegration):
 
     # is_available → ToolIntegration ortak varsayılanı (binary tools/'da veya PATH'te).
 
-    def version(self) -> Optional[str]:
-        if not self.is_available():
-            return None
-        try:
-            proc = subprocess.run(
-                [self.binary, "version"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=10, check=False,
-            )
-            out = (proc.stdout or proc.stderr or b"").decode("utf-8", "ignore")
-            return out.strip().splitlines()[0] if out.strip() else None
-        except Exception:
-            return None
+    _VERSION_ARGS = ("version",)
 
     def run(self, target: str, **kwargs) -> ToolResult:
         """
@@ -172,15 +161,7 @@ class DalfoxWrapper(ToolIntegration):
 
             logger.info(f"[dalfox] URL taranıyor -> {url}")
             _timeout_df = max(60, self.timeout_s * 30)
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            _register_cp = _unregister_cp = None
-            try:
-                from websecure.core.phases import register_child_proc, unregister_child_proc
-                _register_cp, _unregister_cp = register_child_proc, unregister_child_proc
-            except Exception as _fix_e:
-                logger.debug(f"[integrations.dalfox] {type(_fix_e).__name__}: {_fix_e!r}")
-            if _register_cp:
-                _register_cp(proc)
+            proc, _unreg = run_tracked_proc(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             try:
                 _, stderr_b = proc.communicate(timeout=effective_timeout(_timeout_df))
             except subprocess.TimeoutExpired:
@@ -192,8 +173,7 @@ class DalfoxWrapper(ToolIntegration):
                 logger.warning(f"[dalfox] Timeout ({_timeout_df}s)")
                 stderr_b = b""
             finally:
-                if _unregister_cp:
-                    _unregister_cp(proc)
+                _unreg(proc)
 
             # 3221225786 (0xC000013A STATUS_CONTROL_C_EXIT) / -1073741510 = süreç
             # Ctrl+C ile öldürüldü → KULLANICI İPTALİ, hata değil. Eskiden bu kod

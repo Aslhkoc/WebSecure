@@ -15,13 +15,13 @@ Public singletons and helpers:
 """
 from __future__ import annotations
 
-import re
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Set
 
 from websecure.core.reporting import add_result
+from websecure.core.utils.helpers import as_bool, as_float
 
 _logger = None  # lazy — avoids circular import on early load
 
@@ -68,32 +68,10 @@ class HProfileManager:
         self._window_start: float = time.monotonic()
 
     @staticmethod
-    def _as_bool(x: Any, default: bool) -> bool:
-        if isinstance(x, bool):
-            return x
-        if isinstance(x, str):
-            lx = x.strip().lower()
-            if lx in ('1', 'true', 'yes', 'on'):
-                return True
-            if lx in ('0', 'false', 'no', 'off'):
-                return False
-        return default
-
-    @staticmethod
     def _as_set(xs: Any) -> Set[str]:
         if isinstance(xs, (list, tuple, set)):
             return {str(x).strip().lower() for x in xs if str(x).strip()}
         return set()
-
-    @staticmethod
-    def _num(x, default: float) -> float:
-        if isinstance(x, (int, float)):
-            return float(x)
-        if isinstance(x, str):
-            s = x.strip()
-            if re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', s):
-                return float(s)
-        return float(default)
 
     _FULL_SCOPE = frozenset({'aggressive', 'deep', 'nightmare', 'safe_full', 'smart'})
     _ALL_CATS = frozenset({
@@ -108,20 +86,20 @@ class HProfileManager:
         is_full = name in self._FULL_SCOPE or '*' in (node.get('modules') or [])
         is_stealth = name in ('stealth', 'safe_full')
         is_fast = name in ('aggressive', 'nightmare')
-        rps = self._num(node.get('rps'), 2.0 if is_stealth else (60.0 if is_fast else 15.0))
+        rps = as_float(node.get('rps'), 2.0 if is_stealth else (60.0 if is_fast else 15.0))
         conc = int(node.get('concurrency') or (5 if is_stealth else (60 if is_fast else 25)))
         allow_cats = (self._as_set(node.get('allow_categories')) if node.get('allow_categories')
                       else set(self._ALL_CATS if is_full else self._BASIC_CATS))
-        idem = self._as_bool(node.get('idempotent_only'), is_stealth and name != 'safe_full')
-        oast = self._as_bool(node.get('oast', node.get('oast_enabled', False)), is_full)
-        heavy = self._as_bool(node.get('heavy_modules'), is_full)
-        robots = self._as_bool(node.get('robots_respect'), not is_fast)
+        idem = as_bool(node.get('idempotent_only'), is_stealth and name != 'safe_full')
+        oast = as_bool(node.get('oast', node.get('oast_enabled', False)), is_full)
+        heavy = as_bool(node.get('heavy_modules'), is_full)
+        robots = as_bool(node.get('robots_respect'), not is_fast)
         def_polite = 1500 if name == 'safe_full' else 800 if name == 'stealth' else 0 if is_fast else 300
         polite = int(node.get('politeness_ms') or def_polite)
         obs = int(node.get('obs_seconds') or 60)
         min_req = int(node.get('min_req') or 40)
-        up_below = self._num(node.get('up_when_block_rate_below'), 0.01 if is_stealth else 0.005)
-        down_above = self._num(node.get('down_when_block_rate_above'), 0.05 if is_fast else 0.03)
+        up_below = as_float(node.get('up_when_block_rate_below'), 0.01 if is_stealth else 0.005)
+        down_above = as_float(node.get('down_when_block_rate_above'), 0.05 if is_fast else 0.03)
         return HProfilePolicy(name, rps, conc, allow_cats, idem, oast, heavy, robots,
                               polite, obs, min_req, up_below, down_above)
 

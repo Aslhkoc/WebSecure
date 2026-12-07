@@ -15,9 +15,9 @@ import importlib.util
 import logging
 import os
 import random
-import re
 import socket
 from typing import Any, Dict
+from websecure.core.utils.helpers import as_bool, as_float, as_int
 
 logger = logging.getLogger(__name__)
 
@@ -130,33 +130,6 @@ def _proxy_alive(url: str) -> bool:
 
 
 def _setup_session_from_config(config: dict):
-    def _to_bool(x, default: bool) -> bool:
-        if isinstance(x, bool):
-            return x
-        if isinstance(x, (int, float)):
-            return x != 0
-        if isinstance(x, str):
-            s = x.strip().lower()
-            if s in ("1", "true", "yes", "on"):  return True
-            if s in ("0", "false", "no", "off"): return False
-        return default
-
-    def _to_int(x, default: int) -> int:
-        if isinstance(x, int):
-            return x
-        if isinstance(x, float) and x.is_integer():
-            return int(x)
-        if isinstance(x, str) and re.fullmatch(r"[+-]?\d+", x.strip() or ""):
-            return int(x.strip())
-        return default
-
-    def _to_float(x, default: float) -> float:
-        if isinstance(x, (int, float)):
-            return float(x)
-        if isinstance(x, str) and re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", x.strip() or ""):
-            return float(x.strip())
-        return default
-
     def _to_upper_methods(x, default: list[str]) -> set[str]:
         if isinstance(x, (list, tuple)):
             out = []
@@ -170,7 +143,7 @@ def _setup_session_from_config(config: dict):
         if isinstance(x, (list, tuple)):
             out: list[int] = []
             for v in x:
-                iv = _to_int(v, None)  # type: ignore[arg-type]
+                iv = as_int(v, None)  # type: ignore[arg-type]
                 if isinstance(iv, int):
                     out.append(iv)
             return out if out else list(default)
@@ -197,7 +170,7 @@ def _setup_session_from_config(config: dict):
 
     # TLS verify
     verify_cfg = _pick_from_config(cfg, "tls_verify", True)
-    s.verify = _to_bool(verify_cfg, True)
+    s.verify = as_bool(verify_cfg, True)
 
     # --- WS3: Privacy Identity selection ---
     # cfg geçilir ki current_identity'nin config-proxy fallback'i devreye girebilsin.
@@ -249,11 +222,11 @@ def _setup_session_from_config(config: dict):
         Retry = importlib.import_module("urllib3.util.retry").Retry  # type: ignore[attr-defined]
         HTTPAdapter = importlib.import_module("requests.adapters").HTTPAdapter  # type: ignore[attr-defined]
 
-        http_total = _to_int(cfg.get("http_retries"), 2)
+        http_total = as_int(cfg.get("http_retries"), 2)
         if http_total < 0:
             http_total = 0
 
-        backoff = _to_float(cfg.get("http_backoff"), 0.3)
+        backoff = as_float(cfg.get("http_backoff"), 0.3)
         if backoff < 0.0:
             backoff = 0.0
 
@@ -271,7 +244,7 @@ def _setup_session_from_config(config: dict):
             raise_on_status=False,
             respect_retry_after_header=True,
         )
-        pool_max = _to_int(cfg.get("pool_maxsize"), 10)
+        pool_max = as_int(cfg.get("pool_maxsize"), 10)
         if pool_max < 1:
             pool_max = 1
         adapter = HTTPAdapter(max_retries=policy, pool_maxsize=pool_max)

@@ -34,6 +34,7 @@ from websecure.integrations.base import (
     ToolSeverity,
     ToolStatus,
     effective_timeout,
+    run_tracked_proc,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,11 +88,11 @@ def find_go_httpx() -> Optional[str]:
     → ~/go/bin ve GOPATH/bin (doğrulanarak).
     """
     from websecure.core.paths import writable_root as _ws_root
-    from websecure.core.platform_compat import binary_candidates as _bc
+    from websecure.core.platform_compat import find_tool_binary
 
-    for cand in _bc(_ws_root(), "httpx"):
-        if cand.exists():
-            return str(cand)
+    cand = find_tool_binary(_ws_root(), "httpx")
+    if cand is not None:
+        return str(cand)
 
     seen: set = set()
     candidates: List[str] = []
@@ -207,27 +208,9 @@ class HttpxWrapper(ToolIntegration):
         return result
 
     def is_available(self) -> bool:
-        binary_found = (
-            shutil.which(self.binary) is not None
-            or (self._binary_path is not None and Path(self._binary_path).exists())
-        )
-        if not binary_found:
-            return False
-        return self._is_go_httpx()
+        return super().is_available() and self._is_go_httpx()
 
-    def version(self) -> Optional[str]:
-        if not self.is_available():
-            return None
-        try:
-            proc = subprocess.run(
-                [self.binary, "-version"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=10, check=False,
-            )
-            out = (proc.stdout or proc.stderr or b"").decode("utf-8", "ignore")
-            return out.strip().splitlines()[0] if out.strip() else None
-        except Exception:
-            return None
+    _VERSION_ARGS = ("-version",)
 
     def run(self, target: str, **kwargs) -> ToolResult:
         """
@@ -298,18 +281,11 @@ class HttpxWrapper(ToolIntegration):
                 360
             ))
             logger.info(f"[httpx] {len(urls)} URL prob ediliyor (timeout={_timeout}s)...")
-            proc = subprocess.Popen(
+            proc, _unreg = run_tracked_proc(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
-            _unreg = None
-            try:
-                from websecure.core.phases import register_child_proc, unregister_child_proc
-                register_child_proc(proc)
-                _unreg = unregister_child_proc
-            except Exception:
-                pass
             try:
                 _, stderr_b = proc.communicate(timeout=effective_timeout(_timeout))
             except subprocess.TimeoutExpired:
@@ -324,8 +300,7 @@ class HttpxWrapper(ToolIntegration):
                     stderr_out = (stderr_b or b"").decode("utf-8", "ignore")[:300]
                     logger.warning(f"[httpx] Çıkış kodu {proc.returncode}: {stderr_out}")
             finally:
-                if _unreg:
-                    _unreg(proc)
+                _unreg(proc)
 
             probe_results = self._parse_output(out_file)
             findings = self._build_findings(probe_results)

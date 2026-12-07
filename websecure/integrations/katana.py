@@ -35,6 +35,7 @@ from websecure.integrations.base import (
     ToolStatus,
     effective_timeout,
     no_timeout_mode,
+    run_tracked_proc,
 )
 
 logger = logging.getLogger(__name__)
@@ -128,19 +129,7 @@ class KatanaWrapper(ToolIntegration):
 
     # is_available → ToolIntegration ortak varsayılanı (binary tools/'da veya PATH'te).
 
-    def version(self) -> Optional[str]:
-        if not self.is_available():
-            return None
-        try:
-            proc = subprocess.run(
-                [self.binary, "-version"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=10, check=False,
-            )
-            out = (proc.stdout or proc.stderr or b"").decode("utf-8", "ignore")
-            return out.strip().splitlines()[0] if out.strip() else None
-        except Exception:
-            return None
+    _VERSION_ARGS = ("-version",)
 
     def run(self, target: str, **kwargs) -> ToolResult:
         """
@@ -193,20 +182,11 @@ class KatanaWrapper(ToolIntegration):
             )
 
             # Popen kullan — subprocess.run Windows'ta TimeoutExpired'da prosesi öldürmüyor
-            proc = subprocess.Popen(
+            proc, _unreg = run_tracked_proc(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
-
-            # Child process kaydı (signal handler desteği)
-            _unreg = None
-            try:
-                from websecure.core.phases import register_child_proc, unregister_child_proc
-                register_child_proc(proc)
-                _unreg = unregister_child_proc
-            except Exception as _fix_e:
-                logger.debug(f"[integrations.katana] {type(_fix_e).__name__}: {_fix_e!r}")
 
             timed_out = False
             stderr_b = b""
@@ -233,8 +213,7 @@ class KatanaWrapper(ToolIntegration):
                 except Exception:
                     pass
             finally:
-                if _unreg:
-                    _unreg(proc)
+                _unreg(proc)
 
             if not timed_out and proc.returncode not in (0, 1):
                 stderr_out = (stderr_b or b"").decode("utf-8", "ignore")[:400]

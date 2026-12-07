@@ -77,25 +77,8 @@ class AmassWrapper(ToolIntegration):
 
     # is_available → ToolIntegration ortak varsayılanı (binary tools/'da veya PATH'te).
 
-    def version(self) -> Optional[str]:
-        if not self.is_available():
-            return None
-        try:
-            # Amass v5'te "version" subcommand yok; -h içindeki başlıktan versiyon çıkar
-            proc = subprocess.run(
-                [self.binary, "-h"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=10, check=False,
-            )
-            out = (proc.stdout or proc.stderr or b"").decode("utf-8", "ignore")
-            for line in out.splitlines():
-                if "v" in line and any(c.isdigit() for c in line):
-                    stripped = line.strip()
-                    if stripped:
-                        return stripped
-            return out.strip().splitlines()[0] if out.strip() else None
-        except Exception:
-            return None
+    # Amass v5'te "version" subcommand yok; sürüm -h başlığından okunur.
+    _VERSION_ARGS = ("-h",)
 
     def run(self, target: str, **kwargs) -> ToolResult:
         """
@@ -416,19 +399,7 @@ class SubfinderIntegration(ToolIntegration):
 
     # is_available → ToolIntegration ortak varsayılanı (binary tools/'da veya PATH'te).
 
-    def version(self) -> Optional[str]:
-        if not self.is_available():
-            return None
-        try:
-            proc = subprocess.run(
-                [self.binary, "-version"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                timeout=10, check=False,
-            )
-            out = (proc.stdout or proc.stderr or b"").decode("utf-8", "ignore")
-            return out.strip().splitlines()[0] if out.strip() else None
-        except Exception:
-            return None
+    _VERSION_ARGS = ("-version",)
 
     def run(self, target: str, **kwargs) -> ToolResult:
         """

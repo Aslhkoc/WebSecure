@@ -23,7 +23,6 @@ import logging
 import os
 import platform
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -38,6 +37,7 @@ from websecure.integrations.base import (
     ToolSeverity,
     ToolStatus,
     no_timeout_mode,
+    run_tracked_proc,
 )
 
 logger = logging.getLogger(__name__)
@@ -419,18 +419,12 @@ def _run_nmap(binary: str, args: List[str], target: str,
     logger.info(f"[Nmap] {cmd_str}")
 
     try:
-        proc = subprocess.Popen(
+        # Ctrl+C gelince öldürülebilmesi için kayıtlı başlat
+        proc, _unreg = run_tracked_proc(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-
-        # Ctrl+C gelince öldürülebilmesi için kaydet
-        try:
-            from websecure.core.phases import register_child_proc
-            register_child_proc(proc)
-        except Exception as _fix_e:
-            logger.debug(f"[integrations.nmap] {type(_fix_e).__name__}: {_fix_e!r}")
 
         # Gerçek zamanlı stdout okuma — kullanıcı tarama ilerlemesini görür
         stdout_lines: List[str] = []
@@ -461,11 +455,7 @@ def _run_nmap(binary: str, args: List[str], target: str,
             proc.kill()
         finally:
             stderr_thread.join(timeout=5)
-            try:
-                from websecure.core.phases import unregister_child_proc
-                unregister_child_proc(proc)
-            except Exception as _fix_e:
-                logger.debug(f"[integrations.nmap] {type(_fix_e).__name__}: {_fix_e!r}")
+            _unreg(proc)
 
         stdout = "\n".join(stdout_lines)
         stderr = "\n".join(stderr_lines)
@@ -495,7 +485,6 @@ class NmapWrapper(ToolIntegration):
 
     def __init__(self, binary_path: str = "nmap"):
         super().__init__(binary_path)
-        self._find_binary()
         # IP-karıştırma (obfuscation) ayarları — config: nmap.decoys / nmap.spoof_mac
         self._decoys = 0
         self._spoof_mac = False
@@ -537,21 +526,14 @@ class NmapWrapper(ToolIntegration):
             args += ["--spoof-mac", "0"]      # rastgele MAC (yalnızca aynı LAN'da etkili)
         return args
 
-    def _find_binary(self):
-        # 1. PATH üzerinden ara
-        found = shutil.which(self.binary)
-        if found:
-            self._binary_path = found
+    def _resolve_binary(self, name: str) -> None:
+        """Ortak çözüm (tam yol → tools/ → PATH) + yalnız nmap'e özgü kurulum konumları
+        (Windows Program Files / registry, Linux/macOS standart dizinleri)."""
+        super()._resolve_binary(name)
+        if self._binary_path:
             return
-
-        # 2. Yaygın kurulum konumları (Windows + Linux + macOS)
-        from websecure.core.platform_compat import binary_candidates as _bc
-        from websecure.core.paths import writable_root as _ws_root
-        root = _ws_root()
-
-        candidates_path: list = list(_bc(root, "nmap"))
+        candidates_path: list = []
         if _is_windows():
-            # Windows standard install locations (use env vars where possible)
             pf   = os.environ.get("ProgramFiles",       r"C:\Program Files")
             pf86 = os.environ.get("ProgramFiles(x86)",  r"C:\Program Files (x86)")
             candidates_path += [
@@ -559,44 +541,32 @@ class NmapWrapper(ToolIntegration):
                 os.path.join(pf86, "Nmap", "nmap.exe"),
                 r"C:\Nmap\nmap.exe",
             ]
-            # Windows registry lookup
             try:
                 import winreg
                 key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Nmap")
                 install_dir, _ = winreg.QueryValueEx(key, "")
                 winreg.CloseKey(key)
                 candidates_path.insert(0, os.path.join(install_dir, "nmap.exe"))
-            except Exception as _fix_e:
-                logger.debug(f"[integrations.nmap] {type(_fix_e).__name__}: {_fix_e!r}")
+            except OSError as _reg_e:
+                logger.debug(f"[integrations.nmap] registry: {_reg_e!r}")
         else:
-            # Linux / macOS standard locations
             candidates_path += [
                 "/usr/bin/nmap",
                 "/usr/local/bin/nmap",
                 "/opt/homebrew/bin/nmap",      # macOS Homebrew
                 "/opt/homebrew/opt/nmap/bin/nmap",
             ]
-
-        # 3. shutil.which() is already cross-platform; use it as secondary lookup
-        #    (covers updated PATH after process start, no shell spawning needed)
-        _found_which = shutil.which("nmap")
-        if _found_which:
-            self._binary_path = _found_which
-            logger.info(f"[Nmap] Binary (which): {_found_which}")
-            return
-
         for c in candidates_path:
-            if os.path.exists(str(c)):
-                self._binary_path = str(c)
-                logger.info(f"[Nmap] Binary (fallback): {c}")
+            if os.path.exists(c):
+                self._binary_path = c
+                logger.info(f"[Nmap] Binary (kurulum dizini): {c}")
                 return
-
         logger.warning("[Nmap] Nmap bulunamadı — nmap.org'dan indir veya PATH'e ekle.")
 
     def is_available(self) -> bool:
         if self._binary_path and os.path.exists(self._binary_path):
             return True
-        self._find_binary()
+        self._resolve_binary(self._binary_name)  # kurulum sonrası yeniden dene
         return bool(self._binary_path) and os.path.exists(self._binary_path)
 
     def run(self, target: str, **kwargs) -> ToolResult:

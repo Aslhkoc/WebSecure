@@ -2,21 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
-import re
-from datetime import datetime, timezone
 from typing import Dict, List
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from websecure.core import reporting as _rep
 from websecure.reporters import normalize_severity, severity_rank
 
 # Logger
 logger = logging.getLogger(__name__)
-
-# --- Helper Functions (Copied from core/reporting) ---
-
-def _short_poc(s: str) -> str:
-    s = (s or "").strip()
-    return (s[:4000] + " …") if len(s) > 4000 else s
 
 _SEV_ICON: dict = {
     "Critical": "🔴",
@@ -28,174 +21,12 @@ _SEV_ICON: dict = {
 }
 
 
-# Severity normalize/rank tek kaynak: websecure.reporters (normalize_severity/severity_rank).
-# _norm_sev_tr/_norm_sev_en eskiden ayrı ama ~aynı TR/EN normalizasyonuydu → tek kanona indi.
-def _norm_sev_tr(s: str | None) -> str:
-    return normalize_severity(s)
-
-
-def _norm_sev_en(s: str | None) -> str:
-    return normalize_severity(s)
-
-
 def _sev_with_icon(s: str | None) -> str:
     """Return 'Critical 🔴' style label."""
     norm = normalize_severity(s)
     icon = _SEV_ICON.get(norm, "")
     return f"{norm} {icon}".strip()
 
-def _sev_rank(s: str | None) -> int:
-    # Tek kaynak: severity_rank (normalize-ederek-sıralar). Eski yerel kopya büyük-harf
-    # etiketi küçük-harf haritada arayıp DAİMA 0 döndüren bir hata içeriyordu (dedup
-    # severity escalation + severity sıralaması fiilen çalışmıyordu) — düzeltildi.
-    return severity_rank(s)
-
-def _dedupe_findings(items: List[Dict]) -> List[Dict]:
-    """Deduplicates findings based on type, url, location, param."""
-    bykey: Dict[tuple, Dict] = {}
-    for it in (items or []):
-        if not isinstance(it, dict):
-            continue
-        key = (it.get("type"), it.get("url"), it.get("location"), it.get("param"))
-        cur = bykey.get(key)
-        if cur is None:
-            bykey[key] = dict(it)
-            continue
-
-        s_old = _sev_rank(cur.get("severity"))
-        s_new = _sev_rank(it.get("severity"))
-        if s_new > s_old:
-            cur["severity"] = it.get("severity")
-
-        cur_score = cur.get("score") or 0
-        it_score = it.get("score") or 0
-        if it_score > cur_score:
-            cur["score"] = it_score
-
-        if len(str(it.get("reason", ""))) > len(str(cur.get("reason", ""))):
-            cur["reason"] = it.get("reason")
-        
-        # Merge lists
-        for f in ("payloads", "similar_params"):
-            if it.get(f):
-                cur.setdefault(f, [])
-                cur[f] = list(dict.fromkeys((cur.get(f) or []) + (it.get(f) or [])))
-
-        _ev = it.get("evidence")
-        if isinstance(_ev, dict) and _ev:
-            cur.setdefault("evidence", {}).update(_ev)
-
-        cur_poc_short = _short_poc(cur.get("poc") or "")
-        it_poc_short = _short_poc(it.get("poc") or "")
-        if len(str(it_poc_short)) > len(str(cur_poc_short)):
-            cur["poc"] = it.get("poc")
-
-    return list(bykey.values())
-
-
-def _coerce_final(results: Dict) -> List[Dict]:
-    fin = results.get("final")
-    if isinstance(fin, list):
-        return fin
-    merged: List[Dict] = []
-    for key, val in list(results.items()):
-        if key.endswith("_summary"): continue
-        if isinstance(val, list) and all(isinstance(x, dict) for x in val):
-            for _it in val:
-                it2 = dict(_it)
-                if 'module' not in it2 and isinstance(key, str): it2['module'] = key
-                merged.append(it2)
-    return merged
-
-def _render_ports_section(results: Dict) -> str:
-    """Açık portları tam detayla render eder — Host | Port | Proto | Servis | Ürün/Versiyon | NSE | CPE"""
-    cand_keys = ["nmap", "port_scan", "ports", "nmap_summary", "services"]
-    rows = []
-
-    def _as_int(val):
-        s = str(val).strip()
-        return int(s) if re.fullmatch(r"[+-]?\d+", s) else val
-
-    def _script_highlights(scripts: dict) -> str:
-        if not isinstance(scripts, dict):
-            return ""
-        parts = []
-        for key in ("http-title", "banner", "ssl-cert", "http-server-header",
-                    "ssh-hostkey", "ftp-anon", "ssl-heartbleed", "ssl-poodle"):
-            val = scripts.get(key, "")
-            if val:
-                first = val.strip().split("\n")[0].strip()[:120]
-                parts.append(f"{key}: {first}")
-        for k, v in scripts.items():
-            if v and any(w in v.lower() for w in ("vuln", "vulnerable", "cve-")):
-                parts.append(f"[!] {k}: {v.strip().split(chr(10))[0][:120]}")
-        return " // ".join(parts)
-
-    for k in cand_keys:
-        v = results.get(k)
-        if not isinstance(v, list):
-            continue
-        for it in v:
-            if not isinstance(it, dict):
-                continue
-            port = it.get("port") or it.get("dst_port")
-            if port is None:
-                continue
-            product = str(it.get("product") or "")
-            version = str(it.get("version") or "")
-            pv = (product + " " + version).strip()
-            cpe = it.get("cpe") or []
-            rows.append({
-                "host":    str(it.get("host") or it.get("ip") or ""),
-                "port":    _as_int(port),
-                "proto":   (str(it.get("proto") or it.get("protocol") or "tcp")).lower(),
-                "service": str(it.get("service") or ""),
-                "pv":      pv,
-                "scripts": _script_highlights(it.get("scripts") or {}),
-                "cpe":     ", ".join(cpe[:2]) if isinstance(cpe, list) else "",
-                "os":      str(it.get("os_guess") or ""),
-            })
-
-    if not rows:
-        return ""
-
-    seen = {}
-    for r in rows:
-        key = (r["host"], r["port"], r["proto"])
-        if key not in seen:
-            seen[key] = r
-
-    sorted_rows = sorted(seen.values(),
-                         key=lambda r: (r["host"], r["port"] if isinstance(r["port"], int) else 99999))
-
-    os_info = next((r["os"] for r in sorted_rows if r["os"]), "")
-    out = ["## Açık Portlar", ""]
-    if os_info:
-        out.append(f"> **OS Tahmini:** {os_info}\n")
-    out.append("| Host | Port | Proto | Servis | Ürün / Versiyon | NSE Script Çıktıları | CPE |")
-    out.append("|-|-:|-|-|-|-|-|")
-    for r in sorted_rows[:500]:
-        out.append(
-            f"| {r['host']} | **{r['port']}** | {r['proto']} "
-            f"| {r['service']} | {r['pv']} | {r['scripts']} | {r['cpe']} |"
-        )
-    return "\n".join(out)
-
-
-def _render_ssl_section(results: Dict) -> str:
-    _tls_raw = results.get("tls") or results.get("ssl") or {}
-    if isinstance(_tls_raw, list):
-        tls = next((x for x in _tls_raw if isinstance(x, dict) and "certificate" in x), {})
-    else:
-        tls = _tls_raw if isinstance(_tls_raw, dict) else {}
-    cert = tls.get("certificate") or {}
-    if not cert: return ""
-    
-    out = ["## SSL/TLS Yapılandırma", "", "| Özellik | Değer |", "|-|-|"]
-    out.append(f"| Geçerlilik | {'[OK] Geçerli' if cert.get('valid') else '[X] Geçersiz'} |")
-    out.append(f"| Subject | `{cert.get('subject_CN') or '-'}` |")
-    out.append(f"| Issuer | `{cert.get('issuer_CN') or '-'}` |")
-    return "\n".join(out)
 
 def render_risk_matrix(findings: List[Dict]) -> str:
     """Render a markdown remediation priority matrix from a list of finding dicts."""
@@ -287,9 +118,6 @@ def _esc_md(s: str) -> str:
     return (str(s) or "").replace("|", "\\|").replace("`", "\\`").replace("*", "\\*")
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-
 # --- Main Render Function ---
 
 def render(results: Dict) -> str:
@@ -301,22 +129,18 @@ def render(results: Dict) -> str:
     # bulgu kümesi. Eskiden yerel _coerce_final+_dedupe_findings kullanıp
     # _is_countable_finding filtresini ATLIYORDU → markdown raporu recon-çöpünü
     # (nmap port / discovery / subdomain / passive) sayıp diğer formatlarla çelişiyordu.
-    try:
-        from websecure.core.reporting import _canonical_report_findings as _canon
-        items = list(_canon(results))
-    except Exception:  # reporting import edilemezse eski davranışa düş (defansif)
-        items = _dedupe_findings(_coerce_final(results))
-    items.sort(key=lambda i: (-_sev_rank(i.get("severity")), -(i.get("score") or 0), str(i.get("type") or ""), str(i.get("url") or "")))
+    items = list(_rep._canonical_report_findings(results))
+    items.sort(key=lambda i: (-severity_rank(i.get("severity")), -(i.get("score") or 0), str(i.get("type") or ""), str(i.get("url") or "")))
 
     meta = (results.get("meta") if isinstance(results, dict) else {})
     if isinstance(meta, list): meta = next((x for x in meta if isinstance(x, dict)), {})
     target = (meta.get("target") if isinstance(meta, dict) else "") or ""
-    when = _now_iso()
+    when = _rep._now_iso()
 
     # Counts
     counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Info": 0}
     for i in items:
-        counts[_norm_sev_tr(i.get("severity"))] = counts.get(_norm_sev_tr(i.get("severity")), 0) + 1
+        counts[normalize_severity(i.get("severity"))] = counts.get(normalize_severity(i.get("severity")), 0) + 1
 
     lines = []
     lines.append("# WebSec Report")
@@ -425,14 +249,10 @@ def render(results: Dict) -> str:
     # render'lar (Exploit Playbook / Taranan Alanlar / Atlanan Görevler). Kodu
     # burada tekrar yazmak yerine kaynak fonksiyonları çağır (tek-kaynak). ---
     try:
-        from websecure.core.reporting import (
-            _render_exploit_playbook as _r_playbook,
-            _render_scanned_areas as _r_areas,
-            _render_skipped_summary as _r_skipped,
-        )
         _meta = results.get("meta")
         _meta_list = _meta if isinstance(_meta, list) else ([_meta] if isinstance(_meta, dict) else [])
-        for _sec in (_r_playbook(items), _r_areas(results), _r_skipped(_meta_list)):
+        for _sec in (_rep._render_exploit_playbook(items), _rep._render_scanned_areas(results),
+                     _rep._render_skipped_summary(_meta_list)):
             if _sec and _sec.strip():
                 lines.append("")
                 lines.append(_sec)
@@ -441,10 +261,10 @@ def render(results: Dict) -> str:
 
     # Ports
     lines.append("")
-    lines.append(_render_ports_section(results))
+    lines.append(_rep._render_ports(results))
 
     # SSL
     lines.append("")
-    lines.append(_render_ssl_section(results))
+    lines.append(_rep._render_ssl_table(results))
 
     return "\n".join(lines)

@@ -17,8 +17,8 @@ ProfileRegistry erişilemezse kullanılan yerel yedek (fallback) uygulamalardır
 from __future__ import annotations
 
 import os
-import re
 import logging
+from websecure.core.utils.helpers import as_float, as_int
 
 _logger = logging.getLogger(__name__)
 
@@ -74,33 +74,13 @@ def _enable_all_modules(cfg: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def _estimate_minutes(config: dict, profile: str) -> tuple[int, int]:
-    def _to_float(x, default: float) -> float:
-        if isinstance(x, (int, float)):
-            return float(x)
-        if isinstance(x, str):
-            s = x.strip()
-            if re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)', s):
-                return float(s)
-        return default
-
-    def _to_int(x, default: int) -> int:
-        if isinstance(x, int):
-            return x
-        if isinstance(x, float) and x.is_integer():
-            return int(x)
-        if isinstance(x, str):
-            s = x.strip()
-            if re.fullmatch(r'[+-]?\d+', s):
-                return int(s)
-        return default
-
     cfg = config if isinstance(config, dict) else {}
     fz = cfg.get("fuzz") or {}
-    rps = _to_float(fz.get("rps"), 0.0)
+    rps = as_float(fz.get("rps"), 0.0)
     if rps <= 0.0:
-        rate_ms = _to_float(fz.get("rate_ms"), 0.0)
+        rate_ms = as_float(fz.get("rate_ms"), 0.0)
         rps = 1000.0 / rate_ms if rate_ms > 0.0 else 10.0
-    max_total = _to_int(fz.get("max_total"), 2000)
+    max_total = as_int(fz.get("max_total"), 2000)
     if max_total < 1:
         max_total = 2000
     base_sec = max_total / (rps if rps > 0.0 else 1.0)
@@ -466,19 +446,16 @@ def _pick_from_config(cfg: dict, key: str, default=None):
 
 def _choose_mode_from_config(config: dict | None) -> str:
     """Mode seçimi."""
-    try:
-        from websecure.core.phases._context import ScanMode
-    except ImportError:
-        ScanMode = None
+    from websecure.core.phases._context import ScanMode
 
     def _normal():
-        return ScanMode.NORMAL if ScanMode else "normal"
+        return ScanMode.NORMAL
 
     def _detailed():
-        return ScanMode.DETAILED if ScanMode else "detailed"
+        return ScanMode.DETAILED
 
     def _deep():
-        return ScanMode.DEEP if ScanMode else "deep"
+        return ScanMode.DEEP
 
     if not config:
         return _normal()
@@ -488,7 +465,7 @@ def _choose_mode_from_config(config: dict | None) -> str:
              "detaylı": "detailed", "detayli": "detailed", "derin": "deep"}
     if m in alias:
         m = alias[m]
-    if ScanMode and m in (ScanMode.NORMAL, ScanMode.DETAILED, ScanMode.AUTHENTICATED, ScanMode.DEEP):
+    if m in (ScanMode.NORMAL, ScanMode.DETAILED, ScanMode.AUTHENTICATED, ScanMode.DEEP):
         return m
 
     prof = ((config.get("settings") or {}).get("scan_profile") or "").strip().lower()

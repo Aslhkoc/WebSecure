@@ -21,14 +21,13 @@ SOLID
 from __future__ import annotations
 
 import datetime as _dt
-import json
 import logging
 import math
 import threading
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from websecure.core.utils.helpers import read_json, write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -407,24 +406,15 @@ class ScoreTracker:
 
     def _save(self) -> None:
         try:
-            self._json_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._json_path.with_name(
-                f"{self._json_path.stem}_{uuid.uuid4().hex[:8]}.tmp"
-            )
             with self._lock:
                 data = [s.to_dict() for s in self._history]
-            tmp.write_text(
-                json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
-            tmp.replace(self._json_path)
+            write_json_atomic(self._json_path, data)
         except Exception as exc:
             logger.error(f"[ScoreTracker] Kaydetme hatası: {exc!r}")
 
     def _load(self) -> None:
-        if not self._json_path.exists():
-            return
         try:
-            data = json.loads(self._json_path.read_text(encoding="utf-8"))
+            data = read_json(self._json_path, [])
             for d in data:
                 try:
                     counts = d.get("counts", {})

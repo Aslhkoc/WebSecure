@@ -18,11 +18,7 @@ import requests as _requests
 from websecure.scanners.base import BaseScanner
 from websecure.core.concurrency import ContextThreadPoolExecutor
 
-try:
-    from websecure.core.http import hardened_session as _hardened_session
-except ImportError:
-    def _hardened_session(*_a, **_kw):  # type: ignore[misc]
-        return _requests.Session()
+from websecure.core.http import hardened_session as _hardened_session
 
 _logger = logging.getLogger(__name__)
 

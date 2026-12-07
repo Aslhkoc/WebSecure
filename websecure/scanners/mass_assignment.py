@@ -335,12 +335,8 @@ class MassAssignmentScanner(BaseScanner):
 
 def run(url: str, session=None, results: dict = None, debug: bool = False, **kwargs) -> List[Dict]:
     if session is None:
-        try:
-            from websecure.core.http import hardened_session as _hs
-            session = _hs({})
-        except ImportError:
-            import requests as _req
-            session = _req.Session()
+        from websecure.core.http import hardened_session as _hs
+        session = _hs({})
     scanner = MassAssignmentScanner(
         session=session,
         results=results if results is not None else {},

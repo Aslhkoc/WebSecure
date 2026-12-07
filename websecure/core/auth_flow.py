@@ -158,7 +158,7 @@ def _has_password_key(data: Dict[str, Any]) -> bool:
 # -----------------------------------------------------------------------------
 
 _DEFAULT_SUCCESS_HINTS: Tuple[Pattern[str], ...] = (
-    re.compile(r"(?i)\blogout\b"),
+    re.compile(r"(?i)\b(?:logout|log\s*out|sign[\s-]?out|çıkış)\b"),
     re.compile(r"(?i)\b(?:my\s*account|profile|dashboard|hesabım|profil)\b"),
 )
 
@@ -1137,11 +1137,7 @@ def run_device_code_flow(session, cfg: Dict[str, Any]) -> bool:
     if not (_is_http_url(device_url) and _is_http_url(token_url) and client_id):
         return False
 
-    try:
-        from websecure.core.auth.flows import DeviceCodeAuth
-    except ImportError:
-        logging.getLogger(__name__).debug("[auth_flow] DeviceCodeAuth unavailable, skipping device code flow")
-        return False
+    from websecure.core.auth.flows import DeviceCodeAuth
 
     auth = DeviceCodeAuth(
         client_id=client_id,

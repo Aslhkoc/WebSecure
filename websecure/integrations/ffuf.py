@@ -15,18 +15,14 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     import requests as _requests
 except ImportError:
     _requests = None
 
-try:
-    from websecure.core.http import hardened_session as _hardened_session
-except ImportError:
-    def _hardened_session(*_a, **_kw):  # type: ignore[misc]
-        return _requests.Session() if _requests is not None else None
+from websecure.core.http import hardened_session as _hardened_session
 
 from websecure.integrations.base import (
     ToolFinding,
@@ -36,6 +32,7 @@ from websecure.integrations.base import (
     ToolStatus,
     content_discovery_timeout,
     effective_timeout,
+    run_tracked_proc,
 )
 
 logger = logging.getLogger(__name__)
@@ -104,19 +101,6 @@ def _sanitize_wordlist(wordlist: Optional[str]) -> Tuple[Optional[str], Optional
         return wordlist, None
 
 
-def _run_proc_tracked(
-    cmd: List[str], **kw
-) -> Tuple[subprocess.Popen, Optional[Callable]]:
-    """Popen + scan-cancellation registration. Returns (proc, unregister_fn|None)."""
-    proc = subprocess.Popen(cmd, **kw)
-    try:
-        from websecure.core.phases import register_child_proc, unregister_child_proc
-        register_child_proc(proc)
-        return proc, unregister_child_proc
-    except Exception:
-        return proc, None
-
-
 class FFUFWrapper(ToolIntegration):
     """
     Wrapper for FFUF (Fuzz Faster U Fool).
@@ -130,21 +114,9 @@ class FFUFWrapper(ToolIntegration):
     def __init__(self, binary_path: str = "ffuf", session=None):
         super().__init__(binary_path)
         self._session = session
-        self._check_binary()
-
-    def _check_binary(self):
-        if shutil.which(self.binary):
-            return
-
-        from websecure.core.platform_compat import binary_candidates as _bc
-        from websecure.core.paths import writable_root as _ws_root
-        root = _ws_root()
-        for _cand in _bc(root, "ffuf"):
-            if _cand.exists():
-                self._binary_path = str(_cand)
-                return
-
-        logger.warning(f"FFUF binary not found at '{self.binary}'. Fuzzing will be disabled.")
+        # binary çözümü: ToolIntegration._resolve_binary (tools/ → PATH)
+        if not self.is_available():
+            logger.warning(f"FFUF binary not found at '{self.binary}'. Fuzzing will be disabled.")
 
     def is_available(self) -> bool:
         if self.binary.endswith(".py"):
@@ -324,7 +296,7 @@ class FFUFWrapper(ToolIntegration):
                     cmd.extend(["-rate", "20"])
 
             logger.info(f"Starting FFUF scan on {url}")
-            process, _unreg = _run_proc_tracked(
+            process, _unreg = run_tracked_proc(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
             # _eff_to yukarıda (-maxtime ile birlikte) hesaplandı. Python kill'i
@@ -339,8 +311,7 @@ class FFUFWrapper(ToolIntegration):
                 if process.returncode != 0 and stderr_b:
                     logger.debug(f"FFUF stderr: {stderr_b.decode('utf-8', 'ignore')[:300]}")
             finally:
-                if _unreg:
-                    _unreg(process)
+                _unreg(process)
 
             findings = self._parse_json_output(temp_output)
 
@@ -543,7 +514,7 @@ class FFUFWrapper(ToolIntegration):
                 cmd.extend(["-x", proxy.replace("socks5h://", "socks5://")])
 
             logger.debug(f"[FFUF] Header fuzzing: {header_name} on {url}")
-            proc, _unreg = _run_proc_tracked(
+            proc, _unreg = run_tracked_proc(
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             try:
@@ -556,8 +527,7 @@ class FFUFWrapper(ToolIntegration):
                     pass
                 logger.warning(f"[FFUF] Header fuzz timed out for header={header_name}")
             finally:
-                if _unreg:
-                    _unreg(proc)
+                _unreg(proc)
 
             raw = self._parse_json_output(temp_output)
             results = []
@@ -623,7 +593,7 @@ class FFUFWrapper(ToolIntegration):
                 cmd.extend(["-x", proxy.replace("socks5h://", "socks5://")])
 
             logger.debug(f"[FFUF] Header name fuzzing on {url}")
-            proc, _unreg = _run_proc_tracked(
+            proc, _unreg = run_tracked_proc(
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             _comm_to = effective_timeout(120)
@@ -640,8 +610,7 @@ class FFUFWrapper(ToolIntegration):
                     pass
                 logger.warning(f"[FFUF] Header name fuzz timed out ({_comm_to}s)")
             finally:
-                if _unreg:
-                    _unreg(proc)
+                _unreg(proc)
 
             raw = self._parse_json_output(temp_output)
             for item in raw:
@@ -676,19 +645,7 @@ class FeroxbusterWrapper(ToolIntegration):
         return "feroxbuster"
 
     def __init__(self):
-        super().__init__("feroxbuster")
-        self._find_binary()
-
-    def _find_binary(self):
-        if shutil.which(self.binary):
-            return
-        from websecure.core.platform_compat import binary_candidates as _bc
-        from websecure.core.paths import writable_root as _ws_root
-        root = _ws_root()
-        for _cand in _bc(root, "feroxbuster"):
-            if _cand.exists():
-                self._binary_path = str(_cand)
-                return
+        super().__init__("feroxbuster")  # binary çözümü: ToolIntegration._resolve_binary
 
     # is_available → ToolIntegration ortak varsayılanı (binary tools/'da veya PATH'te).
 
@@ -768,7 +725,7 @@ class FeroxbusterWrapper(ToolIntegration):
                 cmd.extend(extra_args)
 
             logger.info(f"[Feroxbuster] Başlatılıyor → {target} (wordlist={effective_wordlist})")
-            proc, _unreg = _run_proc_tracked(
+            proc, _unreg = run_tracked_proc(
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
             )
             try:
@@ -783,8 +740,7 @@ class FeroxbusterWrapper(ToolIntegration):
                     pass
                 logger.warning(f"[Feroxbuster] Zaman aşımı ({int(_ferox_budget)}s) — kısmi sonuçlar ayrıştırılıyor")
             finally:
-                if _unreg:
-                    _unreg(proc)
+                _unreg(proc)
 
             results = []
             if os.path.exists(temp_output):

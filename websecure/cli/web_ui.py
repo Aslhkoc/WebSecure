@@ -30,8 +30,10 @@ import threading
 import time
 import webbrowser
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
+
+from websecure.core.utils.net import JSONRequestHandler
 
 logger = logging.getLogger(__name__)
 
@@ -329,25 +331,14 @@ fetch('/api/status').then(r=>r.json()).then(handleStatus);
 # HTTP İşleyicisi
 # ---------------------------------------------------------------------------
 
-class _DashboardHandler(BaseHTTPRequestHandler):
+class _DashboardHandler(JSONRequestHandler):
     """HTTP istek işleyicisi — tüm endpoint'leri yönetir."""
 
     # state class variable (server tarafından ayarlanır)
     state: DashboardState
     scan_callback: Optional[Callable[[str, Dict[str, Any]], None]]
 
-    def log_message(self, format: str, *args: Any) -> None:
-        # Varsayılan HTTP log'u sustur
-        logger.debug(f"[WebUI] {format % args}")
-
-    def _send_json(self, data: Any, status: int = 200) -> None:
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(body)
+    log_label = "WebUI"
 
     def _send_html(self, html: str) -> None:
         body = html.encode("utf-8")
@@ -429,11 +420,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
 
         if path == "/api/scan":
-            length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(length) if length else b""
-            try:
-                data = json.loads(body) if body else {}
-            except json.JSONDecodeError:
+            data = self._read_json_body()
+            if data is None:
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
 
@@ -459,11 +447,7 @@ class _DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Not found"}, 404)
 
     def do_OPTIONS(self) -> None:
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
+        self._send_cors_preflight(200)
 
 
 # ---------------------------------------------------------------------------
@@ -551,38 +535,23 @@ class WebDashboard:
 def _make_scan_callback(state: "DashboardState") -> Callable[[str, dict], None]:
     """
     WebDashboard için gerçek WebSecure scan callback'i oluşturur.
-    Her hedefi ayrı subprocess olarak çalıştırır; tamamlanınca durum güncellenir.
+    Taramayı CLI'ın tek kaynak runner'ı yürütür (ayrı subprocess); bu katman
+    yalnız panoya durum/log yansıtır.
     """
-    import subprocess
-    import sys
+    from websecure.cli.commands import make_websecure_runner  # noqa: PLC0415 — döngüsel import'u önler
+    runner = make_websecure_runner("WebUI")
 
     def _callback(target: str, options: dict) -> None:
         state.update_status(running=True, target=target)
         state.add_log(f"Tarama başlatıldı: {target}", "success")
         try:
-            cmd = [sys.executable, "-m", "websecure", target]
-            profile = options.get("profile")
-            if profile:
-                cmd += ["--profile", profile]
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=int(options.get("timeout", 3600)),
-            )
-            if proc.returncode == 0:
+            res = runner(target, options)
+            if res.get("success"):
                 state.add_log(f"Tarama tamamlandı: {target}", "success")
             else:
-                state.add_log(
-                    f"Tarama hatası (kod {proc.returncode}): {target}", "error"
-                )
-                if proc.stderr:
-                    state.add_log(proc.stderr.strip()[:500], "error")
-        except subprocess.TimeoutExpired:
-            state.add_log(f"Tarama zaman aşımına uğradı: {target}", "error")
-        except Exception as exc:
-            state.add_log(f"Tarama hatası: {exc}", "error")
-            logger.error(f"[WebUI] Tarama hatası: {exc!r}")
+                state.add_log(f"Tarama hatası: {target}", "error")
+                if res.get("error"):
+                    state.add_log(str(res["error"])[:500], "error")
         finally:
             state.update_status(running=False)
 

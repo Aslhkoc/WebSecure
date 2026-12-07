@@ -1572,14 +1572,10 @@ class XSSToATOChain:
         5. Session doğrula
         6. Sonucu sessions bucket'ına yaz
         """
-        try:
-            from websecure.core.xss_callback import (
-                XSSCallbackServer, CapturedSession,
-                parse_cookie_str, parse_storage_str,
-            )
-        except ImportError:
-            logger.warning("[ATO] xss_callback modülü bulunamadı")
-            return None
+        from websecure.core.xss_callback import (
+            XSSCallbackServer, CapturedSession,
+            parse_cookie_str, parse_storage_str,
+        )
 
         srv = XSSCallbackServer()
         try:

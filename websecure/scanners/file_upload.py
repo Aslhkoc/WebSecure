@@ -641,12 +641,8 @@ def run(
         _url = _base_url
 
     if _session is None:
-        try:
-            from websecure.core.http import hardened_session as _hs
-            _session = _hs({})
-        except ImportError:
-            import requests as _req
-            _session = _req.Session()
+        from websecure.core.http import hardened_session as _hs
+        _session = _hs({})
 
     # Phase 1: Standard upload scanner (extension/MIME/path-traversal/webshell)
     scanner = FileUploadScanner(session=_session, results=_results, debug=debug)

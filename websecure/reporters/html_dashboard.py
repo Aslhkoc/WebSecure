@@ -11,7 +11,7 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from websecure.reporters import severity_rank
+from websecure.reporters import finding_dedup_key, severity_rank
 
 
 _logger = logging.getLogger(__name__)
@@ -530,8 +530,8 @@ def render_html_dashboard(results: dict) -> str:
             findings.append(f)
             _id_counter += 1
 
-    # Deduplicate findings by (base_type, url, param) — same logic as reporting._dedupe_findings
-    # This keeps the highest-severity version when multiple buckets report the same finding.
+    # SAYIM BİRLİĞİ: reporting._dedupe_findings ile AYNI anahtar (reporters.finding_dedup_key)
+    # → summary.json ve report.html aynı kümeye çöker; en yüksek severity'li temsilci kalır.
     _dedup_map: dict = {}
     for _f in findings:
         # YALNIZ HTML'in eklediği son " (bucket)" ekini at — meşru parantezli
@@ -539,17 +539,8 @@ def render_html_dashboard(results: dict) -> str:
         # KORU. Eski .split(" (")[0] ilk parantezden bölüp iki FARKLI sırrı tek
         # bulguya çöküyordu (H10→H9 sayım sapması).
         _base = _f["type"].rsplit(" (", 1)[0].strip()
-        # Normalize URL (strip trailing slash) so the same finding on "host/" and
-        # "host" is not double-counted — e.g. the duplicate "Teknoloji Tespiti —
-        # HSTS, Vercel" rows on https://site/ and https://site.
-        _url_norm = (_f["url"] or "").rstrip("/")
-        # SAYIM BİRLİĞİ (2026-06-21): reporting._dedupe_findings anahtarı
-        # (type,url,location,param) ile hizala — ``location``'ı dahil et ki HTML ile
-        # summary.json AYNI kümeye çöksün (eski anahtar location'ı atlayıp farklı
-        # temsilci seçiyordu → 145 vs 141).
-        _detail = _f.get("detail") or {}
-        _loc = _detail.get("location") if isinstance(_detail, dict) else None
-        _key = (_base, _url_norm, _loc, _f["param"])
+        _detail = _f.get("detail") if isinstance(_f.get("detail"), dict) else {}
+        _key = finding_dedup_key({**_detail, "url": _f["url"]}, vtype=_base)
         _ex = _dedup_map.get(_key)
         if _ex is None:
             _dedup_map[_key] = _f

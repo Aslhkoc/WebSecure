@@ -11,10 +11,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 from difflib import SequenceMatcher
 from .base import BaseScanner
 
-try:
-    from websecure.core.payloads import load_external_payloads as _load_ext_payloads
-except ImportError:
-    _load_ext_payloads = None  # type: ignore[assignment]
+from websecure.core.payloads import load_external_payloads as _load_ext_payloads
 
 logger = logging.getLogger(__name__)
 
@@ -249,10 +246,9 @@ class JWTScanner(BaseScanner):
             return 0
 
         candidates: List[str] = []
-        if _load_ext_payloads is not None:
-            ext = _load_ext_payloads("jwt_secrets")
-            if ext:
-                candidates.extend(ext)
+        ext = _load_ext_payloads("jwt_secrets")
+        if ext:
+            candidates.extend(ext)
 
         if not candidates:
             candidates = [

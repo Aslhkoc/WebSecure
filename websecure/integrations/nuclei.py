@@ -34,6 +34,7 @@ from websecure.integrations.base import (
     ToolSeverity,
     ToolStatus,
     effective_timeout,
+    run_tracked_proc,
 )
 
 logger = logging.getLogger(__name__)
@@ -419,20 +420,11 @@ class NucleiWrapper(ToolIntegration):
             )
             logger.debug(f"[Nuclei] cmd: {' '.join(cmd)}")
 
-            proc = subprocess.Popen(
+            proc, _unreg = run_tracked_proc(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
-
-            # Child process kaydı (faz yönetici sinyal gönderirse temizlenir)
-            _unreg = None
-            try:
-                from websecure.core.phases import register_child_proc, unregister_child_proc
-                register_child_proc(proc)
-                _unreg = unregister_child_proc
-            except Exception as _fix_e:
-                logger.debug(f"[integrations.nuclei] {type(_fix_e).__name__}: {_fix_e!r}")
 
             timed_out = False
             stderr_b = b""
@@ -449,8 +441,7 @@ class NucleiWrapper(ToolIntegration):
                     f"[Nuclei] Tarama {timeout}s içinde bitmedi — kısmi sonuçlar kullanılıyor"
                 )
             finally:
-                if _unreg:
-                    _unreg(proc)
+                _unreg(proc)
 
             # rc=0 → bulgu yok, rc=1 → bulgu var; diğerleri hata (timeout'ta atla)
             if not timed_out and proc.returncode not in (0, 1):

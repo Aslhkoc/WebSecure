@@ -509,12 +509,8 @@ def run(url: str = "", session=None, config: Dict[str, Any] | None = None, debug
     Bu run() fonksiyonu _call_scanner_if_available ile uyumlu (url, session, debug).
     """
     if session is None:
-        try:
-            from websecure.core.http import hardened_session as _hs
-            session = _hs({})
-        except ImportError:
-            import requests as _req
-            session = _req.Session()
+        from websecure.core.http import hardened_session as _hs
+        session = _hs({})
 
     results: Dict[str, Any] = {"target": url}
     # Çekirdek kontroller

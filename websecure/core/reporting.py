@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from pathlib import Path
 from collections import defaultdict
 from websecure.core.alerts import AlertManager
+from websecure.reporters import finding_dedup_key
 
 # ========================== CI Gate (inlined from ci_gate.py) ==========================
 import logging as _ci_logging
@@ -531,31 +532,6 @@ ROOT = Path(__file__).resolve().parent
 ASSETS_DIR = ROOT / "assets"
 BANNER_FILE = "zemsec_dark.png" if (ASSETS_DIR / "zemsec_dark.png").exists() else (
     "zemsec_gri.jpg" if (ASSETS_DIR / "zemsec_gri.jpg").exists() else "")
-
-
-# [WS3-ANCHOR] Auth Coverage Delta
-class AuthCoverage:
-    def __init__(self):
-        self.counters = {"WAF": 0, "Auth": 0, "RateLimit": 0}
-
-    def add(self, kind: str):
-        if kind in self.counters:
-            self.counters[kind] += 1
-
-
-AUTH_COVERAGE = AuthCoverage()
-
-
-def note_auth_outcome(kind: str):
-    AUTH_COVERAGE.add(kind)
-
-
-def render_auth_coverage_md():
-    c = AUTH_COVERAGE.counters
-    total = sum(c.values()) or 0
-    return ("\n### Auth Coverage Delta\n"
-            f"- WAF: {c['WAF']}\n- Auth: {c['Auth']}\n- Rate-Limit: {c['RateLimit']}\n"
-            f"- Toplam 401/403: {total}\n")
 
 
 # -------------------- Global durum (thread-safe) --------------------
@@ -1189,69 +1165,64 @@ def _coerce_final(results: Dict) -> List[Dict]:
 
 
 def _dedupe_findings(items: List[Dict]) -> List[Dict]:
-    """(type,url,location,param) bazında tekilleştir; en yüksek severity/score'u al, payload/evidence birleştir."""
+    """reporters.finding_dedup_key bazında tekilleştir (aynı enjeksiyon noktasındaki farklı
+    teknikler dahil). Temsilci en yüksek severity'li bulgudur (severity ile kanıtı/PoC'u
+    tutarlı kalır); diğerlerinin payload/evidence/teknik adı ona birleştirilir."""
     bykey: Dict[Tuple, Dict] = {}
     for it in (items or []):
         if not isinstance(it, dict):
             continue
-        # [Fix-5] URL normalize (sondaki '/' at) → "host/" ile "host" aynı bulgu
-        # iki kez sayılmasın. HTML panosu da aynı normalizasyonu yapar → summary.json
-        # ile report.html sayıları tutarlı olsun (eskiden summary dedup'suz=218,
-        # HTML dedup'lu=150 çelişiyordu).
-        _u = it.get("url")
-        _u_norm = _u.rstrip("/") if isinstance(_u, str) else _u
-        key = (it.get("type"), _u_norm, it.get("location"), it.get("param"))
+        key = finding_dedup_key(it)
         cur = bykey.get(key)
         if cur is None:
             bykey[key] = dict(it)
             continue
-
-        # severity: daha yüksek olanı tut
-        s_old = _sev_rank(cur.get("severity"))
-        s_new = _sev_rank(it.get("severity"))
-        if s_new > s_old:
-            cur["severity"] = it.get("severity")
-
-        # score: maksimum
-        cur_score = cur.get("score") or 0
-        it_score = it.get("score") or 0
-        if it_score > cur_score:
-            cur["score"] = it_score
-
-        # reason: daha uzun açıklama
-        if len(str(it.get("reason", ""))) > len(str(cur.get("reason", ""))):
-            cur["reason"] = it.get("reason")
-
-        # payloads: sırayı koruyarak tekilleştir
-        if it.get("payloads"):
-            cur.setdefault("payloads", [])
-            cur_pl = list(cur.get("payloads") or [])
-            it_pl = list(it.get("payloads") or [])
-            cur["payloads"] = list(dict.fromkeys(cur_pl + it_pl))
-
-        # similar_params: sırayı koruyarak tekilleştir
-        if it.get("similar_params"):
-            cur.setdefault("similar_params", [])
-            cur_sp = list(cur.get("similar_params") or [])
-            it_sp = list(it.get("similar_params") or [])
-            cur["similar_params"] = list(dict.fromkeys(cur_sp + it_sp))
-
-        # evidence: merge only when both sides are dicts
-        ev_new = it.get("evidence")
-        if ev_new is not None:
-            cur_ev = cur.get("evidence")
-            if isinstance(cur_ev, dict) and isinstance(ev_new, dict):
-                cur_ev.update(ev_new)
-            elif cur_ev is None:
-                cur["evidence"] = ev_new
-
-        # poc: kısa gösterimde daha “zengin” olanı al
-        cur_poc_short = _short_poc(cur.get("poc") or "")
-        it_poc_short = _short_poc(it.get("poc") or "")
-        if len(str(it_poc_short)) > len(str(cur_poc_short)):
-            cur["poc"] = it.get("poc")
-
+        if _sev_rank(it.get("severity")) > _sev_rank(cur.get("severity")):
+            cur, it = dict(it), cur
+            bykey[key] = cur
+        _merge_finding_into(cur, it)
     return list(bykey.values())
+
+
+def _merge_finding_into(cur: Dict, it: Dict) -> None:
+    """``it``'in tamamlayıcı bilgisini temsilci ``cur``'a birleştir (cur severity'si ≥ it)."""
+    # teknik adları: aynı noktada farklı türle gelen bulgular kaybolmasın
+    if it.get("type") and it.get("type") != cur.get("type"):
+        techs = list(cur.get("techniques") or [cur.get("type")])
+        techs += [t for t in (it.get("techniques") or [it.get("type")]) if t not in techs]
+        cur["techniques"] = techs
+    if it.get("verified"):
+        cur["verified"] = True
+    if it.get("payload") and it.get("payload") != cur.get("payload"):
+        cur["payloads"] = list(dict.fromkeys(list(cur.get("payloads") or []) + [it.get("payload")]))
+
+    # score: maksimum
+    cur_score = cur.get("score") or 0
+    it_score = it.get("score") or 0
+    if it_score > cur_score:
+        cur["score"] = it_score
+
+    # reason: daha uzun açıklama
+    if len(str(it.get("reason", ""))) > len(str(cur.get("reason", ""))):
+        cur["reason"] = it.get("reason")
+
+    # payloads / similar_params: sırayı koruyarak tekilleştir
+    for fld in ("payloads", "similar_params"):
+        if it.get(fld):
+            cur[fld] = list(dict.fromkeys(list(cur.get(fld) or []) + list(it.get(fld) or [])))
+
+    # evidence: temsilcinin kanıtı korunur; yalnız eksik anahtarlar tamamlanır
+    ev_new = it.get("evidence")
+    if ev_new is not None:
+        cur_ev = cur.get("evidence")
+        if isinstance(cur_ev, dict) and isinstance(ev_new, dict):
+            cur["evidence"] = {**ev_new, **cur_ev}
+        elif cur_ev is None:
+            cur["evidence"] = ev_new
+
+    # poc: kısa gösterimde daha “zengin” olanı al
+    if len(str(_short_poc(it.get("poc") or ""))) > len(str(_short_poc(cur.get("poc") or ""))):
+        cur["poc"] = it.get("poc")
 
 
 def _render_ports(results: Dict) -> str:
@@ -1404,285 +1375,10 @@ def _render_ssl_table(results: Dict) -> str:
     return "\n".join(out)
 
 
-def _render_markdown_report_inline(results: Dict) -> str:
-    # Hazırlık — SAYIM BİRLİĞİ: summary/html/sarif/junit ile AYNI kanonik küme
-    # (recon + tekrar elenmiş). Eskiden _is_countable_finding filtresi atlanıyordu.
-    items = _canonical_report_findings(results)
-    items.sort(key=lambda i: (
-    -_sev_rank(i.get("severity")), -(i.get("score") or 0), str(i.get("type") or ""), str(i.get("url") or "")))
-
-    def esc_md(s: str) -> str:
-        return (s or "").replace("|", "\\|").replace("`", "\\`").replace("*", "\\*")
-
-    meta = (results.get("meta") if isinstance(results, dict) else {})
-    if isinstance(meta, list):
-        meta = next((x for x in meta if isinstance(x, dict)), {})
-    target = (meta.get("target") if isinstance(meta, dict) else "") or ""
-    when = _now_iso()
-
-    # WS3 Egress Karnesi
-    egress = (meta.get('egress') or {}) if isinstance(meta, dict) else {}
-    lines: List[str] = []
-    if egress:
-        lines.append('## Egress Karnesi')
-        lines.append('')
-        lines.append('| Kimlik | Proxy | Bölge | Accept-Language | User-Agent |')
-        lines.append('|-|-|-|-|-|')
-        lines.append(
-            f"| {egress.get('label', '')} | {egress.get('proxy_url', '') or 'direct'} | {egress.get('region', '')} | {egress.get('accept_language', '')} | {egress.get('ua', '')[:42]}… |")
-        lines.append('')
-
-    # Severity counts
-    counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Info": 0}
-    for i in items:
-        counts[_norm_sev_tr(i.get("severity"))] = counts.get(_norm_sev_tr(i.get("severity")), 0) + 1
-
-    # Start
-    lines.append(render_auth_coverage_md())
-    lines.append("# WebSec Report")
-    lines.append("")
-    if target:
-        lines.append(f"**Target:** `{esc_md(target)}`  •  **Date:** `{when}`")
-        lines.append("")
-
-    # Summary Table
-    lines.append("## Summary")
-    lines.append("")
-    lines.append("| Severity | Count |")
-    lines.append("|-|-:|")
-    for k in ("Critical", "High", "Medium", "Low", "Info"):
-        lines.append(f"| {k} | {counts[k]} |")
-
-    # Başarı Oranı ve Kullanılan Araçlar
-    # Denenen fazlar (phase_plan.visible.enabled)
-    tried_map = {}
-    for node in (results.get("phase_plan") or []):
-        for vis in (node.get("visible") or []):
-            if vis.get("enabled"):
-                raw = str(vis.get("title") or vis.get("id") or "").strip()
-                key = re.sub(r"[^a-z0-9]+", "", raw.lower())
-                if key and key not in tried_map:
-                    tried_map[key] = raw
-
-    # Başarılı modüller: bulgu üreten 'type' kümesi
-    success_keys = set()
-    for it in items:
-        rawt = str(it.get("type") or it.get("category") or "").strip()
-        if not rawt:
-            continue
-        key = re.sub(r"[^a-z0-9]+", "", rawt.lower())
-        if key:
-            success_keys.add(key)
-
-    tried = list(tried_map.keys())
-    success = [k for k in tried if k in success_keys]
-    denom = len(tried) or 1
-    pct = (100.0 * len(success) / denom)
-    lines.append("")
-    lines.append("### Saldırı Başarı Özeti")
-    lines.append("")
-    lines.append(f"- Denenen modül/faz: **{len(tried)}**")
-    lines.append(f"- Başarılı (en az 1 bulgu üreten): **{len(success)}**  -> **%{pct:.1f}**")
-    if tried:
-        lines.append("- Dene(n)en: " + ", ".join(f"`{tried_map[k]}`" for k in tried))
-    if success:
-        lines.append("- Başarılı: " + ", ".join(f"`{tried_map[k]}`" for k in success))
-    lines.append("")
-
-    # Kullanılan Araçlar (item alanlarından derle)
-    tool_set = set()
-    for it in items:
-        for fld in ("tool","engine","module","scanner"):
-            val = it.get(fld)
-            if isinstance(val, str) and val.strip():
-                tool_set.add(val.strip())
-    # Dış entegrasyon ipuçları: bulgu kayıtlarının YAPISAL alanlarında dış araç adı
-    # geçiyorsa "Kullanılan Araçlar"a ekle (sqlmap/nuclei/zap/nikto bulguları
-    # tool/engine/module/scanner/source/type alanlarında adıyla işaretlenir).
-    _ext_tools = {
-        "sqlmap":    ("sqlmap", "sqlmapapi"),
-        "nuclei":    ("nuclei",),
-        "OWASP ZAP": ("owasp zap", "owasp-zap", "zaproxy"),
-        "nikto":     ("nikto",),
-    }
-    _hint_blob = " ".join(
-        str(it.get(fld, ""))
-        for it in items
-        for fld in ("tool", "engine", "module", "scanner", "source", "type", "category")
-    ).lower()
-    for _display, _tokens in _ext_tools.items():
-        if any(tok in _hint_blob for tok in _tokens):
-            tool_set.add(_display)
-
-    lines.append("### Kullanılan Araçlar")
-    if tool_set:
-        lines.append("- " + "\\n- ".join(sorted(tool_set)) )
-    else:
-        lines.append("_Araç bilgisi öğe kayıtlarında bulunamadı; sonuçlar dahili modüller tarafından üretilmiş olabilir._")
-    lines.append("")
-
-    # Grafikler (yan yana üç pasta)
-    charts = (results.get("charts") or results.get("_charts") or [])
-    if charts:
-        kinds = {str(ch.get("kind") or ""): ch for ch in charts}
-
-        def _img(ch: Dict | None) -> str:
-            if not ch: return ""
-            title = esc_md(str(ch.get("title", "Grafik")))
-            relp = esc_md(str(ch.get("rel_path") or ch.get("path") or ""))
-            return f'<figure class="chart"><img alt="{title}" src="{relp}"/><figcaption>{title}</figcaption></figure>'
-
-        lines.append("")
-        lines.append("### Grafikler")
-        lines.append('<div class="chart-row">')
-        lines.append(_img(kinds.get("risk")) or "")
-        lines.append(_img(kinds.get("success")) or "")
-        lines.append(_img(kinds.get("failed")) or "")
-        lines.append("</div>")
-
-    # Sızılabilir Yerler
-    exploitable: List[Dict] = []
-    for it in items:
-        sev = _norm_sev_en(it.get("severity"))
-        poc = (it.get("poc") or it.get("payload") or it.get("evidence") or "")
-        poc_s = str(poc).lower()
-        if sev in ("critical", "high", "medium", "low") or ("<script" in poc_s) or it.get("exploitable") or it.get(
-                "exploit_url"):
-            if sev not in ("info", "informational", ""):
-                exploitable.append(it)
-    if exploitable:
-        lines.append("")
-        lines.append("## Sızılabilir Yerler")
-        lines.append("")
-        lines.append("| Risk | Tür | URL | Param | PoC/Exploit |")
-        lines.append("|-|-|-|-|-|")
-        for e in exploitable:
-            pocv = _short_poc((e.get("poc") or e.get("payload") or e.get("evidence") or e.get("exploit_url") or ""))
-            lines.append(
-                f"| {_norm_sev_tr(e.get('severity'))} | {esc_md(e.get('type') or '')} | {esc_md(e.get('url') or '')} | {esc_md(e.get('param') or '')} | `{pocv}` |")
-
-        # Extracted Evidence — extracted_data içeren bulgular için ek bölüm
-        extracted_items = [e for e in exploitable if e.get("extracted_data")]
-        if extracted_items:
-            lines.append("")
-            lines.append("### Çıkarılan Gerçek Veri (Hedef Sistem Cevabı)")
-            lines.append("")
-            try:
-                # NOT: format_extracted_data importu kaldırıldı — bu blok çıkarılan
-                # veriyi SATIR-İÇİ formatlıyor (helper hiç çağrılmıyordu = ölü import).
-                for e in extracted_items:
-                    etype = esc_md(e.get("type") or "")
-                    eurl  = esc_md((e.get("url") or "")[:80])
-                    eparam= esc_md(e.get("param") or "-")
-                    lines.append(f"**{etype}** @ `{eurl}` param=`{eparam}`")
-                    ed = e.get("extracted_data") or {}
-                    # SQL Injection veri çıktısı
-                    if ed.get("db_version"):
-                        lines.append(f"- DB Sürüm   : `{ed['db_version']}`")
-                    if ed.get("db_user"):
-                        lines.append(f"- DB Kullanıcı: `{ed['db_user']}`")
-                    if ed.get("db_name"):
-                        lines.append(f"- Veritabanı  : `{ed['db_name']}`")
-                    if ed.get("tables"):
-                        tbls = ed["tables"]
-                        shown = tbls[:10]
-                        extra_n = len(tbls) - len(shown)
-                        tbl_str = ", ".join(f"`{t}`" for t in shown)
-                        if extra_n:
-                            tbl_str += f" _(+{extra_n} daha)_"
-                        lines.append(f"- Tablolar [{len(tbls)}]: {tbl_str}")
-                    if ed.get("sensitive_tables"):
-                        lines.append(f"- ⚠ Hassas Tablolar: {', '.join(f'`{t}`' for t in ed['sensitive_tables'])}")
-                    # CMDi / RCE veri çıktısı
-                    if ed.get("username"):
-                        lines.append(f"- Sistem Kullanıcı: `{ed['username']}` (uid={ed.get('uid','?')})")
-                    if ed.get("groups"):
-                        lines.append(f"- Gruplar: {', '.join(ed['groups'][:6])}")
-                    if ed.get("raw_output") and not ed.get("db_version"):
-                        out = str(ed["raw_output"])[:200].replace("\n", " ")
-                        lines.append(f"- Komut Çıktısı: `{out}`")
-                    # LFI dosya içeriği
-                    if ed.get("file_desc"):
-                        lines.append(f"- Okunan Dosya: `{ed['file_desc']}`")
-                    if ed.get("lines_total"):
-                        lines.append(f"- Satır Sayısı: {ed['lines_total']}")
-                    if ed.get("users"):
-                        lines.append(f"- Sistem Kullanıcıları: {', '.join(f'`{u}`' for u in ed['users'][:8])}")
-                    if ed.get("shell_users"):
-                        lines.append(f"- ⚠ Shell Erişimi: {', '.join(f'`{u}`' for u in ed['shell_users'])}")
-                    if ed.get("sensitive_keys"):
-                        lines.append(f"- ⚠ Kimlik Bilgisi ({len(ed['sensitive_keys'])} adet): `{ed['sensitive_keys'][0][:80]}`...")
-                    if ed.get("env_vars"):
-                        lines.append(f"- Ortam Değişkenleri: {len(ed['env_vars'])} adet okundu")
-                    # SSTI veri çıktısı
-                    if ed.get("leaked_keys"):
-                        lines.append(f"- ⚠ Config Sızdı: {', '.join(ed['leaked_keys'].keys())}")
-                    if ed.get("rce_confirmed"):
-                        rce_out = str(ed.get("rce_output",""))[:120].replace("\n"," ")
-                        lines.append(f"- ⚠ RCE Onaylandı: `{rce_out}`")
-                    lines.append("")
-            except Exception as _ee:
-                # Çıkarılan-veri formatlaması rapor üretimini ÇÖKERTMEMELİ (best-effort),
-                # ama sessizce yutma — debug'a düşür ki teşhis edilebilsin (madde 9).
-                _ci_logger.debug("[reporting] extracted-data format hatası: %r", _ee)
-
-    # Kullanılan Parametreler (frekans)
-    from collections import Counter
-    params = [str((it.get("param") or "")).strip() for it in items if (it.get("param") or "").strip()]
-    if params:
-        lines.append("")
-        lines.append("## Kullanılan Parametreler")
-        lines.append("")
-        lines.append("| Parametre | Frekans |")
-        lines.append("|-|-:|")
-        for p_name, c in Counter(params).most_common(50):
-            lines.append(f"| {esc_md(p_name)} | {c} |")
-
-    # Informational Findings
-    info_items = [it for it in items if _norm_sev_en(it.get("severity") or "") == "info"]
-    if info_items:
-        lines.append("")
-        lines.append("## Informational Findings")
-        lines.append("")
-        lines.append("| Kaynak | URL | Param | Not |")
-        lines.append("|-|-|-|-|")
-        for it in info_items:
-            note = it.get("reason") or it.get("description") or _short_poc(
-                it.get("payload") or it.get("evidence") or "") or ""
-            lines.append(
-                f"| {esc_md(it.get('type') or '')} | {esc_md(it.get('url') or '')} | {esc_md(it.get('param') or '')} | {esc_md(str(note))} |")
-
-    # Taranan Portlar / Açık Portlar
-    ports_md = _render_ports(results)
-    if ports_md:
-        lines.append("")
-        lines.append(ports_md)
-
-    # SSL/TLS Table
-    ssl_md = _render_ssl_table(results)
-    if ssl_md:
-         lines.append("")
-         lines.append(ssl_md)
-
-    return "\n".join(lines)
-
-
 def render_markdown_report(results: Dict) -> str:
-    """
-    Delegates to the dedicated Markdown reporter module; falls back to inline implementation.
-    """
-    try:
-        from websecure.reporters import markdown
-        return markdown.render(results)
-    except (ImportError, AttributeError):
-        return _render_markdown_report_inline(results)
-
-# -------------------- Eski Monolitik Fonksiyonlar (Kesildi) --------------------
-# Eski render_markdown_report kod bloğu reporters/markdown.py dosyasına taşındı.
-# Buradaki kalabalık temizlendi.
-
-
-# -------------------- End of Refactored Section --------------------
+    """Markdown raporu — tek uygulama: websecure.reporters.markdown.render."""
+    from websecure.reporters import markdown  # noqa: PLC0415 — döngüsel import'u önler
+    return markdown.render(results)
 
 
 def _write(path: str, data: str) -> str:

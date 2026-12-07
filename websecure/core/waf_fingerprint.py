@@ -3,13 +3,8 @@ import time
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
-import requests
 
-try:
-    from websecure.core.http import hardened_session as _hardened_session
-except ImportError:
-    def _hardened_session(*_a, **_kw):  # type: ignore[misc]
-        return requests.Session()
+from websecure.core.http import hardened_session as _hardened_session
 
 _logger = logging.getLogger(__name__)
 

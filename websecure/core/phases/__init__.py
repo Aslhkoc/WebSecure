@@ -21,10 +21,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlparse
-try:
-    from websecure.core.reporting import _phase_rec
-except ImportError:
-    def _phase_rec(*_a, **_k): pass
+from websecure.core.reporting import _phase_rec
 
 # Global cancel event — set by SIGINT handler or external callers to stop the scan
 _SCAN_CANCEL = threading.Event()
@@ -150,20 +147,11 @@ from websecure.core.concurrency import ContextThread
 # alias hiç okunmuyordu → boşuna eager import; faz6'da kaldırıldı (dinamik dispatch korunur).
 _fu = _wfp = None
 
-try:
-    from websecure.scanners import file_upload as _fu
-except ImportError:
-    pass
+from websecure.scanners import file_upload as _fu
 
-try:
-    from websecure.core import waf_fingerprint as _wfp
-except ImportError:
-    pass
+from websecure.core import waf_fingerprint as _wfp
 
-try:
-    from websecure.crawler import WebCrawler
-except ImportError:
-    WebCrawler = None
+from websecure.crawler import WebCrawler
 _logger = _logging.getLogger(__name__)
 _req_mod = importlib.import_module('requests') if _iul.find_spec('requests') is not None else None
 requests = _req_mod  # alias; may be None
@@ -180,23 +168,17 @@ _BOUNDARY_EXC = tuple([
 ])
 
 def _report_phase_error(_phase: str, _where: str, _err: BaseException) -> None:
-    _rmod = None
-    if _iul.find_spec('websecure.core.reporting') is not None:
-        _rmod = importlib.import_module('websecure.core.reporting')
-    elif _iul.find_spec('reporting') is not None:
-        _rmod = importlib.import_module('reporting')
-    if _rmod is not None and hasattr(_rmod, 'add_result'):
-        _rmod.add_result("phase_error", {
-            "type": "phase_error",
-            "severity": "error",
-            "message": str(_err),
-            "target": _where or "",
-            "meta": {
-                "phase": _phase,
-                "where": _where,
-                "exc_type": _err.__class__.__name__,
-            },
-        })
+    add_result("phase_error", {
+        "type": "phase_error",
+        "severity": "error",
+        "message": str(_err),
+        "target": _where or "",
+        "meta": {
+            "phase": _phase,
+            "where": _where,
+            "exc_type": _err.__class__.__name__,
+        },
+    })
 
 
 
@@ -3350,11 +3332,7 @@ def _known_waf_state(ctx) -> Dict[str, Any]:
 
 def _runner_waf_bypass_validate(ctx) -> None:
     """WAFBypassScanner — WAF bypass doğrulama ve bypass mümkünlüğü testi."""
-    try:
-        from websecure.core.waf_bypass import WAFBypassScanner as _WAFBypassScanner
-    except ImportError:
-        add_result("meta", {"stage": "waf_bypass_validate", "status": "skipped:module-not-found"})
-        return
+    from websecure.core.waf_bypass import WAFBypassScanner as _WAFBypassScanner
     url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
     if not url:
         return
@@ -4900,48 +4878,21 @@ def run_plan_if_needed(ctx: dict):
 # ===========================================================================
 import time
 
-try:
-    from websecure.crawler import WebCrawler, CrawlerConfig
-except ImportError:
-    pass  # WebCrawler already guarded above
+from websecure.crawler import CrawlerConfig
 
 # Integration Wrappers
-try:
-    from websecure.integrations.sqlmap import SQLMapWrapper
-except ImportError:
-    SQLMapWrapper = None
+from websecure.integrations.sqlmap import SQLMapWrapper
 
-try:
-    from websecure.integrations.ffuf import FFUFWrapper
-except ImportError:
-    FFUFWrapper = None
+from websecure.integrations.ffuf import FFUFWrapper
 
-try:
-    from websecure.integrations.nuclei import NucleiWrapper
-except ImportError:
-    NucleiWrapper = None
+from websecure.integrations.nuclei import NucleiWrapper
 
-try:
-    from websecure.integrations.ffuf import FeroxbusterWrapper
-except ImportError:
-    FeroxbusterWrapper = None
-
-# Fallback/Nuclei for XSS if external tools preferred
-try:
-    from websecure.scanners.owasp import run_owasp_and_nuclei
-except ImportError:
-    run_owasp_and_nuclei = None
+from websecure.integrations.ffuf import FeroxbusterWrapper
 
 # [WS3] Robust Local Scanners (Always Available)
-try:
-    from websecure.scanners.xss import run as run_local_xss
-except ImportError:
-    run_local_xss = None
+from websecure.scanners.xss import run as run_local_xss
 
-try:
-    from websecure.scanners.sqli import run as run_local_sqli
-except ImportError:
-    run_local_sqli = None
+from websecure.scanners.sqli import run as run_local_sqli
 
 _logger = logging.getLogger(__name__)
 
@@ -5693,10 +5644,6 @@ def run_sqlmap_scan(ctx) -> None:
     SQLiExploiter ile sömürür (şema/kimlik bilgisi/dosya/RCE).
     [Check 1, 2, 5] Tools working, Payload/Exploit, Proxy support.
     """
-    if SQLMapWrapper is None:
-        add_result("meta", {"stage": "sqlmap", "status": "skipped", "reason": "Integration module missing"})
-        return
-
     url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None) or getattr(ctx, "target", None)
     if not url:
         return
@@ -6012,9 +5959,6 @@ def run_sqli_scan(ctx) -> None:
     ölü). Uç noktalar hedefin kendi origin'ine göre önceliklendirilir; formları
     tarayıcı ctx.results['forms_meta']'dan kendisi okur.
     """
-    if run_local_sqli is None:
-        add_result("meta", {"stage": "sqli", "status": "skipped", "reason": "sqli module missing"})
-        return
     results = getattr(ctx, "results", {}) or {}
     base = getattr(ctx, "base_url", None) or getattr(ctx, "url", None) or ""
     # URL-enjeksiyonu yalnız parametreli uçlarda anlamlı (formlar forms_meta'dan
@@ -6048,26 +5992,22 @@ def run_xss_scan(ctx) -> None:
         _results["tech_stack"] = _tech
 
     # 1. Local Python Scanner (Robust)
-    if run_local_xss:
-        _logger.info("[XSS] Running internal XSS scanner (Python/Canary)...")
-        _raw_eps = _results.get("endpoints", [])
-        # [WS3] Smart Prioritization
-        _eps = _prioritize_urls(_raw_eps)
-        if not _eps:
-             _eps = [getattr(ctx, "base_url", "")]
+    _logger.info("[XSS] Running internal XSS scanner (Python/Canary)...")
+    _raw_eps = _results.get("endpoints", [])
+    # [WS3] Smart Prioritization
+    _eps = _prioritize_urls(_raw_eps)
+    if not _eps:
+         _eps = [getattr(ctx, "base_url", "")]
 
-        _cfg = getattr(ctx, "config", {}) or {}
-        _oast_domain = (_cfg.get("oast") or {}).get("dns_domain") or None
-        run_local_xss(
-            _eps,
-            getattr(ctx, "session", None),
-            results=_results,
-            debug=bool(getattr(ctx, "debug", False)),
-            oast_domain=_oast_domain,
-        )
-    else:
-        _logger.warning("[XSS] Internal scanner missing (xss.py).")
-        add_result("xss", {"status": "skipped", "reason": "XSS module (xss.py) missing"})
+    _cfg = getattr(ctx, "config", {}) or {}
+    _oast_domain = (_cfg.get("oast") or {}).get("dns_domain") or None
+    run_local_xss(
+        _eps,
+        getattr(ctx, "session", None),
+        results=_results,
+        debug=bool(getattr(ctx, "debug", False)),
+        oast_domain=_oast_domain,
+    )
 
     # 2. (Madde 3) İkincil OWASP/Nuclei çağrısı KALDIRILDI — saf redundans:
     #    nuclei'nin XSS şablonları zaten dedike `nuclei` fazında, OWASP kontrolleri
@@ -6272,10 +6212,6 @@ def run_ffuf_scan(ctx) -> None:
     Runs FFUF fuzzing.
     [Check 6] Wordlists usage.
     """
-    if FFUFWrapper is None:
-        add_result("ffuf", {"status": "skipped", "reason": "Integration module missing"})
-        return
-
     url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None) or getattr(ctx, "target", None)
     if not url:
         return
@@ -6615,9 +6551,6 @@ def run_feroxbuster_scan(ctx) -> None:
     """
     Runs Feroxbuster for content discovery.
     """
-    if FeroxbusterWrapper is None:
-        add_result("feroxbuster", {"status": "skipped", "reason": "Integration module missing"})
-        return
         
     url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None) or getattr(ctx, "target", None)
     if not url:
@@ -6848,10 +6781,6 @@ def run_nuclei_scan(ctx) -> None:
       - Tespit edilen yeni teknolojileri ctx.technologies'e ekler
       - Şablon güncelleme (stealth'te atlanır)
     """
-    if NucleiWrapper is None:
-        add_result("nuclei", {"status": "skipped", "reason": "NucleiWrapper not importable"})
-        return
-
     url = getattr(ctx, "base_url", None) or getattr(ctx, "url", None)
     if not url:
         return
@@ -7020,11 +6949,7 @@ def run_js_analysis(ctx) -> None:
         add_result("js", {"status": "skipped", "reason": "Disabled in config"})
         return
 
-    try:
-        from websecure.scanners.js_analyzer import JSAnalyzer
-    except ImportError:
-        add_result("js", {"status": "skipped", "reason": "js_analyzer module missing"})
-        return
+    from websecure.scanners.js_analyzer import JSAnalyzer
 
     _logger.info("[JSAnalyzer] Starting JavaScript file analysis...")
     results_bucket = getattr(ctx, "results", {}) or {}
@@ -7362,11 +7287,7 @@ def run_business_logic_races(ctx) -> None:
     Business Logic Race Condition testlerini çalıştırır.
     websecure.core.bl_concurrency modülünü kullanır.
     """
-    try:
-        from websecure.core.bl_concurrency import run_race_conditions
-    except ImportError:
-        add_result("meta", {"stage": "races", "status": "skipped:missing_core_module"})
-        return
+    from websecure.core.bl_concurrency import run_race_conditions
 
     sess = getattr(ctx, "session", None) or hardened_session()
     url = getattr(ctx, "base_url", "")

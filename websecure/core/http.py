@@ -17,15 +17,9 @@ try:
 except ImportError:  # fallback friendly
     requests = None
 
-try:
-    from websecure.core.waf_bypass import WAFBypassAdapter
-except ImportError:
-    WAFBypassAdapter = None
+from websecure.core.waf_bypass import WAFBypassAdapter
 
-try:
-    from websecure.core.exceptions import wrap_requests_error as _wrap_requests_error
-except ImportError:
-    _wrap_requests_error = None  # type: ignore[assignment]
+from websecure.core.exceptions import wrap_requests_error as _wrap_requests_error
 
 
 
@@ -646,18 +640,12 @@ _HTTP_POLICY = {
 }
 
 # ---- Circuit Breaker (replaces _HttpPaceManager stub) ----
-try:
-    from websecure.core.circuit_breaker import (
-        cb_check as _cb_check,
-        cb_record as _cb_record,
-        cb_record_error as _cb_record_error,
-        cb_reset as _cb_reset,
-    )
-except ImportError:
-    def _cb_check(): pass
-    def _cb_record(s): pass
-    def _cb_record_error(): pass
-    def _cb_reset(): pass
+from websecure.core.circuit_breaker import (
+    cb_check as _cb_check,
+    cb_record as _cb_record,
+    cb_record_error as _cb_record_error,
+    cb_reset as _cb_reset,
+)
 # ---- /Circuit Breaker ----
 
 # Thread başına istek hızı (SmartSession._smart_request her gönderimden önce
@@ -1281,9 +1269,7 @@ def _smart_request(self, method, url, **kwargs):
             # monitor. If many requests fail in a row with NO success between,
             # it asks the user to stop instead of grinding for ~45 min.
             note_target_unreachable(e)
-            if _wrap_requests_error is not None:
-                raise _wrap_requests_error(e, url=url) from e
-            raise e
+            raise _wrap_requests_error(e, url=url) from e
 
     return resp  # safe fallback (loop should always return or raise above)
 
@@ -1311,12 +1297,16 @@ from urllib3.util import Retry as Urllib3Retry
 _HTTPX_AVAILABLE = _impspec.find_spec("httpx") is not None
 
 # Lazy reporting imports — avoids circular deps (reporting imports http lazily inside a function)
-try:
-    from websecure.core.reporting import add_result, counters_inc, counters_add_bytes
-except ImportError:
-    def add_result(bucket, item): pass       # type: ignore[misc]
-    def counters_inc(name, delta=1): pass    # type: ignore[misc]
-    def counters_add_bytes(n): pass          # type: ignore[misc]
+from websecure.core.reporting import add_result, counters_inc, counters_add_bytes
+from websecure.core.utils.helpers import as_float
+def _to_float(s: Any, default: Optional[float] = None) -> Optional[float]:
+    """Negatif olmayan sayı (rps / Retry-After) — tek kaynak as_float üzerine."""
+    v = as_float(s, None)
+    return v if v is not None and v >= 0 else default
+
+
+# Zaman damgası tek kaynak (eski yerel kopya "+00:00Z" gibi geçersiz ISO üretiyordu).
+from websecure.core.reporting import _now_iso
 
 
 class SmartSession(requests.Session):
@@ -1554,9 +1544,6 @@ def get_trace_id() -> str | None:
     return _TRACE_CTX.get()
 
 
-def _now_iso() -> str:
-    import datetime as _dt
-    return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat() + "Z"
 
 
 def _should_sample(p: float) -> bool:
@@ -1714,20 +1701,6 @@ def _impersonation_headers(profile: str) -> dict:
     return {"User-Agent": _r.choice(_fallback_uas)}
 
 
-def _is_float(s: Any) -> bool:
-    if s is None:
-        return False
-    text = str(s).strip()
-    if not text:
-        return False
-    # basit float doğrulama (scientific notasyonu kapsamıyor)
-    if text.count(".") <= 1 and all(ch.isdigit() or ch == "." for ch in text):
-        return True
-    return False
-
-
-def _to_float(s: Any, default: Optional[float] = None) -> Optional[float]:
-    return float(str(s)) if _is_float(s) else default
 
 
 # ---------------------------------------------------------------------------
@@ -1858,10 +1831,7 @@ class _RequestsDriver:
         _waf_sub = http_cfg.get("waf") or {}
         use_waf_bypass = bool(_waf_sub.get("enabled", True))
         
-        try:
-            from websecure.core.waf_bypass import WAFBypassAdapter
-        except ImportError:
-            WAFBypassAdapter = None
+        from websecure.core.waf_bypass import WAFBypassAdapter
             
         if use_waf_bypass and WAFBypassAdapter:
              adapter = WAFBypassAdapter(max_retries=0, pool_connections=pool_conns, pool_maxsize=pool_max)
@@ -1880,11 +1850,8 @@ class _RequestsDriver:
         
         # If no strict UA set in config, prepopulate with a random one
         if "User-Agent" not in self._default_headers:
-             try:
-                 from websecure.core.waf_bypass import get_random_user_agent
-                 self._default_headers["User-Agent"] = get_random_user_agent()
-             except ImportError:
-                 pass
+             from websecure.core.waf_bypass import get_random_user_agent
+             self._default_headers["User-Agent"] = get_random_user_agent()
 
         # pacing/anti-blocking (policy ile beslenecek)
         self._rps: float = 0.0
@@ -2534,7 +2501,7 @@ def hardened_session(cfg: Optional[Mapping[str, Any]] = None) -> requests.Sessio
     use_soft_tls = bool((tls_cfg or {}).get("soft_fail", False)) if isinstance(tls_cfg, dict) else False
 
     # 1. WAF Evasion Check
-    if WAFBypassAdapter and c.get("waf", {}).get("enabled"):
+    if c.get("waf", {}).get("enabled"):
         # Mount WAFBypassAdapter on a SmartSession (preserves circuit-breaker + identity rotation)
         s = SmartSession()
         # Retry + havuz, WAF'sız dal ile aynı: varsayılan HTTPAdapter havuzu 10'luk
@@ -2568,7 +2535,7 @@ def hardened_session(cfg: Optional[Mapping[str, Any]] = None) -> requests.Sessio
     # 2. Add Timeouts & Retries (via adapter if not WAF)
     # (Note: WAF adapter wraps requests so it might handle retries differently,
     # but we should ensure base resilience)
-    if not (WAFBypassAdapter and c.get("waf", {}).get("enabled")):
+    if not c.get("waf", {}).get("enabled"):
         retry = Urllib3Retry(
             total=3,
             backoff_factor=0.5,

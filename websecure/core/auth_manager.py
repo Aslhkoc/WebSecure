@@ -27,64 +27,15 @@ import re
 from typing import Any, Dict, Optional
 from urllib.parse import urljoin
 
-try:
-    import requests
-    from requests import Session
-    from websecure.core.http import hardened_session as _hardened_session
-except ImportError:
-    requests = None  # type: ignore
-    Session = object  # type: ignore
-    def _hardened_session(*args, **kwargs):  # type: ignore[misc]
-        return None
+from requests import Session
+
+from websecure.core.auth_flow import _looks_authenticated as _flow_looks_authenticated
+from websecure.core.auth_flow import extract_csrf as _extract_csrf
+from websecure.core.http import hardened_session as _hardened_session
 
 _logger = logging.getLogger(__name__)
 
-_CSRF_FIELD_NAMES = (
-    "csrf_token", "_csrf", "csrf", "csrfmiddlewaretoken",
-    "xsrf_token", "_xsrf", "authenticity_token", "__RequestVerificationToken",
-)
-
-_SUCCESS_HINTS = (
-    re.compile(r"(?i)\b(?:logout|sign.?out|çıkış)\b"),
-    re.compile(r"(?i)\b(?:dashboard|my.?account|profile|hesabım|profil|welcome)\b"),
-)
-
 _VERIFY_PATHS = ("/dashboard", "/profile", "/account", "/me", "/home", "/panel")
-
-
-def _extract_csrf(html: str) -> Optional[str]:
-    """CSRF token çıkarımı — TEK KAYNAK ``auth_flow.extract_csrf`` (DOM + regex + analysis;
-    meta-tag, iki-yönlü name/value sırası ve __RequestVerificationToken dahil — bu modülün
-    eski yetenekleri oraya taşındı). Aşağıdaki yerel regex yalnız auth_flow import
-    edilemezse devreye giren fallback'tir."""
-    try:
-        from websecure.core.auth_flow import extract_csrf as _ef_extract
-    except Exception:
-        _ef_extract = None
-    if _ef_extract:
-        return _ef_extract(html)
-    # Fallback (auth_flow yoksa): yerel regex
-    for name in _CSRF_FIELD_NAMES:
-        m = re.search(
-            rf'<input[^>]+name=["\']({re.escape(name)})["\'][^>]*value=["\']([^"\']+)["\']',
-            html, re.I,
-        )
-        if m:
-            return m.group(2)
-        m = re.search(
-            rf'<input[^>]+value=["\']([^"\']+)["\'][^>]*name=["\']({re.escape(name)})["\']',
-            html, re.I,
-        )
-        if m:
-            return m.group(1)
-        # meta tag
-        m = re.search(
-            r'<meta[^>]+name=["\']csrf[^"\']*["\'][^>]*content=["\']([^"\']+)["\']',
-            html, re.I,
-        )
-        if m:
-            return m.group(1)
-    return None
 
 
 def _detect_form_fields(html: str) -> Dict[str, str]:
@@ -107,12 +58,11 @@ def _detect_form_fields(html: str) -> Dict[str, str]:
 
 
 def _looks_authenticated(text: str, indicator: Optional[str] = None) -> bool:
-    if indicator and indicator.lower() in text.lower():
+    """Kullanıcı tanımlı başarı göstergesi varsa önce o; yoksa tek kaynak
+    auth_flow._looks_authenticated (ortak başarı ipuçları)."""
+    if indicator and indicator.lower() in (text or "").lower():
         return True
-    for rx in _SUCCESS_HINTS:
-        if rx.search(text):
-            return True
-    return False
+    return _flow_looks_authenticated(text or "")
 
 
 class AuthManager:
@@ -147,9 +97,6 @@ class AuthManager:
 
         session = getattr(ctx, "session", None)
         if session is None:
-            if requests is None:
-                _logger.warning("[AuthManager] requests not available, skipping auth.")
-                return False
             session = _hardened_session({})
             ctx.session = session
 

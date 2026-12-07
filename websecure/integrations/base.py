@@ -16,13 +16,15 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
+import subprocess
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +260,26 @@ class ToolResult:
 # Soyut temel sınıf
 # ---------------------------------------------------------------------------
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_VERSION_RE = re.compile(r"\bv?\d+\.\d+(?:\.\d+)?\b")
+
+
+def run_tracked_proc(cmd: List[str], **popen_kw) -> Tuple[subprocess.Popen, Callable]:
+    """Popen + tarama-iptali kaydı (Ctrl+C / terk edilen faz alt süreci öldürür).
+
+    Döner: (proc, unregister). unregister HER ZAMAN çağrılabilir (kayıt modülü
+    yoksa no-op) — çağıran `finally: unregister(proc)` yazar.
+    """
+    proc = subprocess.Popen(cmd, **popen_kw)
+    try:
+        from websecure.core.phases import register_child_proc, unregister_child_proc
+        register_child_proc(proc)
+        return proc, unregister_child_proc
+    except Exception as exc:  # faz modülü yüklenemezse süreç yine çalışır
+        logger.debug(f"[integrations] child-proc kaydı yapılamadı: {exc!r}")
+        return proc, (lambda _p: None)
+
+
 class ToolIntegration(ABC):
     """
     Tüm harici araç entegrasyonları için soyut temel sınıf.
@@ -311,9 +333,33 @@ class ToolIntegration(ABC):
         )
 
 
+    # Template method: alt sınıf yalnız versiyon argümanını verir ("-version",
+    # "version", "-h"…); çalıştırma + ilk satırı alma tek yerde.
+    _VERSION_ARGS: Tuple[str, ...] = ()
+
     def version(self) -> Optional[str]:
-        """Araç versiyonunu döndür (opsiyonel)."""
-        return None
+        """Araç sürümü: çıktıdaki ilk `vX.Y[.Z]` deseni (ANSI/banner atlanır);
+        desen yoksa ilk boş olmayan satır; araç yoksa None."""
+        out = _ANSI_RE.sub("", self._version_output())
+        m = _VERSION_RE.search(out)
+        if m:
+            return m.group(0)
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        return lines[0] if lines else None
+
+    def _version_output(self) -> str:
+        """`binary _VERSION_ARGS` çıktısı (stdout, yoksa stderr); araç yoksa ''."""
+        if not self._VERSION_ARGS or not self.is_available():
+            return ""
+        try:
+            proc = subprocess.run(
+                [self.binary, *self._VERSION_ARGS],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=10, check=False,
+            )
+            return (proc.stdout or proc.stderr or b"").decode("utf-8", "ignore")
+        except (OSError, subprocess.SubprocessError):
+            return ""
 
     # ------------------------------------------------------------------ #
     # Binary keşif
@@ -329,22 +375,11 @@ class ToolIntegration(ABC):
 
         # 1. Proje tools/ dizini — platform_compat ile platform-native sıralama
         from websecure.core.paths import writable_root as _ws_root
-        root = _ws_root()
-        try:
-            from websecure.core.platform_compat import binary_candidates as _bc
-            candidates = _bc(root, name)
-        except ImportError:
-            # Fallback: hem .exe hem bare name dene (her platformda çalışır)
-            candidates = [
-                root / "tools" / name / f"{name}.exe",
-                root / "tools" / name / name,
-                root / "tools" / f"{name}.exe",
-                root / "tools" / name,
-            ]
-        for c in candidates:
-            if c.exists():
-                self._binary_path = str(c)
-                return
+        from websecure.core.platform_compat import find_tool_binary
+        c = find_tool_binary(_ws_root(), name)
+        if c is not None:
+            self._binary_path = str(c)
+            return
 
         # 2. PATH (son çare — shutil.which cross-platform)
         found = shutil.which(name)

@@ -58,14 +58,7 @@ _SESSION_COOKIE_NAMES = [
     "connect.sid", "ASP.NET_SessionId", "auth", "token",
 ]
 
-try:
-    from websecure.core.auth_flow import _looks_authenticated
-except ImportError:
-    def _looks_authenticated(text, resp=None, hints=None):
-        text_lower = (text or "").lower()
-        return any(k in text_lower for k in (
-            "dashboard", "logout", "sign out", "my account", "welcome"
-        ))
+from websecure.core.auth_flow import _looks_authenticated
 
 
 def _control_is_authenticated(session, target: str, ua: str) -> bool:

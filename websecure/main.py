@@ -22,8 +22,6 @@ from importlib import import_module as _import_module
 import argparse
 import json
 import time
-import socket
-import ssl
 
 
 def _opt_import(mod, func):
@@ -36,6 +34,9 @@ def _opt_import(mod, func):
 
 
 from websecure.core.phases import build_plan, run_plan_if_needed
+# Faz-sınırı hata tipi kümesi + faz hatası raporlayıcı: tek kaynak phases.
+from websecure.core.phases import _BOUNDARY_EXC, _report_phase_error
+from websecure.core.utils.helpers import as_bool, as_int
 from websecure.crawler import discovery_enrich
 from websecure.core.alerts import AlertManager
 # Not: configure_logging/perform_reporting/add_result/redact_sensitive/get_bucket_results/
@@ -44,16 +45,10 @@ from websecure.core.alerts import AlertManager
 from websecure.core.reporting import verify_and_score
 
 # Plan B — Nessus-style response behaviour analysis components
-try:
-    from websecure.core.tech_fingerprint import TechFingerprinter as _TechFingerprinter
-    from websecure.core.endpoint_prioritizer import EndpointPrioritizer as _EndpointPrioritizer
-    from websecure.core.evidence_chain import EvidenceChainBuilder as _EvidenceChainBuilder
-    _PLAN_B_AVAILABLE = True
-except ImportError:
-    _PLAN_B_AVAILABLE = False
-    _TechFingerprinter = None
-    _EndpointPrioritizer = None
-    _EvidenceChainBuilder = None
+from websecure.core.tech_fingerprint import TechFingerprinter as _TechFingerprinter
+from websecure.core.endpoint_prioritizer import EndpointPrioritizer as _EndpointPrioritizer
+from websecure.core.evidence_chain import EvidenceChainBuilder as _EvidenceChainBuilder
+_PLAN_B_AVAILABLE = True
 
 
 import logging as _logging
@@ -85,20 +80,11 @@ _req_mod = _im.import_module('requests') if _iul.find_spec('requests') is not No
 requests = _req_mod  # alias; may be None
 
 # [WS3-ANCHOR] New Module Imports
-try:
-    from websecure.core import chain_reactor
-    from websecure.scanners import csrf
-except ImportError:
-    chain_reactor = None
-    csrf = None
-    _logger.warning("[Main] Failed to import one or more extra scanner modules.")
+from websecure.core import chain_reactor
+from websecure.scanners import csrf
 
 
-try:
-    from websecure.scanners import nosqli
-except ImportError:
-    nosqli = None
-    _logger.warning("[Main] Failed to import nosqli.")
+from websecure.scanners import nosqli
 
 
 # [WS3] Offensive Scanner Wrappers — aşağıda (_bind_offensive ile) tanımlanır.
@@ -108,39 +94,10 @@ except ImportError:
 # bu blok ölü koddu (hiç çağrılmadan üzerine yazılıyordu).
 
 
-_BOUNDARY_EXC = tuple([
-    (_req_mod.exceptions.RequestException if (_req_mod and hasattr(_req_mod, "exceptions")) else Exception),
-    TimeoutError,
-    ssl.SSLError,
-    socket.gaierror,
-    OSError,
-    json.JSONDecodeError,
-    ImportError,
-    ValueError,
-])
 # Alias for compatibility
 _ws_imp_util = _iul
 
 
-def _report_phase_error(_phase: str, _where: str, _err: BaseException) -> None:
-    _rmod = None
-    if _iul.find_spec('websecure.core.reporting') is not None:
-        _rmod = _im.import_module('websecure.core.reporting')
-    if _rmod is not None and hasattr(_rmod, 'add_result'):
-        _rmod.add_result(
-            "errors",
-            {
-                "type": "phase_error",
-                "severity": "error",
-                "message": str(_err),
-                "meta": {
-                    "phase": _phase,
-                    "where": _where,
-                    "exc_type": _err.__class__.__name__,
-                },
-            }
-        )
-# --- end auto-injected header ---
 
 
 def _ws_import_any(*names: str):
@@ -581,9 +538,6 @@ if _reporting_mod is None:
 
     def get_bucket_results():
         return {}
-
-    def note_auth_outcome(*_a, **_k):
-        return None
 else:
     add_result = getattr(_reporting_mod, "add_result", lambda *_a, **_k: None)
     configure_logging = getattr(_reporting_mod, "configure_logging", lambda *_a, **_k: None)
@@ -598,7 +552,6 @@ else:
         perform_reporting = _pri
     redact_sensitive = getattr(_reporting_mod, "redact_sensitive", lambda x: x)
     get_bucket_results = getattr(_reporting_mod, "get_bucket_results", lambda: {})
-    note_auth_outcome = getattr(_reporting_mod, "note_auth_outcome", lambda *_a, **_k: None)
 
 
 # --- Skorlama & entegrasyon ---
@@ -622,10 +575,7 @@ for _m in [
 _crawl_mod = _im.import_module('websecure.crawler') if _ws_spec('websecure.crawler') is not None else None
 if _crawl_mod is None:
     # Fallback: doğrudan import dene (ara _wc değişkeni kaldırıldı)
-    try:
-        import websecure.crawler as _crawl_mod
-    except ImportError:
-        print("[!] UYARI: Crawler modülü (websecure.crawler) yüklenemedi!")
+    import websecure.crawler as _crawl_mod
 
 WebCrawler = getattr(_crawl_mod, 'WebCrawler', None) if _crawl_mod else None
 CrawlerConfig = getattr(_crawl_mod, 'CrawlerConfig', None) if _crawl_mod else None
@@ -877,19 +827,6 @@ def _build_auth_ctx(session: requests.Session, cfg: dict) -> dict | None:
 def _off_enabled(cfg: dict, key: str) -> bool:
     """config.offensive.<key>.enabled -> bool (istisnasız parse)"""
 
-    def _to_bool(x, default: bool = False) -> bool:
-        if isinstance(x, bool):
-            return x
-        if isinstance(x, (int, float)):
-            return x != 0
-        if isinstance(x, str):
-            s = x.strip().lower()
-            if s in ("1", "true", "yes", "on", "enable", "enabled"):
-                return True
-            if s in ("0", "false", "no", "off", "disable", "disabled"):
-                return False
-        return default
-
     if not isinstance(cfg, dict):
         return False
     off = cfg.get("offensive")
@@ -898,7 +835,7 @@ def _off_enabled(cfg: dict, key: str) -> bool:
     node = off.get(key)
     if not isinstance(node, dict):
         return False
-    return _to_bool(node.get("enabled"), False)
+    return as_bool(node.get("enabled"), False)
 
 
 def _off_profile_allows(cfg: dict, key: str) -> bool:
@@ -994,34 +931,21 @@ def _safe_call(func, *args, call_timeout: float | None = None, **kwargs):
 
 def _normalize_webdriver_cfg(cfg: dict) -> dict:
 
-    def _to_bool(x, default=None):
-        if isinstance(x, bool):
-            return x
-        if isinstance(x, (int, float)):
-            return x != 0
-        if isinstance(x, str):
-            s = x.strip().lower()
-            if s in ("1", "true", "yes", "on"):
-                return True
-            if s in ("0", "false", "no", "off"):
-                return False
-        return default
-
     out = {"webdriver": {}}
     c = cfg if isinstance(cfg, dict) else {}
 
     headless = None
     tls_wd = ((c.get("tls") or {}).get("webdriver") or {}) if isinstance(c.get("tls"), dict) else {}
     if isinstance(tls_wd, dict) and "headless" in tls_wd:
-        headless = _to_bool(tls_wd.get("headless"), None)
+        headless = as_bool(tls_wd.get("headless"), None)
     if headless is None and isinstance((c.get("crawl") or {}), dict) and "headless" in c.get("crawl", {}):
-        headless = _to_bool(c.get("crawl", {}).get("headless"), None)
+        headless = as_bool(c.get("crawl", {}).get("headless"), None)
     if headless is None and isinstance((c.get("crawler") or {}), dict) and "headless" in c.get("crawler", {}):
-        headless = _to_bool(c.get("crawler", {}).get("headless"), None)
+        headless = as_bool(c.get("crawler", {}).get("headless"), None)
     if headless is None and isinstance(((c.get("crawl") or {}).get("browser") or {}), dict):
-        headless = _to_bool((c.get("crawl") or {}).get("browser", {}).get("headless"), None)
+        headless = as_bool((c.get("crawl") or {}).get("browser", {}).get("headless"), None)
     if headless is None and isinstance(((c.get("crawler") or {}).get("browser") or {}), dict):
-        headless = _to_bool((c.get("crawler") or {}).get("browser", {}).get("headless"), None)
+        headless = as_bool((c.get("crawler") or {}).get("browser", {}).get("headless"), None)
 
     # [FEATURE] Allow CLI override for visibility
     # Öncelik sırası:
@@ -1838,12 +1762,12 @@ def _run_scan_phases(
                        debug=debug, auth_ctx=None, call_timeout=900.0)
 
     # --- Coverage / Keşif Özeti ---
-    crawled_pages = _as_int(((results.get("crawl_summary") or {}).get("pages") or 0), 0)
-    cd_count = _as_int(results.pop("_content_discovery_count", 0) or 0, 0)
+    crawled_pages = as_int(((results.get("crawl_summary") or {}).get("pages") or 0), 0)
+    cd_count = as_int(results.pop("_content_discovery_count", 0) or 0, 0)
     total_endpoints = len(set(results.get("endpoints", []) or []))
     cov = {
         "crawled_pages": crawled_pages,
-        "crawl_endpoints": _as_int(((results.get("crawl_summary") or {}).get("endpoints") or total_endpoints),
+        "crawl_endpoints": as_int(((results.get("crawl_summary") or {}).get("endpoints") or total_endpoints),
                                    total_endpoints),
         "content_discovery_endpoints": cd_count,
         "total_unique_endpoints": total_endpoints,
@@ -2002,17 +1926,17 @@ def _run_scan_phases(
     discovered_names_for_fuzz = set(str(x) for x in _names) | set(extra_names)
     fuzz_cfg = (cfg.get("fuzz") or {})
     fuzz_limits = {
-        "per_param": _as_int(fuzz_cfg.get("per_param", 6), 6),
-        "max_total": _as_int(fuzz_cfg.get("max_total", 250), 250),
-        "rate_ms": _as_int(fuzz_cfg.get("rate_ms", 0), 0),
+        "per_param": as_int(fuzz_cfg.get("per_param", 6), 6),
+        "max_total": as_int(fuzz_cfg.get("max_total", 250), 250),
+        "rate_ms": as_int(fuzz_cfg.get("rate_ms", 0), 0),
         "stop_on_high": bool(fuzz_cfg.get("stop_on_high", False)),
         "backoff_factor": float((fuzz_cfg.get("rate_limit") or {}).get("backoff_factor", 2.0)) if isinstance(
             fuzz_cfg.get("rate_limit"), dict) else 2.0,
-        "max_rate_ms": _as_int((fuzz_cfg.get("rate_limit") or {}).get("max_rate_ms", 2000), 2000) if isinstance(
+        "max_rate_ms": as_int((fuzz_cfg.get("rate_limit") or {}).get("max_rate_ms", 2000), 2000) if isinstance(
             fuzz_cfg.get("rate_limit"), dict) else 2000,
-        "max_consecutive_429": _as_int((fuzz_cfg.get("rate_limit") or {}).get("max_consecutive_429", 6),
+        "max_consecutive_429": as_int((fuzz_cfg.get("rate_limit") or {}).get("max_consecutive_429", 6),
                                        6) if isinstance(fuzz_cfg.get("rate_limit"), dict) else 6,
-        "jitter_ms": _as_int((fuzz_cfg.get("rate_limit") or {}).get("jitter_ms", 0), 0) if isinstance(
+        "jitter_ms": as_int((fuzz_cfg.get("rate_limit") or {}).get("jitter_ms", 0), 0) if isinstance(
             fuzz_cfg.get("rate_limit"), dict) else 0,
         "proxy": (current_identity(cfg).get("proxy_url") if callable(
             globals().get("current_identity")) and current_identity(cfg) else None),
@@ -2038,9 +1962,9 @@ def _run_scan_phases(
             url,
             driver=driver,
             config=CrawlerConfig(
-                max_depth=_as_int(crawl_cfg.get("max_depth", 4), 4),
-                max_pages=_as_int(crawl_cfg.get("max_pages", 1000), 1000),
-                timeout_http=_as_int(crawl_cfg.get("timeout_http", 12), 12),
+                max_depth=as_int(crawl_cfg.get("max_depth", 4), 4),
+                max_pages=as_int(crawl_cfg.get("max_pages", 1000), 1000),
+                timeout_http=as_int(crawl_cfg.get("timeout_http", 12), 12),
                 strict_same_origin=bool(crawl_cfg.get("strict_same_origin", True)),
                 ignore_robots=bool(crawl_cfg.get("ignore_robots", False)),
             ),
@@ -2060,8 +1984,8 @@ def _run_scan_phases(
             discover_dynamic_endpoints,
             url,
             headless=bool(crawl_cfg.get("headless", True)),
-            timeout_ms=_as_int(crawl_cfg.get("browser_timeout_ms", 15000), 15000),
-            max_pages=_as_int(crawl_cfg.get("browser_max_pages", 200), 200),
+            timeout_ms=as_int(crawl_cfg.get("browser_timeout_ms", 15000), 15000),
+            max_pages=as_int(crawl_cfg.get("browser_max_pages", 200), 200),
             record_dir=crawl_cfg.get("record_dir"),
             prefer=str(crawl_cfg.get("browser_prefer", "playwright")),
             return_artifacts=True,
@@ -2354,7 +2278,7 @@ def _run_scan_phases(
     # --- Offensive Scans (NoSQLi, SSRF, etc.) ---
 
     # 1. NoSQL Injection
-    _nosqli_fn = getattr(nosqli, "run_nosqli_scan", None) if nosqli else None
+    _nosqli_fn = getattr(nosqli, "run_nosqli_scan", None)
     if callable(_nosqli_fn) and (cfg.get("scanners") or {}).get("nosqli") and not results.get("_plan_ran"):
         print("[•] NoSQL Enjeksiyon taraması…")
         _safe_call(_nosqli_fn, ctx=ctx)
@@ -2418,7 +2342,7 @@ def _run_scan_phases(
         _safe_call(_run_xss, merged_eps, session=session, results=results, debug=debug)
 
     # 5. CSRF (New Module)
-    if csrf and (cfg.get("scanners") or {}).get("csrf") and not results.get("_plan_ran"):
+    if (cfg.get("scanners") or {}).get("csrf") and not results.get("_plan_ran"):
         print("[•] CSRF taraması…")
         try:
             csrf.run_scan(ctx.url, session, results)
@@ -2426,7 +2350,7 @@ def _run_scan_phases(
             _logger.error(f"CSRF failed: {e}")
 
     # 7. Chain Reactor (Detection + Exploitation)
-    if chain_reactor and isinstance(results, dict):
+    if isinstance(results, dict):
         _logger.info("[ChainReactor] Zincirleme analizi + exploit başlatılıyor…")
         try:
             # phase_chain_reactor: detection VE exploitation (credential dump, ATO, RCE)
@@ -2714,17 +2638,6 @@ def _run_scan_phases(
         # yazılan dosyalar ve webhook sonucunu içerir
         f"[i] Üretilen dosyalar: {json.dumps(written, ensure_ascii=False)}")
 
-
-def _as_int(x, default: int = 0) -> int:
-    if isinstance(x, int):
-        return x
-    if isinstance(x, float) and x.is_integer():
-        return int(x)
-    if isinstance(x, str):
-        s = x.strip()
-        if s.lstrip("+-").isdigit():
-            return int(s)
-    return default
 
 
 if __name__ == "__main__":

@@ -11,7 +11,10 @@ büyük-harf kanonik etiketler doğru sıralanır.
 """
 from __future__ import annotations
 
-from typing import Optional
+import re
+from typing import Any, Mapping, Optional, Tuple
+
+from websecure.core.utils.net import injection_point
 
 # Severity string varyantları → kanonik İngilizce etiket (TR + EN superset).
 _SEVERITY_VARIANTS = {
@@ -40,4 +43,45 @@ def severity_rank(s: Optional[str]) -> int:
     return _SEVERITY_RANK.get(normalize_severity(s), 0)
 
 
-__all__ = ["normalize_severity", "severity_rank"]
+# Aynı açığın farklı TEKNİK adları (Error/Differential/WAF-Bypass SQLi, Filter-Bypass/
+# Separator-Fuzz CMDi, Traversal/Null-Byte LFI …) farklı tarayıcılardan gelir; BaseScanner
+# slot sınırı yalnız tarayıcı-içi olduğundan raporda aynı nokta 2-3 kez görünüyordu.
+# SIRA ÖNEMLİ: "NoSQL Injection" metninde "SQL Injection" geçer → nosqli önce.
+_VULN_FAMILIES: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
+    ("nosqli", re.compile(r"no-?sql", re.I)),
+    ("sqli", re.compile(r"\bsql\s*injection|\bsqli\b|blind\s+sql", re.I)),
+    ("cmdi", re.compile(r"command\s+injection|\bcmdi\b", re.I)),
+    ("lfi", re.compile(r"\blfi\b|local\s+file\s+inclusion|(?:path|directory)\s+traversal", re.I)),
+    ("ssti", re.compile(r"\bssti\b|template\s+injection", re.I)),
+    ("xss-dom", re.compile(r"\bdom\b.*\bxss\b|\bxss\b.*\bdom\b", re.I)),
+    ("xss-stored", re.compile(r"\bstored\b.*\bxss\b|\bxss\b.*\bstored\b", re.I)),
+    ("xss", re.compile(r"\bxss\b|cross[\s-]site\s+scripting", re.I)),
+)
+
+
+def vuln_family(vtype: Any) -> Optional[str]:
+    """Bulgu türünü enjeksiyon ailesine indir (bilinmiyorsa None)."""
+    t = str(vtype or "")
+    for fam, rx in _VULN_FAMILIES:
+        if rx.search(t):
+            return fam
+    return None
+
+
+def finding_dedup_key(f: Mapping[str, Any], vtype: Any = None) -> Tuple:
+    """Rapor-seviyesi TEK tekilleştirme anahtarı (summary.json / report.html / SARIF aynı küme).
+
+    Enjeksiyon ailesi bilinen bulgu: (aile, enjeksiyon noktası, konum, parametre) →
+    aynı noktadaki farklı teknikler tek bulguya çöker. Diğerleri: (tür, url, konum, parametre).
+    ``vtype`` verilirse f["type"] yerine kullanılır (HTML'in kova ekli türü için).
+    """
+    t = f.get("type") if vtype is None else vtype
+    url = f.get("url")
+    param = f.get("param") or f.get("parameter")
+    fam = vuln_family(t)
+    if fam:
+        return (fam, injection_point(url or ""), f.get("location"), param)
+    return (t, url.rstrip("/") if isinstance(url, str) else url, f.get("location"), param)
+
+
+__all__ = ["finding_dedup_key", "normalize_severity", "severity_rank", "vuln_family"]

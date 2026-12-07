@@ -11,13 +11,7 @@ from .base import BaseScanner
 from .lfi import FILE_CONTENT_RX, param_reads_files
 from websecure.core.payloads import load_external_payloads, substitute_oob
 
-try:
-    from websecure.core.utils import random_string
-except ImportError:
-    import random as _rand
-    import string as _string
-    def random_string(n: int = 8) -> str:
-        return "".join(_rand.choices(_string.ascii_lowercase + _string.digits, k=n))
+from websecure.core.utils import random_string
 
 logger = logging.getLogger(__name__)
 
