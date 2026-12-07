@@ -61,12 +61,6 @@ except Exception as _e:
     _logger.debug(f"[core] async_runner yüklenemedi (opsiyonel): {_e!r}")
     AsyncScanRunner = AsyncScanTask = None  # type: ignore[assignment,misc]
 
-try:
-    from websecure.core.scan_runner import post_scan_persist, filter_false_positives
-except Exception as _e:
-    _logger.debug(f"[core] scan_runner yüklenemedi (opsiyonel): {_e!r}")
-    post_scan_persist = filter_false_positives = None  # type: ignore[assignment,misc]
-
 __all__ = [
     # Exception hiyerarşisi
     "WebSecureError",
@@ -84,6 +78,4 @@ __all__ = [
     "get_marketplace", "PluginMarketplace", "BasePlugin",
     # Async
     "AsyncScanRunner", "AsyncScanTask",
-    # Yardımcılar
-    "post_scan_persist", "filter_false_positives",
 ]

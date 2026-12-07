@@ -165,64 +165,6 @@ class AuthenticatedSession:
 # SECTION 2: AUTHORIZATION & IDOR (formerly authorization.py)
 # ============================================================================
 
-@dataclass
-class RoleProfile:
-    name: str
-    headers: Dict[str, str] = field(default_factory=dict)
-    cookies: Dict[str, str] = field(default_factory=dict)
-
-
-@dataclass
-class RoleContext:
-    base: requests.Session
-    roles: List[RoleProfile]
-
-    def build_sessions(self) -> Dict[str, requests.Session]:
-        sessions = {}
-        anon = hardened_session({})
-        anon.verify = self.base.verify
-        sessions["anonymous"] = anon
-
-        for rp in self.roles:
-            s = hardened_session({})
-            s.verify = self.base.verify
-            for k, v in self.base.headers.items():
-                if k.lower() not in ("authorization", "cookie"):
-                    s.headers[k] = v
-            s.headers.update(rp.headers)
-            for k, v in rp.cookies.items():
-                s.cookies.set(k, v)
-            sessions[rp.name] = s
-        return sessions
-
-
-def compare_roles(url: str, sessions: Dict[str, requests.Session]) -> List[Dict[str, Any]]:
-    findings = []
-    responses = {}
-
-    for name, s in sessions.items():
-        try:
-            r = s.get(url, timeout=10)
-            responses[name] = r
-        except requests.exceptions.RequestException:
-            responses[name] = None
-
-    r_anon = responses.get("anonymous")
-    r_admin = responses.get("admin") or responses.get("root")
-
-    if r_anon and r_admin and r_anon.status_code == 200 and r_admin.status_code == 200:
-        sim = SequenceMatcher(None, r_anon.text, r_admin.text).ratio()
-        if sim > 0.95:
-            findings.append({
-                "type": "Broken Access Control",
-                "url": url,
-                "severity": "High",
-                "detail": f"Anonymous user sees same content as Admin (sim={sim:.2f})"
-            })
-
-    return findings
-
-
 def check_idor(sessions: Dict[str, requests.Session], url: str) -> List[Dict[str, Any]]:
     findings = []
     m = re.search(r"/(\d+)(?:/|$)", url)

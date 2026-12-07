@@ -6,12 +6,11 @@ yanlış-pozitifler girer. Satır numaraları bilgi amaçlıdır.
 """
 _ = object()
 
-# --- Framework geri çağrıları (http.server / HTMLParser / sqlite3 / requests iç alanı) — çerçeve adıyla çağırır (16) ---
-_.log_message  # unused method (websecure\api\server.py:78)
+# --- Framework geri çağrıları (http.server / HTMLParser / sqlite3 / requests iç alanı) — çerçeve adıyla çağırır (15) ---
+_.log_message  # unused method (websecure\core\utils\net.py — JSONRequestHandler; api/server + cli/web_ui)
 _.do_GET  # unused method (websecure\api\server.py:152)
 _.do_POST  # unused method (websecure\api\server.py:155)
 _.do_OPTIONS  # unused method (websecure\api\server.py:158)
-_.log_message  # unused method (websecure\cli\web_ui.py:339)
 _.do_GET  # unused method (websecure\cli\web_ui.py:360)
 _.do_POST  # unused method (websecure\cli\web_ui.py:428)
 _.do_OPTIONS  # unused method (websecure\cli\web_ui.py:461)
@@ -75,13 +74,11 @@ _._enc_big5_bypass  # unused method (websecure\core\payload_engine.py:1150)
 _._enc_null_space  # unused method (websecure\core\payload_engine.py:1159)
 _._enc_tab_space  # unused method (websecure\core\payload_engine.py:1163)
 
-# --- main/oast: globals().get("...") ile dinamik çözülen adlar (4) ---
+# --- main/oast: globals().get("...") ile dinamik çözülen adlar (2) ---
 _.EnhancedCollaboratorClient  # unused class (websecure\core\oast.py:1034)
-_.graphql_scan  # unused function (websecure\main.py:647)
-_.graphql_attack_scan  # unused variable (websecure\main.py:781)
-_._off_profile_allows  # unused function (websecure\main.py:904)
+_.graphql_scan  # unused function (websecure\main.py)
 
-# --- Arayüz/Protocol metotları (CaptchaSolver.solve, Repository.delete, Finding.proof) — polimorfik çağrılır / CRUD sözleşmesi (10) ---
+# --- Arayüz/Protocol metotları (CaptchaSolver.solve, Repository.delete, Finding.proof) — polimorfik çağrılır / CRUD sözleşmesi / dışa açık paket API (12) ---
 _.solve  # unused method (websecure\core\analysis.py:336)
 _.solve  # unused method (websecure\core\analysis.py:340)
 _.solve  # unused method (websecure\core\analysis.py:344)
@@ -92,14 +89,13 @@ _.delete  # unused method (websecure\db\repository.py:215)
 _.delete  # unused method (websecure\db\repository.py:285)
 _.delete  # unused method (websecure\db\repository.py:471)
 _.proof  # unused method (websecure\scanners\auth_scanners.py:103)
-
-# --- Dizge anotasyonunda kullanılan tip takma adı ('Plan') (1) ---
-_.Plan  # unused variable (websecure\core\phases\__init__.py:7682)
+_.run_all  # unused method (websecure\core\async_runner.py — AsyncScanRunner; paket __all__ ile dışa açık)
+_.run_all  # unused method (websecure\core\plugin_marketplace.py — PluginMarketplace; paket __all__ ile dışa açık)
 
 # --- Yalnız entegrasyon testinin kullandığı yardımcı (tests/ yerel) (1) ---
 _.detect_get_parameters_and_forms  # unused function (websecure\core\analysis.py:83)
 
-# --- Veri şekli: dataclass/sonuç/bağlam alanları — asdict/to_dict ile serileşir, rapora/JSON'a gider ya da durum kaydıdır; okuyucu yokluğu davranış kaybı değil (88) ---
+# --- Veri şekli: dataclass/sonuç/bağlam alanları — asdict/to_dict ile serileşir, rapora/JSON'a gider ya da durum kaydıdır; okuyucu yokluğu davranış kaybı değil (87) ---
 _.scan1_meta  # unused variable (websecure\cli\diff.py:108)
 _.scan2_meta  # unused variable (websecure\cli\diff.py:109)
 _.last_run  # unused variable (websecure\cli\scheduler.py:157)
@@ -124,7 +120,6 @@ _.is_admin_endpoint  # unused variable (websecure\core\endpoint_prioritizer.py:1
 _.priority_params  # unused variable (websecure\core\payload_engine.py:193)
 _.wordlist_hints  # unused variable (websecure\core\payload_engine.py:194)
 _.bypass_session  # unused attribute (websecure\core\phases\__init__.py:441)
-_.save_report  # unused attribute (websecure\core\phases\__init__.py:7468)
 _.save_report  # unused variable (websecure\core\phases\_context.py:29)
 _.allow_categories  # unused variable (websecure\core\phases\_hprofile.py:39)
 _.heavy_modules  # unused variable (websecure\core\phases\_hprofile.py:42)

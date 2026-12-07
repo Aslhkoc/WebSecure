@@ -548,33 +548,8 @@ class NoSQLiScanner(BaseScanner):
 
 
 # ---------------------------------------------------------------------------
-# Legacy entry points (backward-compatible with main.py ctx convention)
+# Faz koşucusu giriş noktası
 # ---------------------------------------------------------------------------
-
-def run_nosqli_scan(ctx):
-    session = ctx.session
-    results = getattr(ctx, "results", {})
-
-    endpoints: set = set(results.get("endpoints", []))
-    discovery = results.get("discovery", {})
-    if isinstance(discovery, dict):
-        for u in discovery.get("query", []):
-            if isinstance(u, str) and "://" in u:
-                endpoints.add(u)
-
-    targets = list(endpoints)
-    # forms_meta'dan keşfedilen form alanlarını da geçir — önceden NoSQLi yalnız
-    # endpoint'leri alıyordu, login/signup form alanları (username/password) hiç
-    # NoSQL operatörüyle test edilmiyordu.
-    forms = []
-    for _page in (results.get("forms_meta", []) or []):
-        if isinstance(_page, dict):
-            forms.extend(_page.get("forms", []))
-    scanner = NoSQLiScanner(session=session, results=results)
-    if targets or forms:
-        _t0 = targets[0] if targets else (getattr(ctx, "url", "") or getattr(ctx, "base_url", ""))
-        scanner.run(_t0, endpoints=targets, forms=forms)
-
 
 def run(url: str, session=None, results: dict = None, debug: bool = False,
         timeout: float = 10.0, endpoints=None, forms=None, **kwargs) -> None:

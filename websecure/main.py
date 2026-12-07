@@ -16,32 +16,14 @@ from websecure.core.auth_flow import (
     run_auto_signup, run_device_code_flow, smart_login,
     run_auth_flow, install_auth_retry_adapter,
 )
-from importlib.util import find_spec as _find_spec
-from importlib import import_module as _import_module
-# run_business_logic_flows and run_race_conditions are loaded dynamically below (line ~884)
 import argparse
 import json
 import time
 
 
-def _opt_import(mod, func):
-    try:
-        from importlib import import_module
-        m = import_module(mod)
-        return getattr(m, func, None)
-    except (ImportError, AttributeError, ModuleNotFoundError):
-        return None
-
-
 from websecure.core.phases import build_plan, run_plan_if_needed
-# Faz-sınırı hata tipi kümesi + faz hatası raporlayıcı: tek kaynak phases.
-from websecure.core.phases import _BOUNDARY_EXC, _report_phase_error
 from websecure.core.utils.helpers import as_bool, as_int
-from websecure.crawler import discovery_enrich
 from websecure.core.alerts import AlertManager
-# Not: configure_logging/perform_reporting/add_result/redact_sensitive/get_bucket_results/
-# note_auth_outcome aşağıdaki _reporting_mod bloğunda (getattr + fallback) bağlanır.
-# Burada sadece orada yeniden-bağlanmayan verify_and_score import edilir.
 from websecure.core.reporting import verify_and_score
 
 # Plan B — Nessus-style response behaviour analysis components
@@ -52,13 +34,6 @@ _PLAN_B_AVAILABLE = True
 
 
 import logging as _logging
-from urllib.parse import urlparse, urldefrag, parse_qsl
-from time import sleep
-
-
-from pathlib import Path as _P
-import importlib as _im
-import importlib.util as _iul
 
 # Startup dependency helpers — implementation lives in core/startup.py
 from websecure.core.startup import (
@@ -76,64 +51,10 @@ import os as _os
 
 _logger = _logging.getLogger(__name__)
 
-_req_mod = _im.import_module('requests') if _iul.find_spec('requests') is not None else None
-requests = _req_mod  # alias; may be None
+import requests
 
 # [WS3-ANCHOR] New Module Imports
 from websecure.core import chain_reactor
-from websecure.scanners import csrf
-
-
-from websecure.scanners import nosqli
-
-
-# [WS3] Offensive Scanner Wrappers — aşağıda (_bind_offensive ile) tanımlanır.
-# Buradaki eski wrapper tanımları kaldırıldı: ileride
-# offensive_request_smuggling/mass_assignment/jwt/nosqli sembolleri
-# _bind_offensive() ile modülün run() fonksiyonuna yeniden bağlanıyordu;
-# bu blok ölü koddu (hiç çağrılmadan üzerine yazılıyordu).
-
-
-# Alias for compatibility
-_ws_imp_util = _iul
-
-
-
-
-def _ws_import_any(*names: str):
-    """
-    Belirtilen modül adlarını sırayla dener ve ilkini import eder.
-    Sadece bu yardımcı içinde find_spec kullanılır (1.2 gereği).
-    Çalışma sırasında modül çevirmez; deterministik ve tek-yön.
-    """
-    for n in names:
-        if not isinstance(n, str) or not n.strip():
-            continue
-        try:
-            if _ws_imp_util.find_spec(n) is not None:
-                return _im.import_module(n)
-        except _BOUNDARY_EXC as e:
-            _logger.error('phase error [main]', exc_info=True)
-            _report_phase_error('main', 'main.py', e)
-            continue
-    return None
-
-
-
-def _ws_spec(name: str):
-    try:
-        return _ws_imp_util.find_spec(name)
-    except (ImportError, ModuleNotFoundError, AttributeError, ValueError):
-        return None
-    except _BOUNDARY_EXC:
-        _logger.error('phase error [main]', exc_info=True)
-        return None
-
-
-def _ws_has(*names: str) -> bool:
-    return _ws_import_any(*names) is not None
-
-
 if not globals().get("__package__"):
     _pkg_dir = _os.path.dirname(_os.path.abspath(__file__))
     _parent = _os.path.dirname(_pkg_dir)
@@ -306,108 +227,6 @@ def _target_reachability_gate(session, base_url, cfg, results) -> bool:
     return False
 
 
-_discover_func = None
-_mod = None  # if/elif'lerin ikisi de çalışmazsa _mod tanımlı kalsın (PyCharm undefined uyarısı)
-
-if _find_spec("websecure.crawler") is not None:
-    _mod = _import_module("websecure.crawler")
-    _discover_func = getattr(_mod, "discover_dynamic_endpoints", None)
-elif _find_spec("crawler") is not None:
-    _mod = _import_module("crawler")
-    _discover_func = getattr(_mod, "discover_dynamic_endpoints", None)
-
-if callable(_discover_func):
-    discover_dynamic_endpoints = _discover_func  # dış API korunur
-else:
-    # Basit, sağlam ve bağımsız dinamik keşif (Selenium tabanlı)
-    # Not: try/except yok; hata yakalama Future.exception() ile üst katmanda yapılır.
-    # record_dir/prefer: gerçek (crawler) imzasıyla uyum için var; bu fallback kullanmaz.
-    # noinspection PyUnusedLocal
-    def discover_dynamic_endpoints(start_url: str,
-                                   headless: bool = True,
-                                   timeout_ms: int = 15000,
-                                   max_pages: int = 200,
-                                   record_dir: str | None = None,
-                                   prefer: str = "selenium",
-                                   return_artifacts: bool = True) -> tuple[list[str], dict]:
-
-        # İç iş: browser işi (istisna atmadan bırakılır, Future.exception ile gözlemlenir)
-        def _job() -> tuple[list[str], dict]:
-            # WebDriver ayağa kaldır (setup_webdriver modül seviyesinde import edili)
-
-            # [Fix] Respect headless parameter passed from caller (which comes from config)
-            drv = setup_webdriver(headless=headless)
-            if drv is None:
-                return ([], {"reason": "webdriver_unavailable"} if return_artifacts else {})
-            # GARANTİ kapanış: aşağıdaki gezinme sırasında (drv.get/execute_script
-            # ya da timeout) bir exception olursa happy-path quit atlanır ve Chrome
-            # öksüz kalırdı. quit'i finally'ye al → her durumda kapanır.
-            try:
-                # Zaman aşımı ve başlangıç parametreleri
-                pl_timeout = max(1, int(timeout_ms / 1000))
-                if hasattr(drv, "set_page_load_timeout"):
-                    drv.set_page_load_timeout(pl_timeout)
-                parsed = urlparse(start_url)
-                origin = (parsed.scheme, parsed.netloc)
-                q: list[str] = [start_url]
-                seen: set[str] = set()
-                found: list[str] = []
-                steps = 0
-                while q and len(seen) < int(max_pages):
-                    u = q.pop(0)
-                    if u in seen:
-                        continue
-                    seen.add(u)
-                    try:
-                        drv.get(u)
-                        # Bağlantıları DOM'dan topla
-                        hrefs = drv.execute_script(
-                            "return Array.from(document.querySelectorAll('a[href]')).map(a => a.href);")
-                        if isinstance(hrefs, list):
-                            for h in hrefs:
-                                if not isinstance(h, str):
-                                    continue
-                                p = urlparse(h)
-                                if (p.scheme, p.netloc) != origin:
-                                    continue
-                                h2, _ = urldefrag(h)
-                                if h2 not in found:
-                                    found.append(h2)
-                                if h2 not in seen and h2 not in q and len(q) < (max_pages * 2):
-                                    q.append(h2)
-                    except Exception as exc:
-                        _logger.debug(f"[main] WebDriver link extract hatası: {exc!r}")
-                    steps += 1
-                    if steps % 5 == 0:
-                        sleep(0.05)
-                art = {"visited": len(seen), "found": len(found), "source": "selenium_fallback"} if return_artifacts else {}
-                return (found, art)
-            finally:
-                quit_driver(drv)
-
-        with ContextThreadPoolExecutor(max_workers=1) as ex:
-            fut = ex.submit(_job)
-            hard_timeout = max(5, int((timeout_ms / 1000) * 2 + 10))
-            end = None
-            t0 = __import__("time").time()
-            res: tuple[list[str], dict] | None = None
-            while end is None and (__import__("time").time() - t0) < hard_timeout:
-                exc = fut.exception(timeout=0.1)
-                if exc is None and fut.done():
-                    res = fut.result()
-                    end = True
-                elif exc is not None:
-                    end = True
-            if res is None:
-                return ([], {"reason": "timeout"} if return_artifacts else {})
-            return res
-
-
-# ensure_session imported below alongside other session_factory symbols (line ~897)
-
-
-if _ws_spec("websecure.core.utils") is None:
-    raise ImportError("Zorunlu modül 'websecure.core.utils' import edilemiyor")
 from websecure.core.utils import (
     current_identity,
     load_config,
@@ -419,320 +238,28 @@ from websecure.core.utils import (
     validate_url,
     is_static_asset,
 )
-
-_det_spec = _ws_spec("websecure.core.detect")
-if _det_spec is not None:
-    _det = _im.import_module('websecure.core.detect')
-    _classify_cb = getattr(_det, 'classify_access_block', None)
-    if callable(_classify_cb):
-        classify_access_block = _classify_cb  # re-export locally
-    else:
-        def classify_access_block(status: int, headers: dict, body: str) -> str:
-            hdrs = headers or {}
-            ua = (hdrs.get('server', '') + ' ' + hdrs.get('via', '')).lower()
-            text = (body or '').lower()
-            if status == 429:
-                return 'rate_limit'
-            if 'cloudflare' in ua or 'attention required' in text:
-                return 'waf_challenge'
-            if status in (401, 403):
-                if 'captcha' in text or 'recaptcha' in text:
-                    return 'captcha_block'
-                return 'auth_required'
-            return 'unknown'
-    # Not: 'prime_session' detect modülünden alınmaya çalışılıyordu ama detect.py yok
-    # ve hiçbir yerde tanımlı değil; ölü atama kaldırıldı.
-else:
-    def classify_access_block(status: int, headers: dict, body: str) -> str:  # minimal heuristic, istisnasız
-        get_hdr = headers.get if isinstance(headers, dict) or hasattr(headers, "get") else (lambda k, d=None: d)
-
-        server_raw = get_hdr("server", "")
-        via_raw = get_hdr("via", "")
-
-        server = server_raw.lower() if isinstance(server_raw, str) else str(server_raw).lower()
-        via = via_raw.lower() if isinstance(via_raw, str) else str(via_raw).lower()
-        ua = (server + " " + via).strip()
-
-        text = body.lower() if isinstance(body, str) else str(body or "").lower()
-        sc = status if isinstance(status, int) else -1
-
-        if sc == 429:
-            return "rate_limit"
-        if "cloudflare" in ua or "attention required" in text:
-            return "waf_challenge"
-        if sc in (401, 403):
-            if "captcha" in text or "recaptcha" in text:
-                return "captcha_block"
-            return "auth_required"
-        return "unknown"
-
-
-# build_plan üstte (satır 34) websecure.core.phases'ten hard-import edildi;
-# eski koşullu yeniden-fetch bloğu redundant'tı (kaldırıldı).
-
-
-# === Dinamik kanonik çözümleyici (core.utils.resolve_canonical_base) ===
-
-_scan_spec = _ws_spec("websecure.core.phases")
-if _scan_spec is not None:
-    _scan_mod = _im.import_module("websecure.core.phases")
-    ScanContext = getattr(_scan_mod, "ScanContext", None)
-    ScanMode = getattr(_scan_mod, "ScanMode", None)
-    run_mode = getattr(_scan_mod, "run_mode", None)
-else:
-    ScanContext = None
-    ScanMode = None
-
-    def run_mode(*_a, **_k):
-        return None
-
-# --- Faz Planı / Orkestrasyon ---
-
-
-# --- TLS ---
-# TLS sertifika/protokol analizi faz planında (tls fazı -> scanners.tls) yapılır.
-# Eski main seviyesi check_ssl_certificate wrapper'ı ölü koddu (hiç çağrılmıyordu), kaldırıldı.
-
-# --- Raporlama / sonuç kovaları ---
-_reporting_mod = None
-_ROOT = __file__
-
-_spec_core = _ws_spec("websecure.core.reporting")
-if _spec_core is not None:
-    try:
-        _reporting_mod = _im.import_module("websecure.core.reporting")
-    except ImportError:
-        _reporting_mod = None
-
-# İkinci şans: düz 'reporting' ama sadece proje kökündense
-if _reporting_mod is None:
-    _spec_plain = _ws_spec("reporting")
-    if _spec_plain is not None:
-        _org = getattr(_spec_plain, "origin", None)
-        if isinstance(_org, str):
-            _org_p = str(_P(_org).resolve())
-            _root_p = str(_P(__file__).resolve().parent)
-            _is_local = _org_p.startswith(_root_p)
-            _is_site = ("site-packages" in _org_p.lower()) or ("dist-packages" in _org_p.lower())
-            if _is_local and not _is_site:
-                _reporting_mod = _im.import_module("reporting")
-
-if _reporting_mod is None:
-    def add_result(*_a, **_k):
-        return None
-
-    # Debug konfigürasyonu - fixed: moved to main or removed as it relies on unparsed args
-    # if args.debug:
-    #    cfg['debug'] = True
-    #    _logging.getLogger().setLevel(_logging.DEBUG)
-    #    _logging.info("[CLI] Debug modu aktifleştirildi.")
-
-    def configure_logging(*_a, **_k):
-        return None
-
-    def perform_reporting(*_a, **_k):
-        return {"written": {}}
-
-    def redact_sensitive(x):
-        return x
-
-    def get_bucket_results():
-        return {}
-else:
-    add_result = getattr(_reporting_mod, "add_result", lambda *_a, **_k: None)
-    configure_logging = getattr(_reporting_mod, "configure_logging", lambda *_a, **_k: None)
-    _pri = getattr(_reporting_mod, "perform_reporting", None)
-    if _pri is None:
-        def perform_reporting(*_a, **_k):
-            _flush = getattr(_reporting_mod, "flush", None)
-            if callable(_flush):
-                _flush()
-            return {"written": {}}
-    else:
-        perform_reporting = _pri
-    redact_sensitive = getattr(_reporting_mod, "redact_sensitive", lambda x: x)
-    get_bucket_results = getattr(_reporting_mod, "get_bucket_results", lambda: {})
-
-
-# --- Skorlama & entegrasyon ---
-
-# --- Port tarama: phases.py:phase_portscan() kullanılır, bu wrapper'lar kaldırıldı ---
-
-
-# --- Plugin / bağımlı modül ön yüklemesi ---
-for _m in [
-    'websecure.core.injection',
-    'websecure.core.phases',
-    'websecure.core.safe_regex',
-    'websecure.core.auth.auth_flow' if _ws_has('websecure.core.auth.auth_flow') else None,
-    'websecure.crawler',
-]:
-    if _m and _ws_spec(_m) is not None:
-        _im.import_module(_m)
-
-
-# --- Crawler ---
-_crawl_mod = _im.import_module('websecure.crawler') if _ws_spec('websecure.crawler') is not None else None
-if _crawl_mod is None:
-    # Fallback: doğrudan import dene (ara _wc değişkeni kaldırıldı)
-    import websecure.crawler as _crawl_mod
-
-WebCrawler = getattr(_crawl_mod, 'WebCrawler', None) if _crawl_mod else None
-CrawlerConfig = getattr(_crawl_mod, 'CrawlerConfig', None) if _crawl_mod else None
-# crawl_website kaldırıldı: websecure.crawler bu sembolü export etmiyor ve main'de
-# hiç çağrılmıyordu (statik crawl WebCrawler.start(), dinamik discover_dynamic_endpoints ile yapılır).
-
-# --- Güvenlik başlıkları ---
-# Güvenlik başlıkları faz planında (sec_headers fazı -> scanners.infrastructure) işlenir.
-# Eski scan_security_headers binding'i main'de hiç kullanılmıyordu (ölü), kaldırıldı.
-
-# --- GraphQL ---
-_gql_mod = _im.import_module('websecure.scanners.graphql') if _ws_spec(
-    'websecure.scanners.graphql') is not None else None
-_gql_run = getattr(_gql_mod, 'run', None) if _gql_mod else None
-# graphql_scan: legacy main-seviyesi GraphQL bloğu (aşağıda ~2160) bu global'i bekliyordu
-# ama hiçbir yerde tanımlı değildi (kopuk wiring). scanners.graphql.run(target, ...) tek
-# hedef alır; endpoint listesi üzerinde dönen ince bir adaptöre bağlandı.
-if callable(_gql_run):
-    def graphql_scan(session=None, endpoints=None, results=None, debug=False, **_k):
-        for _ep in list(endpoints or [])[:10]:
-            if isinstance(_ep, str):
-                _gql_run(_ep, session=session, results=results, debug=debug)
-        return None
-# --- SSRF/XXE ---
-_ssrf_mod = _im.import_module('websecure.scanners.ssrf_xxe') if _ws_spec(
-    'websecure.scanners.ssrf_xxe') is not None else None
-ssrf_xxe_scan = getattr(_ssrf_mod, 'scan', None) if _ssrf_mod else None
-if ssrf_xxe_scan is None:
-    def ssrf_xxe_scan(*_a, **_k):
-        return None
-
-# --- OWASP / Nuclei (yeni entegrasyon) ---
-_owasp_mod = None
-if _ws_spec("websecure.scanners.owasp") is not None:
-    _owasp_mod = _im.import_module("websecure.scanners.owasp")
-elif _ws_spec('owasp') is not None:
-    _owasp_mod = _im.import_module('owasp')
-
-run_owasp_and_nuclei = getattr(_owasp_mod, 'run_owasp_and_nuclei', None) if _owasp_mod else None
-if run_owasp_and_nuclei is None:
-    def run_owasp_and_nuclei(*_a, **_k):
-        return {}
-
-
-# FAZ 4.2: _call_scanner_if_available ve _bind_offensive core/scan_runner.py'e taşındı.
-# Geriye dönük uyumluluk için buradan re-export edilir.
-# noinspection PyProtectedMember
-from websecure.core.scan_runner import (
-    _call_scanner_if_available,
-    _bind_offensive,
+from websecure.core.phases._context import ScanContext, ScanMode
+from websecure.core.reporting import (
+    add_result,
+    configure_logging,
+    get_bucket_results,
+    perform_reporting,
+    redact_sensitive,
 )
+from websecure.scanners.graphql import run as _gql_run
+from websecure.scanners.ssrf_xxe import scan as ssrf_xxe_scan
+from websecure.scanners.file_upload import run as file_upload_scan
+from websecure.core.oast import OASTClient, run_oast_on_target
+from websecure.core.flows import run_business_logic_flows, run_idempotency_checks
+from websecure.core.bl_concurrency import run_race_conditions
 
 
-offensive_request_smuggling = _bind_offensive("websecure.scanners.request_smuggling", "offensive_request_smuggling")
-offensive_mass_assignment = _bind_offensive("websecure.scanners.mass_assignment", "offensive_mass_assignment")
-offensive_jwt = _bind_offensive("websecure.scanners.jwt", "offensive_jwt")
-offensive_nosqli = _bind_offensive("websecure.scanners.nosqli", "offensive_nosqli")
-# ws_fuzz modülü varsa run()'a bağla; yoksa ek saldırı taramalarını tetikleyen
-# anlamlı bir fallback sağla (if/else: tek bağlama, redefinition yok).
-if _ws_spec("websecure.scanners.ws_fuzz") is not None:
-    offensive_ws_fuzz = _bind_offensive("websecure.scanners.ws_fuzz", "offensive_ws_fuzz")
-else:
-    def offensive_ws_fuzz(url, session=None, debug=False, auth_ctx=None):
-        _call_scanner_if_available("websecure.scanners.authorization", url,
-                                   session=session, debug=debug, auth_ctx=auth_ctx)
-        _call_scanner_if_available("websecure.scanners.file_upload", url,
-                                   session=session, debug=debug, auth_ctx=auth_ctx)
-        _call_scanner_if_available("websecure.scanners.graphql_attacks", url,
-                                   session=session, debug=debug, auth_ctx=auth_ctx)
-        _call_scanner_if_available("websecure.scanners.ssrf_xxe", url, session=session, debug=debug, auth_ctx=auth_ctx)
-        _call_scanner_if_available("websecure.scanners.tls", url, session=session, debug=debug, auth_ctx=auth_ctx)
-        _call_scanner_if_available("websecure.scanners.owasp", url, session=session, debug=debug, auth_ctx=auth_ctx)
-        return None
-
-# --- Authorization ---
-_authz = _im.import_module("websecure.scanners.auth_scanners") if _ws_spec(
-    "websecure.scanners.auth_scanners") is not None else None
-RoleContext = getattr(_authz, 'RoleContext', None) if _authz else None
-RoleProfile = getattr(_authz, 'RoleProfile', None) if _authz else None
-# auth_scanners.py top-level 'run' yerine compare_roles() + check_idor() sunar.
-# authorization_run, ikisini auth_ctx.build_sessions() çoklu-oturum çıktısı üzerinde
-# çağıran bir köprü wrapper'a bağlanır.
-
-
-# noinspection PyUnusedLocal
-def _auth_wrapper(url, session, debug=False, auth_ctx=None):
-    findings = []
-    if not auth_ctx or not hasattr(auth_ctx, "build_sessions"):
-        return findings
-    sessions = auth_ctx.build_sessions()
-    if sys.modules.get("websecure.scanners.auth_scanners"):
-        m = sys.modules["websecure.scanners.auth_scanners"]
-        _comp = getattr(m, "compare_roles", None)
-        _idor = getattr(m, "check_idor", None)
-        if callable(_comp):
-            findings.extend(_comp(url, sessions))
-        if callable(_idor):
-            findings.extend(_idor(sessions, url))
-    return findings
-
-
-authorization_run = _auth_wrapper
-
-# --- Authenticated helpers (auth-only probe) ---
-# auth.py has probe_auth_only
-probe_auth_only = getattr(_authz, 'probe_auth_only', None) if _authz else None
-if probe_auth_only is None:
-    def probe_auth_only(*_a, **_k):
-        return None
-
-# --- Fuzzing / OAST ---
-_pf = _im.import_module("websecure.core.fuzzer") if _ws_spec("websecure.core.fuzzer") is not None else None
-discover_params_from_crawl = getattr(_pf, 'discover_params_from_crawl', None) if _pf else None
-fuzz_endpoint = getattr(_pf, 'fuzz_endpoint', None) if _pf else None
-guess_additional_params = getattr(_pf, 'guess_additional_params', None) if _pf else None
-
-if discover_params_from_crawl is None:
-    def discover_params_from_crawl(*_a, **_k):
-        return {"query": [], "body": [], "json": []}
-if guess_additional_params is None:
-    def guess_additional_params(d, *_a, **_k):
-        return d
-if fuzz_endpoint is None:
-    def fuzz_endpoint(*_a, **_k):
-        return None
-
-_oast = _im.import_module("websecure.core.oast") if _ws_spec("websecure.core.oast") is not None else None
-OASTClient = getattr(_oast, 'OASTClient', None) if _oast else None
-run_oast_on_target = getattr(_oast, 'run_oast_on_target', None) if _oast else None
-
-if OASTClient is None:
-    class OASTClient:
-        def __init__(self, *_a, **_k):
-            pass
-if run_oast_on_target is None:
-    def run_oast_on_target(*_a, **_k):
-        return []
-
-# --- Business Logic & Advanced Scanners ---
-_flows_mod = _im.import_module("websecure.core.flows") if _ws_spec("websecure.core.flows") is not None else None
-run_business_logic_flows = getattr(_flows_mod, "run_business_logic_flows", None) if _flows_mod else None
-# faz6: run_idempotency_checks core/flows.py'de tanımlıydı ama hiçbir yerde çağrılmıyordu
-# (orphan iş-mantığı testi). config.business_logic.idempotency.checks ile gated → bizlogic
-# bloğuna wire edildi; checks yoksa "skipped" döner (gate-safe).
-run_idempotency_checks = getattr(_flows_mod, "run_idempotency_checks", None) if _flows_mod else None
-
-_bl_mod = _im.import_module("websecure.core.bl_concurrency") if _ws_spec(
-    "websecure.core.bl_concurrency") is not None else None
-run_race_conditions = getattr(_bl_mod, "run_race_conditions", None) if _bl_mod else None
-
-_gqa_mod = _im.import_module("websecure.scanners.graphql_attacks") if _ws_spec(
-    "websecure.scanners.graphql_attacks") is not None else None
-graphql_attack_scan = getattr(_gqa_mod, "run", None) if _gqa_mod else None
-
-_fu_mod = _im.import_module("websecure.scanners.file_upload") if _ws_spec(
-    "websecure.scanners.file_upload") is not None else None
-file_upload_scan = getattr(_fu_mod, "run", None) if _fu_mod else None
+def graphql_scan(session=None, endpoints=None, results=None, debug=False, **_k):
+    """scanners.graphql.run tek hedef alır; uç listesi üzerinde dönen ince adaptör."""
+    for _ep in list(endpoints or [])[:10]:
+        if isinstance(_ep, str):
+            _gql_run(_ep, session=session, results=results, debug=debug)
+    return None
 
 
 # ------------------ Yardımcılar ------------------
@@ -822,33 +349,6 @@ def _build_auth_ctx(session: requests.Session, cfg: dict) -> dict | None:
     if not headers and not cookies:
         return None
     return {"headers": headers, "cookies": cookies}
-
-
-def _off_enabled(cfg: dict, key: str) -> bool:
-    """config.offensive.<key>.enabled -> bool (istisnasız parse)"""
-
-    if not isinstance(cfg, dict):
-        return False
-    off = cfg.get("offensive")
-    if not isinstance(off, dict):
-        return False
-    node = off.get(key)
-    if not isinstance(node, dict):
-        return False
-    return as_bool(node.get("enabled"), False)
-
-
-def _off_profile_allows(cfg: dict, key: str) -> bool:
-    """
-    Offensive profil kapısı. 'stealth' az gürültülü; 'deep' hepsi.
-    Varsayılan: 'stealth'.
-    """
-    prof = (((cfg.get("offensive") or {}).get("profile")) or "stealth").strip().lower()
-    stealth = {"jwt_attacks", "nosql_injection"}
-    deep = {"request_smuggling", "mass_assignment", "jwt_attacks", "nosql_injection", "websocket_fuzz"}
-    allowed_set = deep if prof == "deep" else stealth
-    return key in allowed_set
-
 
 
 # Not: _auth_cov_note ve _public_surface_seeds kaldırıldı — ikisi de hiç çağrılmayan
@@ -1730,36 +1230,8 @@ def _run_scan_phases(
 
     print("[*] Standart tarama başlatılıyor…")
 
-    # [FIX] Legacy manual block replaced with Unified Plan Runner to ensure all
-    # configured scanners (SSRF, NoSQLi, JWT, etc.) are executed.
-    if callable(run_plan_if_needed):
-        print("[*] Gelismis tarama plani calistiriliyor (Unified Framework)...")
-        run_plan_if_needed(ctx)
-        # Faz 19 fix: _plan_ran'ı ctx'e değil results dict'e yaz
-        # ctx'e de yaz (slot varsa), ancak results dict her zaman paylaşılan referanstır.
-        results["_plan_ran"] = True
-        try:
-            ctx._plan_ran = True
-        except (AttributeError, TypeError) as _fix_e:
-            _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
-    else:
-        print("[!] CRITICAL: run_plan_if_needed fonksiyonu bulunamadi, manuel yedek calistiriliyor...")
-        # Fallback: phases.py:phase_portscan() doğrudan çağrılır
-        print("[•] Port taraması (TCP)…")
-        t = mark("ports")
-        try:
-            from websecure.core.phases import phase_portscan as _pp
-            _pp(ctx)
-        except Exception as _pe:
-            print(f"[PortScan] Fallback hata: {_pe}")
-        mark("ports", t)
-
-        discovery_enrich(url, results, open_ports=results.get("open_ports"), detailed=detailed, debug=debug)
-
-        # ... (minified fallback)
-        if callable(globals().get("run_owasp_and_nuclei")):
-            _safe_call(run_owasp_and_nuclei, url, results, session, config=cfg,
-                       debug=debug, auth_ctx=None, call_timeout=900.0)
+    print("[*] Gelismis tarama plani calistiriliyor (Unified Framework)...")
+    run_plan_if_needed(ctx)
 
     # --- Coverage / Keşif Özeti ---
     crawled_pages = as_int(((results.get("crawl_summary") or {}).get("pages") or 0), 0)
@@ -1886,125 +1358,6 @@ def _run_scan_phases(
         _logger.info(f"[fuzz] {_n_static} statik asset enjeksiyon listesinden elendi "
                      f"({len(_inj_endpoints)} enjekte edilebilir hedef)")
 
-    crawled_pf_items = [{"url": u, "method": "GET", "params": {"query": {}, "body": {}, "json": {}}} for u in
-                        endpoints]
-    discovered = discover_params_from_crawl(crawled_pf_items) if callable(
-        globals().get("discover_params_from_crawl")) else {"query": [], "body": [], "json": []}
-
-    def _normalize_discovered(x):
-        keys = ("query", "body", "json", "headers", "cookies", "path")
-        out = {k: [] for k in keys}
-        if isinstance(x, dict):
-            for k in keys:
-                v = x.get(k, [])
-                if isinstance(v, (list, tuple)):
-                    out[k] = list(v)
-                elif isinstance(v, set):
-                    out[k] = list(v)
-                elif v is None:
-                    out[k] = []
-                else:
-                    out[k] = [v]
-            return out
-        if isinstance(x, (set, list, tuple)):
-            out["query"] = list(x)
-            return out
-        return out
-
-    discovered_map = _normalize_discovered(discovered)
-    discovered = discovered_map
-    extra_names = set()
-    if callable(globals().get("guess_additional_params")):
-        extra_names = set(guess_additional_params(discovered_map, extra_words=list(
-            ((cfg.get("fuzz") or {}).get("extra_words") or []))))
-
-    _names = []
-    for _k in ("query", "body", "json", "headers", "cookies", "path"):
-        _v = discovered_map.get(_k, []) if isinstance(discovered_map, dict) else []
-        if isinstance(_v, (list, tuple, set)):
-            _names.extend(list(_v))
-    discovered_names_for_fuzz = set(str(x) for x in _names) | set(extra_names)
-    fuzz_cfg = (cfg.get("fuzz") or {})
-    fuzz_limits = {
-        "per_param": as_int(fuzz_cfg.get("per_param", 6), 6),
-        "max_total": as_int(fuzz_cfg.get("max_total", 250), 250),
-        "rate_ms": as_int(fuzz_cfg.get("rate_ms", 0), 0),
-        "stop_on_high": bool(fuzz_cfg.get("stop_on_high", False)),
-        "backoff_factor": float((fuzz_cfg.get("rate_limit") or {}).get("backoff_factor", 2.0)) if isinstance(
-            fuzz_cfg.get("rate_limit"), dict) else 2.0,
-        "max_rate_ms": as_int((fuzz_cfg.get("rate_limit") or {}).get("max_rate_ms", 2000), 2000) if isinstance(
-            fuzz_cfg.get("rate_limit"), dict) else 2000,
-        "max_consecutive_429": as_int((fuzz_cfg.get("rate_limit") or {}).get("max_consecutive_429", 6),
-                                       6) if isinstance(fuzz_cfg.get("rate_limit"), dict) else 6,
-        "jitter_ms": as_int((fuzz_cfg.get("rate_limit") or {}).get("jitter_ms", 0), 0) if isinstance(
-            fuzz_cfg.get("rate_limit"), dict) else 0,
-        "proxy": (current_identity(cfg).get("proxy_url") if callable(
-            globals().get("current_identity")) and current_identity(cfg) else None),
-    }
-
-    crawl_cfg = (cfg.get("crawler") or {}) if isinstance(cfg, dict) else {}
-
-    # Legacy stand-alone crawl. The Unified plan (run_plan_if_needed) ALREADY
-    # performs full discovery (Katana + CrawlerOrchestrator + WebCrawler via
-    # _runner_discovery), so re-running a 1000-page WebCrawler here is pure
-    # duplicate work. Worse: it is launched through _safe_call(timeout=600s),
-    # which ORPHANS the crawler thread on timeout — on a large site over Tor
-    # it then kept crawling for ~4h AFTER the scan had already reported done
-    # and printed the "press Enter to exit" prompt (salesforce.com Tor run).
-    # Run it ONLY as a fallback when the plan did not run.
-    _legacy_crawl = not (results.get("_plan_ran", False) or getattr(ctx, "_plan_ran", False))
-
-    # Static crawler via WebCrawler if available
-    if _legacy_crawl and 'WebCrawler' in globals() and callable(globals().get("WebCrawler")) and callable(
-            globals().get("CrawlerConfig")):
-        wc = WebCrawler(
-            session,
-            url,
-            driver=driver,
-            config=CrawlerConfig(
-                max_depth=as_int(crawl_cfg.get("max_depth", 4), 4),
-                max_pages=as_int(crawl_cfg.get("max_pages", 1000), 1000),
-                timeout_http=as_int(crawl_cfg.get("timeout_http", 12), 12),
-                strict_same_origin=bool(crawl_cfg.get("strict_same_origin", True)),
-                ignore_robots=bool(crawl_cfg.get("ignore_robots", False)),
-            ),
-            debug=debug,
-        )
-        ok_wc, cout = _safe_call(wc.start, call_timeout=600.0)
-        if ok_wc and isinstance(cout, dict):
-            new_eps = list(set((cout.get("endpoints") or [])))
-            endpoints.extend([u for u in new_eps if u not in endpoints])
-            if callable(globals().get("add_result")):
-                add_result("crawl", {"static": {"new": len(new_eps)}})
-        elif not ok_wc and callable(globals().get("add_result")):
-            add_result("errors", {"stage": "crawl_static", "error": str(cout)})
-
-    if _legacy_crawl and bool(crawl_cfg.get("browser_js_discovery", True)) and callable(globals().get("discover_dynamic_endpoints")):
-        ok_dyn, res = _safe_call(
-            discover_dynamic_endpoints,
-            url,
-            headless=bool(crawl_cfg.get("headless", True)),
-            timeout_ms=as_int(crawl_cfg.get("browser_timeout_ms", 15000), 15000),
-            max_pages=as_int(crawl_cfg.get("browser_max_pages", 200), 200),
-            record_dir=crawl_cfg.get("record_dir"),
-            prefer=str(crawl_cfg.get("browser_prefer", "playwright")),
-            return_artifacts=True,
-            call_timeout=900.0,
-        )
-        if ok_dyn:
-            eps, artifacts = (res or ([], []))
-            if eps:
-                new_eps = [e.get("url") if isinstance(e, dict) else e for e in (eps or [])]
-                new_eps = [u for u in new_eps if isinstance(u, str)]
-                endpoints.extend([u for u in new_eps if u not in endpoints])
-                if callable(globals().get("add_result")):
-                    add_result("crawl", {"browser": {"new": len(new_eps)}})
-            if artifacts and callable(globals().get("add_result")):
-                add_result("artifacts", {"browser": artifacts})
-        else:
-            if callable(globals().get("add_result")):
-                add_result("errors", {"stage": "crawl_browser", "error": str(res)})
-
     print("[•] SSRF/XXE sezgisel kontroller…")
     t = mark("ssrf_xxe")
     if callable(globals().get("ssrf_xxe_scan")):
@@ -2099,48 +1452,6 @@ def _run_scan_phases(
             add_result("errors", {"stage": "file_upload", "error": str(err_or_none)})
         mark("file_upload", t)
 
-    # [Fix] Fallback: If no endpoints found, force base URL to ensure offensive phase runs
-    if not results.get("endpoints"):
-        print("[WARN] Keşif başarısız (0 endpoints). Base URL ile saldırı zorlanıyor.")
-        results.setdefault("endpoints", []).append(url)
-
-    # Construct Context for flow_runner compatibility
-    class Context:
-        pass
-    ctx = Context()
-    ctx.config = cfg
-    ctx.session = session
-    ctx.results = (locals().get("results") or {})  # Capture local results
-    # Sync results from discovery
-    if "discovery" not in ctx.results and "discovered" in locals():
-        ctx.results["discovery"] = locals().get("discovered")
-    ctx.debug = debug
-    ctx.target = url  # Use 'url' variable which represents the verified target
-    ctx.base_url = url  # Fix: base_url olmadan ffuf/feroxbuster/sqlmap/js_analysis atlıyordu
-    ctx.url = url
-
-    # Faz 19 fix: human_adapter'ı ikinci ctx'e de plan öncesi inject et
-    if _human_adapter_inst is not None:
-        try:
-            ctx.human_adapter = _human_adapter_inst
-        except (AttributeError, TypeError) as _fix_e:
-            _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
-
-    # [Fix] Direct Phase Execution — only runs if first call at line ~1911 did NOT execute
-    # Faz 19 fix: _plan_ran kontrolü results dict üzerinden yapılır (ctx nesne değiştiğinden)
-    if not results.get("_plan_ran", False) and not getattr(ctx, "_plan_ran", False):
-        print("[•] Faz planı çalıştırılıyor…")
-        t = mark("phase_plan")
-        _safe_call(run_plan_if_needed, ctx, call_timeout=None)  # No timeout for full plan
-        mark("phase_plan", t)
-        results["_plan_ran"] = True
-        try:
-            ctx._plan_ran = True
-        except (AttributeError, TypeError) as _fix_e:
-            _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
-    else:
-        _logger.debug("[main] Faz planı zaten çalıştırıldı, ikinci çağrı atlandı.")
-
     # --- Exploit Orchestrator (exploitation.enabled=true ise) ---
     _exploit_cfg = (cfg.get("exploitation") or {}) if isinstance(cfg, dict) else {}
     if _exploit_cfg.get("enabled", True) is not False:
@@ -2172,183 +1483,6 @@ def _run_scan_phases(
         except Exception as _ex_exc:
             _logger.warning(f"[ExploitOrchestrator] Hata: {_ex_exc}")
 
-    # 6) OFFENSIVE 3A
-    print("[•] Offensive modüller…")
-    if results.get("_skip_legacy_offensive"):
-        print("    [i] Faz planı etkin: legacy offensive bloğu atlanıyor.")
-    else:
-        def _profile_allows(key: str) -> bool:
-            fn = globals().get("_off_profile_allows")
-            return bool(fn(cfg, key)) if callable(fn) else True
-
-        def _run_offensive(fn, **kw):
-            if not callable(fn):
-                return
-            fkw = _kw_filter(fn, **kw) if callable(globals().get("_kw_filter")) else kw
-            ok_off, err_or_none = _safe_call(fn, **fkw, call_timeout=900.0)
-            if not ok_off and callable(globals().get("add_result")):
-                add_result("errors",
-                           {"stage": "offensive", "error": str(err_or_none),
-                            "fn": getattr(fn, "__name__", "unknown")})
-
-        t = mark("offensive")
-        off_root = (cfg.get("offensive") or {}) if isinstance(cfg, dict) else {}
-        # KONSOLİDASYON: faz planı (run_plan_if_needed) bu offensive scanner'ların
-        # HEPSİNİ zaten çalıştırdı (_runner_request_smuggling/mass_assignment/jwt/
-        # nosqli/ws_fuzz). Plan çalıştıysa legacy tekrarı atlanır → ~2x süre tasarrufu,
-        # sıfır kapsam kaybı. (chain_reactor/authorization/business_logic faz planında
-        # YOK → aşağıda koşulsuz çalışmaya devam eder.)
-        if bool(off_root.get("enabled", False)) and not results.get("_plan_ran"):
-            # Request Smuggling
-            if _off_enabled(cfg, "request_smuggling") and _profile_allows("request_smuggling"):
-                _run_offensive(offensive_request_smuggling, url=url, session=session, debug=debug,
-                               auth_ctx=auth_ctx)
-
-            # Mass Assignment
-            if _off_enabled(cfg, "mass_assignment") and _profile_allows("mass_assignment"):
-                fields = ((off_root.get("mass_assignment") or {}).get("fields"))
-                _run_offensive(offensive_mass_assignment, url=url, session=session, debug=debug,
-                               fields=fields,
-                               auth_ctx=auth_ctx)
-
-            # JWT
-            if _off_enabled(cfg, "jwt_attacks") and _profile_allows("jwt_attacks"):
-                _run_offensive(offensive_jwt, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
-
-            # NoSQLi
-            if _off_enabled(cfg, "nosql_injection") and _profile_allows("nosql_injection"):
-                _run_offensive(offensive_nosqli, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
-
-            # WebSocket Fuzz
-            if _off_enabled(cfg, "websocket_fuzz") and _profile_allows("websocket_fuzz"):
-                _run_offensive(offensive_ws_fuzz, url=url, session=session, debug=debug, auth_ctx=auth_ctx)
-
-        mark("offensive", t)
-
-    # NOT (akış düzeltmesi): Skorlama + raporlama bloğu ESKİDEN burada,
-    # fuzzing/offensive taramalarından ÖNCE çalışıyordu. Sonuç:
-    #   (1) fuzzing/NoSQLi/SSRF/SQLi/XSS/CSRF/ChainReactor/bizlogic/OAST
-    #       bulguları resmî rapora GİRMİYORDU (rapor erken üretiliyordu),
-    #   (2) program "Tamamlandı" deyip fuzzing'e devam ediyordu (kullanıcıya
-    #       "bitti ama hâlâ çalışıyor" görünüyordu),
-    #   (3) session.close() fuzzing session'ı KULLANMADAN önce çağrılıyordu,
-    #   (4) en sonda finally safety-net İKİNCİ bir rapor basıyordu.
-    # Çözüm: skorlama+raporlama+temizlik artık tüm taramalardan SONRA, bu
-    # fonksiyonun en altında (_finalize_reporting) tek seferde yapılıyor.
-    print("fuzzing başlıyor…")
-    t = mark("fuzzing")
-
-    # Akış düzeltmesi: auth_ctx burada None'a sıfırlanıyordu; bu, 1891'de kurulan
-    # ve offensive taramalarda kullanılan kimlik bağlamını fuzzing ve (aşağıdaki) OAST
-    # için kaybettiriyordu. Kimlikli taramalarda fuzz/OAST'ın da auth bağlamını
-    # taşıması için sıfırlama kaldırıldı.
-
-    fuzz_fn = fuzz_endpoint if callable(globals().get("fuzz_endpoint")) else None
-    sig_params = set(inspect.signature(fuzz_fn).parameters.keys()) if callable(fuzz_fn) else set()
-
-    t_fz = mark("fuzzing")
-    for u in _inj_endpoints[:50]:  # güvenli üst sınır (static asset'ler elendi)
-        if not callable(fuzz_fn):
-            if callable(globals().get("add_result")):
-                add_result("errors", {"stage": "fuzz", "url": u, "error": "fuzz_endpoint_missing"})
-            continue
-
-        kwargs = dict(
-            session=session,
-            target={"url": u, "method": "GET"},
-            method="GET",
-            base_headers=(fuzz_cfg.get("base_headers") or {}),
-            base_cookies=(fuzz_cfg.get("base_cookies") or {}),
-            discovered=discovered_names_for_fuzz,
-            limits=fuzz_limits,
-            report_cb=lambda f: add_result("vulnerability", {**redact_sensitive(f), "source": "fuzz"}) if callable(
-                globals().get("add_result")) else None,
-            debug=debug,
-            heuristics_cfg=(cfg.get('fuzz') or {}).get('heuristics'),
-        )
-        if "auth_ctx" in sig_params:
-            kwargs["auth_ctx"] = auth_ctx
-
-        ok_fz, err_or_none = _safe_call(fuzz_fn, **kwargs, call_timeout=900.0)
-        if not ok_fz and callable(globals().get("add_result")):
-            add_result("errors", {"stage": "fuzz", "url": u, "error": str(err_or_none)})
-
-    mark("fuzzing", t_fz)
-
-    # --- Offensive Scans (NoSQLi, SSRF, etc.) ---
-
-    # 1. NoSQL Injection
-    _nosqli_fn = getattr(nosqli, "run_nosqli_scan", None)
-    if callable(_nosqli_fn) and (cfg.get("scanners") or {}).get("nosqli") and not results.get("_plan_ran"):
-        print("[•] NoSQL Enjeksiyon taraması…")
-        _safe_call(_nosqli_fn, ctx=ctx)
-
-    # 2. SSRF / XXE
-    _ssrf_fn = getattr(_ssrf_mod, "run_ssrf_xxe_scan", None) if _ssrf_mod else None
-    if callable(_ssrf_fn) and (cfg.get("scanners") or {}).get("ssrf_xxe") and not results.get("_plan_ran"):
-        print("[•] SSRF & XXE taraması…")
-        _safe_call(_ssrf_fn, ctx=ctx)
-
-    merged_eps = list(set(_inj_endpoints + (ctx.results.get("discovery", {}).get("query") or [])))
-    # Filter valid URLs + static asset'leri ele (discovery query'si de içerebilir)
-    merged_eps = [u for u in merged_eps
-                  if isinstance(u, str) and "://" in u and not is_static_asset(u)]
-
-    # Saldırı-yüzeyi dedup: birebir-string set() yetmez. WordPress/WooCommerce
-    # gibi sitelerde `?add_to_wishlist=<id>&_wpnonce=<nonce>` linki HER ürün/
-    # kategori/sayfalama varyantında tekrarlanır → aynı handler binlerce ayrı
-    # "hedef" olarak fuzz'lanır (neuneon: 6207 wishlist URL'i, 2385 hedef,
-    # ~5 saat). İmza = (host, sayısal-segmentleri normalize edilmiş path,
-    # param-İSİM seti). Aynı imzadan tek temsilci tutulur: param DEĞERLERİ
-    # fuzzing için önemsizdir (parametrenin kendisini test ederiz), volatil
-    # nonce/id/pagination yüzünden kombinasyon patlaması engellenir.
-    def _ep_signature(u: str):
-        pr = urlparse(u)
-        segs = tuple("#" if s.isdigit() else s for s in pr.path.split("/"))
-        names = tuple(sorted(n for n, _ in parse_qsl(pr.query, keep_blank_values=True)))
-        return (pr.netloc, segs, names)
-
-    _seen_sig: set = set()
-    _deduped_eps = []
-    for u in merged_eps:
-        sig = _ep_signature(u)
-        if sig in _seen_sig:
-            continue
-        _seen_sig.add(sig)
-        _deduped_eps.append(u)
-    if len(_deduped_eps) < len(merged_eps):
-        print(f"[•] Saldırı yüzeyi dedup: {len(merged_eps)} → {len(_deduped_eps)} "
-              f"hedef (volatil nonce/id/pagination varyantları birleştirildi)")
-    merged_eps = _deduped_eps
-
-    # 3. SQL Injection (New Robust Module)
-    # Import dynamically to handle 'shim' modules
-    _run_sqli = _opt_import('websecure.scanners.sqli', 'run')
-    if callable(_run_sqli) and (cfg.get("scanners") or {}).get("sqli") and not results.get("_plan_ran"):
-        print(f"[•] SQL Enjeksiyon taraması (Robust) - {len(merged_eps)} hedefe...")
-        # Note: sqli.run takes (url, session, results, debug) where url can be a list.
-        # results MUST be passed so the scanner can read forms_meta and fuzz the
-        # discovered login/register/payment FORM fields (name/email/password/card)
-        # via POST/JSON — without it self.results is empty and scan_forms is a no-op
-        # (only URL-query params got tested → the "input fields untested" gap).
-        _safe_call(_run_sqli, merged_eps, session=session, results=results, debug=debug)
-
-    # 4. Reflected XSS (New Robust Module)
-    _run_xss = _opt_import('websecure.scanners.xss', 'run')
-    if callable(_run_xss) and (cfg.get("scanners") or {}).get("xss") and not results.get("_plan_ran"):
-        print(f"[•] XSS taraması (Reflected) - {len(merged_eps)} hedefe...")
-        # results MUST be passed (forms_meta) so XSS also fuzzes form fields, not
-        # just URL-query params (see SQLi note above).
-        _safe_call(_run_xss, merged_eps, session=session, results=results, debug=debug)
-
-    # 5. CSRF (New Module)
-    if (cfg.get("scanners") or {}).get("csrf") and not results.get("_plan_ran"):
-        print("[•] CSRF taraması…")
-        try:
-            csrf.run_scan(ctx.url, session, results)
-        except Exception as e:
-            _logger.error(f"CSRF failed: {e}")
-
     # 7. Chain Reactor (Detection + Exploitation)
     if isinstance(results, dict):
         _logger.info("[ChainReactor] Zincirleme analizi + exploit başlatılıyor…")
@@ -2357,25 +1491,6 @@ def _run_scan_phases(
             chain_reactor.phase_chain_reactor({"results": results, "session": session})
         except Exception as e:
             _logger.error(f"Chain Reactor failed: {e}")
-
-    # Authorization / IDOR benzerlik kontrolleri (opsiyonel, bastırmasız)
-    auth_cfg = (cfg.get("authorization") or {}) if isinstance(cfg, dict) else {}
-    if RoleContext and bool(auth_cfg.get("enabled", False)) and callable(
-            globals().get("authorization_run")):
-        roles_cfg = auth_cfg.get("roles") or [{"name": "user", "headers": {}, "cookies": {}}]
-        roles = []
-        for rc in roles_cfg:
-            roles.append(
-                RoleProfile(name=rc.get("name", "user"), headers=rc.get("headers", {}),
-                            cookies=rc.get("cookies", {})))
-        rctx = RoleContext(base=session, roles=roles)
-        ok_authz, auth_findings = _safe_call(authorization_run, rctx, _inj_endpoints[:30], call_timeout=600.0)
-        if ok_authz and isinstance(auth_findings, (list, tuple)):
-            for f in auth_findings:
-                if callable(globals().get("add_result")):
-                    add_result("vulnerability", f)
-        elif not ok_authz and callable(globals().get("add_result")):
-            add_result("errors", {"stage": "authorization", "error": str(auth_findings)})
 
     bl_cfg = (cfg.get("business_logic") or {}) if isinstance(cfg, dict) else {}
     if bl_cfg.get("enabled", True):
@@ -2489,7 +1604,7 @@ def _run_scan_phases(
                                             "status": f"budget_exceeded:{int(_oast_budget)}s",
                                             "targets_scanned": _oast_done})
                     break
-                disc = {"query": discovered.get("query", []), "body": [], "json": [], "headers": [],
+                disc = {"query": [], "body": [], "json": [], "headers": [],
                         "cookies": []}
                 limits = {"max_injections_per_loc": int(oast_cfg.get("max_injections_per_loc", 3))}
                 kw = dict(
@@ -2641,8 +1756,6 @@ def _run_scan_phases(
 
 
 if __name__ == "__main__":
-    # scan_modes modülü kaldırıldı — işlevsellik scan_runner.py içinde
-
     # NOT: Eskiden burada bir config sihirbazı (cli.wizard.ConfigWizard, 10 adımlı
     # "ayar formu") ve ikinci/yinelenen bir ToolManager bloğu vardı. Banner'dan ÖNCE
     # çalışıp başlangıcı karıştırıyordu. Kaldırıldı — tüm başlangıç akışı (banner →
@@ -2674,7 +1787,6 @@ if __name__ == "__main__":
                 # Merge bucket results (findings added during scan) into the payload
                 # noinspection PyBroadException
                 try:
-                    from websecure.core.reporting import get_bucket_results
                     _bucket_data = get_bucket_results()
                 except Exception:
                     _bucket_data = {}

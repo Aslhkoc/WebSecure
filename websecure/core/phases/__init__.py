@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-# Sub-module re-exports (extracted from this monolith for future incremental splitting)
-from websecure.core.phases._context import ScanMode, ScanContext  # noqa: F401
 
 from websecure.core.utils import _ws_maybe_import_any
 import concurrent.futures as _cf
@@ -1620,24 +1618,6 @@ def is_blocked(ctx) -> bool:
     return False
 
 
-def adjust_scan_mode(results: dict, cfg: dict) -> str:
-    """HTTP metriklerine göre scan profilini dinamik ayarlar."""
-    current = str((cfg or {}).get("scan_profile", "NORMAL")).upper()
-    four = int(results.get("403", 0)) + int(results.get("429", 0))
-    ok = int(results.get("2xx", 0))
-    if four >= 5:
-        if current == "AGGRESSIVE":
-            return "NORMAL"
-        if current == "NORMAL":
-            return "STEALTH"
-    if ok >= 20 and four == 0:
-        if current == "STEALTH":
-            return "NORMAL"
-        if current == "NORMAL":
-            return "AGGRESSIVE"
-    return current
-
-
 def flush(ctx=None):
     """Raporlama tamponunu diske yazar."""
     try:
@@ -2500,7 +2480,10 @@ def _runner_nosqli(ctx) -> None:
         return
     sess = getattr(ctx, "session", None)
     timeout = float(_get(getattr(ctx, "config", {}) or {}, "timeouts.nosqli", 8.0))
-    endpoints = _get(getattr(ctx, "config", {}) or {}, "nosqli.endpoints", None)
+    # Config override yoksa keşfedilmiş parametreli uçlar (sqli/lfi ile aynı seçim).
+    # Eskiden None → nosqli.run yalnız base URL'yi test ediyordu (query uçları hiç).
+    endpoints = (_get(getattr(ctx, "config", {}) or {}, "nosqli.endpoints", None)
+                 or [base_url] + [u for u in _param_targets(ctx) if u != base_url])
     params = _get(getattr(ctx, "config", {}) or {}, "nosqli.params", None)
     results = _ensure_results_bucket(ctx)
 
@@ -4874,7 +4857,7 @@ def run_plan_if_needed(ctx: dict):
 # ===========================================================================
 # MERGED FROM: websecure/core/flow_runner.py
 # Phase execution functions: run_discovery_extended, run_xss_scan, run_sqlmap_scan,
-# run_ffuf_scan, adjust_scan_mode, flush, is_blocked
+# run_ffuf_scan, flush, is_blocked (adjust_scan_mode O3'te ölü olarak silindi)
 # ===========================================================================
 import time
 
@@ -7315,132 +7298,11 @@ def run_business_logic_races(ctx) -> None:
 
 
 # ===========================================================================
-# MERGED FROM: websecure/core/scan_modes.py
-# ScanContext, ScanMode, run_mode, run, build_plan delegates
+# MERGED FROM: websecure/core/scan_modes.py — run, build_plan delegeleri
 # ===========================================================================
 import re
-import asyncio
 import importlib
 from dataclasses import dataclass
-import sys
-# --- scan_modes merge: duplicate definitions removed, using originals defined above ---
-
-
-def __ensure_triple_plan(plan):
-    out = []
-    for item in list(plan or []):
-        if isinstance(item, (list, tuple)):
-            if len(item) == 3:
-                out.append(tuple(item))
-            elif len(item) == 2:
-                name, fn = item
-                est = 90 if str(name).lower() not in ("discovery","portscan","tls","security_headers") else {"discovery":60,"portscan":60,"tls":45,"security_headers":45}.get(str(name).lower(),90)
-                out.append((name, est, fn))
-        else:
-            # pass through (unknown)
-            out.append(item)
-    return out
-
-def __run_plan_adapt(run_plan_fn, plan, ctx, cfg):
-    try:
-        params = list(_ins.signature(run_plan_fn).parameters.keys())
-    except _BOUNDARY_EXC as e:
-        _logger.error('phase error [scan_modes]', exc_info=True)
-        _report_phase_error('scan_modes', 'scan_modes.py', e)
-        params = ["plan", "ctx"]
-    if len(params) >= 3:
-        return run_plan_fn(plan, ctx, cfg)
-    return run_plan_fn(plan, ctx)
-
-# --- Safe signature-aware call helper (prevents TypeError for unexpected kwargs) ---
-import inspect as _ins
-
-def _safe_call_runner(_fn, session=None, base_url=None, config=None, logger=None, context=None):
-    """
-    Signature-aware caller:
-      - If _fn(ctx, phases) is expected, synthesize ctx and phases.
-      - Else call with filtered kwargs: (session, base_url|url|base, config|cfg, logger)
-    """
-    import inspect as _ins_local
-    try:
-        params = list(_ins_local.signature(_fn).parameters.keys())
-    except _BOUNDARY_EXC as e:
-        _logger.error('phase error [scan_modes]', exc_info=True)
-        _report_phase_error('scan_modes', 'scan_modes.py', e)
-        params = []
-
-    # If runner expects (ctx, phases): build minimal ctx + phases
-    if (len(params) >= 2 and params[0] == "ctx" and params[1] == "phases") or {"ctx","phases"}.issubset(params):
-        # Build a minimal ScanContext if not provided
-        if context is None:
-            try:
-                # ScanContext, modül tepesinde _context'ten import edilir; gerçek
-                # bağlamı kur (eski 'try: pass' içi-boştu → _SC tanımsız kalıp NameError atıyordu).
-                context = ScanContext(url=base_url, session=session, config=(config or {}), logger=logger)
-            except _BOUNDARY_EXC as e:
-                _logger.error('phase error [scan_modes]', exc_info=True)
-                _report_phase_error('scan_modes', 'scan_modes.py', e)
-                # Fallback tiny context (ScanContext protokolüyle birebir değil)
-                class _SC:  # type: ignore[no-untyped-def]  # inline fallback, does not match ScanContext protocol
-                    def __init__(self, url, session, config, logger):
-                        self.url, self.session, self.config, self.logger = url, session, (config or {}), logger
-                        self.results = {}
-                        self.detailed = False
-                        self.save_report = False
-                        self.debug = False
-                context = _SC(url=base_url, session=session, config=(config or {}), logger=logger)
-
-        try:
-            from websecure.core.phases import build_plan as _build_plan
-        except _BOUNDARY_EXC as e:
-            _logger.error('phase error [scan_modes]', exc_info=True)
-            _report_phase_error('scan_modes', 'scan_modes.py', e)
-            # ultimate fallback: empty plan
-            def _build_plan(_ctx): return []  # type: ignore[misc]  # emergency fallback stub
-
-        phases = getattr(context, "phases", None) or _build_plan(context)
-        # normalize phases if they are dicts from build_plan
-        if phases and isinstance(phases, (list, tuple)) and phases and isinstance(phases[0], dict):
-            phases = [(str(p.get('id') or p.get('name') or 'phase'), p.get('runner')) for p in phases if callable(p.get('runner'))]
-        return _fn(context, phases)
-
-    # Otherwise: filter kwargs to expected names
-    try:
-        params = _ins_local.signature(_fn).parameters
-    except _BOUNDARY_EXC as e:
-        _logger.error('phase error [scan_modes]', exc_info=True)
-        _report_phase_error('scan_modes', 'scan_modes.py', e)
-        params = {}
-
-    kwargs = {}
-    if "context" in params:
-        kwargs["context"] = context
-    elif "ctx" in params:
-        kwargs["ctx"] = context
-    
-    # Pass raw results if requested (and context not used or redundant)
-    if "results" in params:
-        if context and context.results:
-            kwargs["results"] = context.results
-        else:
-            kwargs["results"] = {}
-
-    if "session" in params:
-        kwargs["session"] = session
-    if "base_url" in params:
-        kwargs["base_url"] = base_url
-    elif "url" in params:
-        kwargs["url"] = base_url
-    elif "base" in params:
-        kwargs["base"] = base_url
-    if "config" in params:
-        kwargs["config"] = config
-    elif "cfg" in params:
-        kwargs["cfg"] = config
-    if "logger" in params:
-        kwargs["logger"] = logger
-    return _fn(**kwargs) if kwargs else _fn()
-
 
 # --- Qualified import helpers (no try/except, no lazy hacks) ---
 _PKG_ROOT = (__package__.split('.')[0] if __package__ else 'websecure')  # expected 'websecure'
@@ -7459,307 +7321,23 @@ def _report(bucket: str, item: Dict[str, Any]) -> None:
         _reporting.add_result(bucket, item)
 
 
-def _flush_report() -> None:
-    if _reporting and hasattr(_reporting, "flush"):
-        _reporting.flush()
-
-
-
 # ---------------------- Authenticated akışı arayıcı ----------------------
-def _resolve_auth_runner():
-    """
-    authenticated_scan veya varyantlarını bulur; None dönebilir.
-
-    """
-    # Birincil adaylar
-    for m in ("core.authenticated_scan", "authenticated_scan"):
-        mod = _opt_import(m)
-        if not mod:
-            continue
-
-        fn = getattr(mod, "run", None)
-        if callable(fn):
-            return lambda session, base_url, config, logger: _safe_call_runner(fn, session, base_url, config, logger)
-
-        cls = getattr(mod, "AuthenticatedScanner", None)
-        if cls is not None:
-            def _call(session, base_url, config, logger):
-                scanner = cls(session=session, base_url=base_url, config=config, logger=logger)
-                run_all = getattr(scanner, "run_all", None)
-                return run_all() if callable(run_all) else scanner.run()
-
-            return _call
-
-    # Geriye dönük (zorunlu değil)
-    for m in ("core.flow_runner", "flow_runner"):
-        mod = _opt_import(m)
-        if not mod:
-            continue
-        for cand in ("run_authenticated", "run", "main"):
-            fn = getattr(mod, cand, None)
-            if callable(fn):
-                return lambda session, base_url, config, logger: _safe_call_runner(fn, session, base_url, config, logger)
-    return None
-
-
-
 # HProfilePolicy + HProfileManager + hpm_* -> extracted to websecure.core.phases._hprofile (imported at top)
 
-def run_mode(context: 'ScanContext', mode: str) -> 'Optional[Dict[str, Any]]':
-    """
-    NORMAL/DETAILED/DEEP: core.phases.build_plan + core.runner.run_plan (signature-aware).
-    AUTHENTICATED: dış köprü + raporlama.
-    """
-    mode = (mode or "").strip().lower()
-    if mode == "stealth":
-        mode = ScanMode.NORMAL
-    elif mode == "aggressive":
-        mode = ScanMode.DEEP
-
-    # Ensure session and target
-    context.session = _ensure_session(getattr(context, "session", None))
-    cfg = context.config or {}
-    base_url = (getattr(context, "url", None) or cfg.get("base_url") or cfg.get("target") or "")
-    if not base_url:
-        _report("errors", {"stage": "run_mode", "error": "Target/base_url eksik"})
-        _flush_report()
-        return context.results
-
-    # Non-authenticated modes
-    if mode in (ScanMode.NORMAL, ScanMode.DETAILED, ScanMode.DEEP):
-        context.detailed = (mode != ScanMode.NORMAL)
-
-        # build_plan ve run_plan bu modülde tanımlı (merged from phases + runner)
-        import sys as _sys
-        _self_mod = _sys.modules.get(__name__) or _sys.modules.get("websecure.core.phases")
-        build_plan_fn = globals().get("build_plan") or (getattr(_self_mod, "build_plan", None) if _self_mod else None)
-        run_plan_fn = globals().get("run_plan") or (getattr(_self_mod, "run_plan", None) if _self_mod else None)
-
-        if not callable(build_plan_fn) or not callable(run_plan_fn):
-            _report("errors", {"stage": "run_mode", "error": "Flow runner çözümlemesi başarısız (build_plan/run_plan yok)"})
-            _flush_report()
-            return context.results
-
-        plan = build_plan_fn(context)
-        plan = __ensure_triple_plan(plan)
-
-        loop = asyncio.get_event_loop_policy().get_event_loop()
-        if loop.is_running():
-            asyncio.create_task(__run_plan_adapt(run_plan_fn, plan, context, cfg))
-        else:
-            asyncio.run(__run_plan_adapt(run_plan_fn, plan, context, cfg))
-
-        _flush_report()
-        return context.results
-
-    # Authenticated mode
-    if mode == ScanMode.AUTHENTICATED:
-        auth_runner = _resolve_auth_runner()
-        if not callable(auth_runner):
-            _report("errors", {"stage": "run_mode", "error": "Authenticated runner bulunamadı"})
-            _flush_report()
-            return context.results
-        logger = logging.getLogger(__name__)
-        auth_runner(context.session, base_url, cfg, logger=logger)
-        _flush_report()
-        return context.results
-
-    _report("errors", {"stage": "run_mode", "error": f"desteklenmeyen mod: {mode}"})
-    _flush_report()
-    return context.results
-
-
 # ===========================================================================
-# MERGED FROM: websecure/core/runner.py
-# RunnerConfig, run_plan, run, _build_ctx, _ensure_session
+# MERGED FROM: websecure/core/runner.py — _build_ctx, _ensure_session
+# (eski async run_plan/RunnerConfig yolu yalnız run_mode'dan çağrılıyordu; O3'te silindi)
 # ===========================================================================
-# adjust_scan_mode defined in this module (merged from flow_runner.py)
-from websecure.core.reporting import get_bucket_results
-from typing import Awaitable
-from websecure.core.reporting import log_info, log_warn, flush as _report_flush
+from websecure.core.reporting import log_warn
 from types import SimpleNamespace
 
-# run_plan is defined in this module (merged from runner.py)
-# --------------------------- İptal/Kritik kontrol ---------------------------
-def _is_cancelled(ctx: 'ScanContext') -> bool:
-    # Global Ctrl+C bayrağını köprüle: threaded runner _SCAN_CANCEL'i doğrudan
-    # poll'lar, ama async run_plan yolu YALNIZ _is_cancelled'a bakar. Buraya
-    # eklenmezse o yolda Ctrl+C fazlar-arası iptali görmez (sadece 8s force-exit
-    # durdurur, in-process fazlar o ana dek sürer). Set yalnız Ctrl+C handler'ında
-    # yapılır → sahte iptal riski yok, yalnız iptali daha duyarlı kılar.
-    if _SCAN_CANCEL.is_set():
-        return True
-    if ctx is None:
-        return False
-    if bool(getattr(ctx, "cancelled", False)):
-        return True
-    shared = getattr(ctx, "shared", None)
-    if isinstance(shared, dict) and bool(shared.get("critical_error", False)):
-        return True
-    return False
-
-# --------------------------- Tipler ---------------------------
-PhaseFn = Callable[[ScanContext], Awaitable[None]]
-Plan = List[Tuple[str, int, PhaseFn]]  # (ad, tahmini_saniye, faz_fn)
-
-@dataclass
-class RunnerConfig:
-    interactive: bool = False               # True ise 'ask' seçeneği input() ile sorulur
-    on_timeout: str = "extend"              # "extend" | "retry" | "skip" | "ask"
-    extend_factor: float = 1.5              # zaman aşımında yeni timeout = eski * faktor
-    max_timeout_sec: int = 30 * 60          # tek faz için üst sınır
-    max_retries: int = 1                    # zaman aşımı sonrası tekrar sayısı
-    progress_cb: Optional[Callable[[str, str, Dict[str, Any]], None]] = None
-    confirm_cb: Optional[Callable[[str, int, int, ScanContext], bool]] = None  # (faz_adı, deneme, timeout, ctx) -> extend?
-
 # --------------------------- Yardımcılar ---------------------------
-def _cfg_from_ctx(ctx: ScanContext) -> RunnerConfig:
-    rcfg = ((getattr(ctx, "config", {}) or {}).get("runner") or {})
-    return RunnerConfig(
-        interactive=bool(rcfg.get("interactive", False)),
-        on_timeout=str(rcfg.get("on_timeout", "extend")).lower(),
-        extend_factor=float(rcfg.get("extend_factor", 1.5)),
-        max_timeout_sec=int(rcfg.get("max_timeout_sec", 30*60)),
-        max_retries=int(rcfg.get("max_retries", 1)),
-        progress_cb=rcfg.get("progress_cb"),
-        confirm_cb=rcfg.get("confirm_cb"),
-    )
-def _dynamic_estimate(name: str, base_est: int, ctx: ScanContext) -> int:
-    est = int(base_est)
-    lname = name.lower()
-    if "injection" in lname:
-        p = len((ctx.results or {}).get("detected_get_params") or [])
-        f = len((ctx.results or {}).get("detected_forms") or [])
-        est = base_est + 30 * (p if p > 0 else 1) + 20 * (1 if f > 0 else 0)
-    elif "owasp" in lname:
-        open_ports = (ctx.results or {}).get("open_ports") or []
-        est = base_est + 10 * len(open_ports)
-    # 60s–20m aralığına kelepçe
-    return max(60, min(est, 20 * 60))
-
-def _should_extend(name: str, attempt: int, timeout_sec: int, cfg: 'RunnerConfig', ctx: 'ScanContext') -> bool:
-    # DIP: confirm_cb varsa karar oradan gelir (sorumluluk çağıranda; hata saklanmaz)
-    if callable(getattr(cfg, "confirm_cb", None)):
-        return bool(cfg.confirm_cb(name, attempt, timeout_sec, ctx))
-
-    decision = getattr(cfg, "on_timeout", None)
-    if decision == "ask" and getattr(cfg, "interactive", False):
-        # Yalnızca gerçekten etkileşimli uçta sor
-        if hasattr(sys, "stdin") and sys.stdin is not None and sys.stdin.isatty():
-            ans = (input(f"[?] '{name}' zaman aşımına uğradı. Süreyi uzatalım mı? (E/h): ").strip().lower() or "")
-            return not ans.startswith("h")
-        # TTY yoksa “ask” mümkün değil -> uzatma yok
-        return False
-
-    return decision in ("extend", "retry")
-
-
-async def _run_phase_with_policy(name: str, base_est: int, phase: 'PhaseFn', ctx: 'ScanContext', cfg: 'RunnerConfig') -> None:
-    est = _dynamic_estimate(name, base_est, ctx)
-    attempts = 0
-
-    # progress: start
-    if callable(getattr(cfg, "progress_cb", None)):
-        cfg.progress_cb("start", name, {"estimate_sec": est})
-
-    t_phase_start = time.time()
-
-    while True:
-        # kritik/iptal kontrolü
-        if _is_cancelled(ctx):
-            add_result("meta", {"stage": "phase", "name": name, "status": "cancelled"})
-            return
-
-        log_info(f"\n[i] Aşama: {name}  (~{max(1, est // 60)} dk)")
-
-        task = asyncio.create_task(phase(ctx))
-        done, pending = await asyncio.wait({task}, timeout=est)
-
-        # Zaman aşımı
-        if pending:
-            for t in pending:
-                t.cancel()
-            log_warn(f"Aşama '{name}' tahmini sürede bitmedi (timeout={est}s).")
-
-            if attempts >= getattr(cfg, "max_retries", 0) or not _should_extend(name, attempts + 1, est, cfg, ctx):
-                # progress: skipped
-                if callable(getattr(cfg, "progress_cb", None)):
-                    cfg.progress_cb("skipped", name, {"attempts": attempts, "reason": "timeout"})
-                add_result("meta", {
-                    "stage": "phase",
-                    "name": name,
-                    "status": "skipped_timeout",
-                    "duration_sec": round(time.time() - t_phase_start, 2)
-                })
-                return
-
-            # yeniden dene: deneme sayısını artır, süreyi yeniden değerlendir.
-            # "extend": yeni süre = eski × extend_factor (max_timeout_sec ile tavanlı);
-            # "retry": aynı tahminle bir kez daha.
-            attempts += 1
-            new_est = _dynamic_estimate(name, base_est, ctx)
-            if getattr(cfg, "on_timeout", None) == "extend":
-                new_est = max(new_est, int(est * float(getattr(cfg, "extend_factor", 1.5) or 1.5)))
-                cap = int(getattr(cfg, "max_timeout_sec", 0) or 0)
-                if cap > 0:
-                    new_est = min(new_est, max(cap, est))
-            est = new_est
-            continue
-
-        # Tamamlandı: sonucu değerlendir (hata saklama yok)
-        finished = next(iter(done))
-        exc = finished.exception()
-        if exc is not None:
-            # Hata durumunu rapora yaz ve yükselt (susturma yok)
-            add_result("meta", {
-                "stage": "phase",
-                "name": name,
-                "status": "error",
-                "error": str(exc),
-                "duration_sec": round(time.time() - t_phase_start, 2)
-            })
-            raise exc
-
-        # Başarılı
-        if callable(getattr(cfg, "progress_cb", None)):
-            cfg.progress_cb("done", name, {"attempts": attempts})
-
-        add_result("meta", {
-            "stage": "phase",
-            "name": name,
-            "status": "done",
-            "duration_sec": round(time.time() - t_phase_start, 2)
-        })
-        return
-
-async def run_plan(plan: 'Plan', ctx: 'ScanContext', cfg: 'Dict'):
-    """
-    Planı sıralı ve politikaya bağlı timeout yönetimiyle çalıştırır.
-    Hata saklama yok: faz içi hatalar 'meta: error' olarak rapora yazılır ve faz biter;
-    run_plan try/except kullanmaz, böylece kontrol akışı sade ve deterministiktir.
-    """
-    # Plan G hook: profil ayarı (rapor metriklerine göre)
-    _ = adjust_scan_mode(get_bucket_results(), cfg)
-
-    cfg_local = _cfg_from_ctx(ctx)
-    for (name, base_est, phase) in plan:
-        if _is_cancelled(ctx):
-            add_result("meta", {"stage": "phase", "name": name, "status": "cancelled"})
-            _report_flush() # sonuç kovalarını/phase izini kayda geç
-            return
-        # Fazın kendi içinde timeout/hata durumları rapora işlenir;
-        await _run_phase_with_policy(name, base_est, phase, ctx, cfg_local)
-
-
-
 # === PATCH: WebSecure Upgrade (auto-applied) @ 2025-09-07T16:53:43.705200 ===
 
 # Politikalar: iptal
 import threading
 
 
-_EXPORTS = ("run", "run_plan")
-__all__ = [name for name in _EXPORTS if name in globals()]
 
 
 

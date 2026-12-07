@@ -312,7 +312,7 @@ class ScanRepository(_BaseRepository):
 # ---------------------------------------------------------------------------
 
 class FindingRepository(_BaseRepository):
-    # Tek kaynak INSERT — create() ve bulk_create() aynı 20-kolon kaydını paylaşır.
+    # Tek kaynak INSERT — create() 20-kolon kaydı.
     _INSERT_SQL = """INSERT OR IGNORE INTO findings(
         id, scan_id, tenant_id, project_id, fingerprint, title,
         severity, url, tool, category, description, evidence, cwe,
@@ -336,18 +336,6 @@ class FindingRepository(_BaseRepository):
         with self._db.connection() as conn:
             conn.execute(self._INSERT_SQL, self._insert_params(finding))
         return finding
-
-    def bulk_create(self, findings: List[Finding]) -> int:
-        """Toplu kayıt — tek bağlantı/transaction içinde N satır (create'ten hızlı)."""
-        count = 0
-        with self._db.connection() as conn:
-            for f in findings:
-                try:
-                    conn.execute(self._INSERT_SQL, self._insert_params(f))
-                    count += 1
-                except Exception as exc:
-                    logger.warning(f"[FindingRepo] bulk_create hata: {exc}")
-        return count
 
     def get(self, finding_id: str) -> Optional[Finding]:
         with self._db.connection() as conn:
