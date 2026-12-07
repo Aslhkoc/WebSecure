@@ -20,7 +20,6 @@ from .net import (
     is_junk_url,
     is_streaming_endpoint,
     is_static_asset,
-    run_content_discovery,
     validate_url,
 )
 
@@ -76,7 +75,7 @@ __all__ = [
     "build_response_head", "normalize_url", "resolve_canonical_base",
     "canonicalize_url", "same_origin", "same_site", "registrable_domain", "is_junk_url",
     "is_streaming_endpoint", "is_static_asset",
-    "run_content_discovery", "validate_url",
+    "validate_url",
     # helpers
     "random_string", "apply_auth_context", "sig_params", "kw_filter",
     "guess_host_from_url",

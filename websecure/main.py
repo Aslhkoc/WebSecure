@@ -45,7 +45,6 @@ from websecure.core.startup import (
 
 
 from websecure.core.utils import ensure_wordlists as _ensure_wl
-from concurrent.futures import TimeoutError as _FuturesTimeout
 import sys as _sys
 import os as _os
 
@@ -66,7 +65,6 @@ if not globals().get("__package__"):
 # FAZ-EK: URL normalizasyon -> core/url_utils.py'e taşındı
 # noinspection PyProtectedMember
 from websecure.core.url_utils import _detect_final_url_and_scheme_robust
-from websecure.core.concurrency import ContextThreadPoolExecutor
 
 
 def _session_priming(session, base_url, cfg):
@@ -340,28 +338,6 @@ def _build_auth_ctx(session: requests.Session, cfg: dict) -> dict | None:
 # import ediyordu — kopuk mantık.)
 
 
-# --- Parametre imza filtresi yardımcıları — websecure.core.utils'ten al ---
-try:
-    from websecure.core.utils import (
-        sig_params as _sig_params_util,
-        kw_filter as _kw_filter_util,
-    )
-
-    def _sig_params(fn):
-        return _sig_params_util(fn)
-
-    def _kw_filter(fn, **kw):
-        return _kw_filter_util(fn, **kw)
-
-except (ImportError, AttributeError):
-    def _sig_params(fn) -> set:
-        return set(inspect.signature(fn).parameters.keys()) if callable(fn) else set()
-
-    def _kw_filter(fn, **kw):
-        ps = _sig_params(fn)
-        return {k: v for k, v in kw.items() if k in ps}
-
-
 # Not: _passive_js_analyze kaldırıldı — hiç çağrılmayan ölü yardımcıydı.
 # JS anahtar/secret taraması crawler.harvest_js_keys() ve passive_recon/js_analyzer
 # scanner'ları tarafından yapılır.
@@ -374,42 +350,6 @@ from websecure.core.egress import (
     _enforce_egress_policy,
     _egress_health_check,
 )
-
-
-def _safe_call(func, *args, call_timeout: float | None = None, **kwargs):
-    """Bir fonksiyonu ayrı bir thread'de, isteğe bağlı zaman aşımıyla çalıştırır.
-
-    Dönüş: (ok: bool, result_or_error). Zaman aşımında ("timeout") veya istisnada
-    (hata mesajı) ok=False döner.
-
-    Not: Eskiden `with ThreadPoolExecutor() as ex:` kullanılıyordu; context manager
-    çıkışta shutdown(wait=True) çağırdığı için zaman aşımı dönüşü bile takılan görev
-    bitene kadar BLOKLANIYORDU — yani call_timeout fiilen etkisizdi. Artık executor
-    elle yönetiliyor ve zaman aşımında shutdown(wait=False) ile çağıran serbest bırakılıyor
-    (yetim thread arka planda en iyi çabayla biter).
-    """
-    if not callable(func):
-        return False, "not_callable"
-
-    ex = ContextThreadPoolExecutor(max_workers=1)
-    fut = ex.submit(func, *args, **kwargs)
-    try:
-        if call_timeout is None or call_timeout <= 0:
-            exc = fut.exception()  # görev bitene kadar bloklar
-        else:
-            try:
-                exc = fut.exception(timeout=call_timeout)
-            except _FuturesTimeout:
-                fut.cancel()
-                ex.shutdown(wait=False)  # çağırana bloklamadan dön
-                return False, "timeout"
-        if exc is not None:
-            return False, str(exc)
-        return True, fut.result()
-    finally:
-        # Görev bittiyse temiz kapat; bitmediyse (timeout dışı erken dönüşlerde)
-        # yine bloklamadan kapat.
-        ex.shutdown(wait=False)
 
 
 def _normalize_webdriver_cfg(cfg: dict) -> dict:
@@ -1446,7 +1386,6 @@ def _run_scan_phases(
     print(
         # yazılan dosyalar ve webhook sonucunu içerir
         f"[i] Üretilen dosyalar: {json.dumps(written, ensure_ascii=False)}")
-
 
 
 if __name__ == "__main__":

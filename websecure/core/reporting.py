@@ -280,7 +280,6 @@ def finalize_reports(ctx: dict, cfg: dict) -> dict:
         out_dir = raw_out # Fallback to relative CWD
 
 
-
     results = {}
     if isinstance(ctx, dict):
         r = ctx.get("results")
@@ -1680,7 +1679,6 @@ def build_summary(results: Dict[str, Any], proofs_index: Dict[str, Any]) -> Dict
     }
 
 
-
 # -------------------- CVSS/CWE Enrichment --------------------
 _CVSS_DEFAULTS = {
     "critical": 9.0, "high": 7.5, "medium": 5.0, "low": 3.1
@@ -2105,8 +2103,6 @@ def _write_evidence_bundle(results: Dict, out_dir: str) -> Optional[str]:
 # -------------------- SARIF / JUnit / Delta yardımcıları --------------------
 
 
-
-
 def _diff_findings(base: Dict, cur: Dict) -> Dict:
     def _key(x: Dict) -> str:
         return f"{x.get('type')}|{x.get('url')}|{x.get('param')}|{x.get('location')}"
@@ -2152,10 +2148,7 @@ def flush(session=None, cfg: Dict | None = None, results: Dict | None = None) ->
     return out or {}
 
 
-
 # perform_reporting_and_integration kaldırıldı — perform_reporting() direkt kullanılır
-
-
 
 
 # -------------------- Integrations & CI --------------------
@@ -2556,7 +2549,6 @@ def to_junit(results: Dict, suite_name: str = "websec") -> str:
     return "\n".join(parts)
 
 
-
 # -------- Auth-Gap yardımcıları --------
 
 def _summarize_auth_gap(results: Dict[str, Any]) -> Dict[str, Any]:
@@ -2633,7 +2625,6 @@ def counters_snapshot() -> Dict[str, int]:
 
 def get_counters() -> Dict[str, int]:
     return counters_snapshot()
-
 
 
 def _gen_curl_for_finding(it: Dict) -> str:
@@ -2757,7 +2748,6 @@ def _render_exploit_playbook(items: List[Dict]) -> str:
 
 
 # Fallback: if not wired above, enrich overview via direct call from caller.
-
 
 
 # ===================== E-FAZI RAPORLAMA (Dil & Yapı) =====================
@@ -3253,21 +3243,6 @@ def render_e_phase_markdown_report(results: Dict) -> str:
 
 
 # --- Phase logging helpers (no try/except) ---
-def _phase_rec(results: dict, name: str, status: str, reason: str | None = None, duration_ms: int | None = None) -> None:
-    if not isinstance(results, dict):
-        return
-    rec = {"name": str(name), "status": str(status)}
-    if reason:
-        rec["reason"] = str(reason)
-    if duration_ms is not None:
-        try:
-            rec["duration_ms"] = int(duration_ms)
-        except (ValueError, TypeError) as exc:
-            # avoid try/except in user code; this is reporting module internal
-            log_warn(f"[reporting] duration_ms cast failed for {duration_ms!r}: {exc!r}")
-    results.setdefault("phase_runs", []).append(rec)
-    if callable(globals().get("add_result")):
-        add_result("phase", rec)
 
 
 def _render_skipped_summary(items: list[dict]) -> str:
@@ -3295,7 +3270,6 @@ def export_sarif(results: dict, out_path: str) -> None:
     _gen_export_sarif(results, out_path)
 
 
-
 # ===========================================================================
 # CVSS scoring -> websecure/core/cvss.py'e taşındı
 from websecure.core.cvss import score_findings
@@ -3303,7 +3277,6 @@ from websecure.core.cvss import score_findings
 # ===========================================================================
 # HTML Dashboard -> websecure/reporters/html_dashboard.py'e taşındı
 from websecure.reporters.html_dashboard import render_html_dashboard
-
 
 
 # ===========================================================================

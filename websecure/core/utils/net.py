@@ -361,30 +361,6 @@ def is_static_asset(url: str) -> bool:
     )
     return path.endswith(exts)
 
-def run_content_discovery(url, cfg, results, timeout=900, debug=False, call_timeout=900.0):
-    """
-    Legacy wrapper for main.py compatibility.
-    Redirects to flow_runner.run_discovery_extended with a context object.
-    """
-    try:
-        from websecure.core.phases import run_discovery_extended
-        from websecure.core.http import hardened_session # Need session
-        
-        # Emulate context
-        class Ctx: pass
-        ctx = Ctx()
-        ctx.url = url
-        ctx.target = url
-        ctx.config = cfg
-        ctx.results = results
-        ctx.debug = debug
-        # Create a temporary session if needed, although discovery usually needs a pre-configured one.
-        # But here we just create a fresh one to avoid errors.
-        ctx.session = hardened_session()
-        
-        run_discovery_extended(ctx)
-    except Exception as e:
-        _logger.warning(f"[run_content_discovery] Wrapper error: {e!r}")
 
 def validate_url(url: str) -> Tuple[bool, Optional[str], Optional[str]]:
     try:

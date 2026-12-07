@@ -16,7 +16,6 @@ from typing import Callable
 from typing import Dict
 from typing import List
 from typing import Optional
-from urllib.parse import urlparse
 from websecure.core.reporting import add_result
 from websecure.core.utils import _ws_maybe_import_any
 
@@ -131,9 +130,6 @@ def _merge_results(ctx: Any, res: Any) -> None:
         else:
             ctx_results[key] = val
 
-def _host_from_url(u: str) -> str:
-    try_netloc = urlparse(u or "").netloc
-    return (try_netloc.split(":")[0] or "").lower()
 
 # ---------------------------------------------------------------------------
 # KEŞİF SONUÇ BİRLEŞTİRME — tek, kilitli, sıra-koruyan yol (2026-12-06)
