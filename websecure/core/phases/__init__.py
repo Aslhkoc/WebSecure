@@ -5696,6 +5696,23 @@ def _seed_parameterized_endpoints(ctx) -> None:
         _logger.info("[seed] No additional endpoints found via probing")
 
 
+def _ep_signature(u: str) -> tuple:
+    """Saldırı-yüzeyi imzası: (host, sayısal-segmentleri normalize edilmiş path,
+    param-İSİM seti). WordPress/WooCommerce'te `?add_to_wishlist=<id>&_wpnonce=<n>`
+    linki her ürün/kategori/sayfalama varyantında tekrarlanır; farklı id/nonce
+    farklı string olduğundan birebir set() dedup AYNI handler'ı binlerce ayrı hedef
+    sayar (neuneon: 6207 wishlist URL'i, 2385 hedef, ~5 saat). İmza enjeksiyon
+    fuzzing açısından eşdeğer uçları birleştirir: param DEĞERİ değil param İSMİ test
+    edilir, sayısal path segmentleri (/product/123) normalize edilir."""
+    try:
+        pr = urlparse(u)
+    except ValueError:
+        return (u, (), ())
+    segs = tuple("#" if s.isdigit() else s for s in (pr.path or "/").split("/"))
+    names = tuple(sorted(n for n, _ in parse_qsl(pr.query, keep_blank_values=True)))
+    return (pr.netloc, segs, names)
+
+
 def _prioritize_urls(urls: List[str]) -> List[str]:
     """
     Sorts URLs by 'interest' level for offensive scanning.
@@ -5733,10 +5750,23 @@ def _prioritize_urls(urls: List[str]) -> List[str]:
 
         return s
 
-    # DETERMİNİSTİK: sorted(set(...)) eşit puanlıları PYTHONHASHSEED'e göre
-    # rastgele sıralıyordu → [:40] kesimi koşudan koşuya FARKLI uçları seçiyordu.
-    # Geliş sırası korunarak tekilleştir; eşitlikte URL ile kararlı sırala.
-    uniq = [u for u in dict.fromkeys(urls) if isinstance(u, str) and u]
+    # DETERMİNİSTİK + SALDIRI-YÜZEYİ DEDUP: birebir-string set() yetmez —
+    # WordPress/WooCommerce'te `?add_to_wishlist=<id>&_wpnonce=<n>` linki her
+    # ürün/kategori/sayfalama varyantında tekrarlanır → AYNI handler binlerce ayrı
+    # hedef sayılır (neuneon: 6207 URL → 2385 hedef, ~5 saat). _ep_signature aynı
+    # (host, sayısal-normalize path, param-İSİM) imzasını birleştirir: param DEĞERİ
+    # değil param İSMİ fuzz'lanır. Her imzadan GELİŞ sırasındaki ilk temsilci tutulur
+    # (PYTHONHASHSEED'den bağımsız deterministik); eşit puanda URL ile kararlı sırala.
+    _seen_sig: set = set()
+    uniq: List[str] = []
+    for u in urls:
+        if not (isinstance(u, str) and u):
+            continue
+        sig = _ep_signature(u)
+        if sig in _seen_sig:
+            continue
+        _seen_sig.add(sig)
+        uniq.append(u)
     return sorted(uniq, key=lambda u: (-_score(u), u))
 
 
