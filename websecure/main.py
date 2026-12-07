@@ -247,7 +247,6 @@ from websecure.core.reporting import (
     redact_sensitive,
 )
 from websecure.scanners.graphql import run as _gql_run
-from websecure.scanners.ssrf_xxe import scan as ssrf_xxe_scan
 from websecure.core.oast import OASTClient, run_oast_on_target
 from websecure.core.flows import run_business_logic_flows, run_idempotency_checks
 from websecure.core.bl_concurrency import run_race_conditions
@@ -1356,30 +1355,6 @@ def _run_scan_phases(
     if _n_static > 0:
         _logger.info(f"[fuzz] {_n_static} statik asset enjeksiyon listesinden elendi "
                      f"({len(_inj_endpoints)} enjekte edilebilir hedef)")
-
-    print("[•] SSRF/XXE sezgisel kontroller…")
-    t = mark("ssrf_xxe")
-    if callable(globals().get("ssrf_xxe_scan")):
-        # B1 FIX: ssrf_xxe_scan = run_ssrf_xxe_scan(ctx, oast_cfg=None, **kwargs).
-        # `ctx` ZORUNLU positional ve scanner session/endpoints/results/config'i
-        # ctx'ten okur. Eskiden kw'de ctx YOKTU → _kw_filter yalnız `oast_cfg`'yi
-        # eşliyor, çağrı run_ssrf_xxe_scan(oast_cfg=...) oluyordu → her seferinde
-        # "missing 1 required positional argument: 'ctx'" ile çöküyordu (ssrf_xxe
-        # fazı 0.0s — hiç çalışmadı). ctx'i kw'ye ekle; eski imza için pozisyonel
-        # ctx fallback'i de düzeltildi (önceki fallback session'ı ctx sanıyordu).
-        kw = dict(ctx=ctx, session=session, endpoints=_inj_endpoints[:40], oast_cfg=oast_cfg,
-                  results=results, debug=debug, auth_ctx=auth_ctx)
-        fk = _kw_filter(ssrf_xxe_scan, **kw)
-        if "ctx" not in fk:
-            ok_ssrf, res_ssrf = _safe_call(ssrf_xxe_scan, ctx, oast_cfg, call_timeout=900.0)
-        else:
-            ok_ssrf, res_ssrf = _safe_call(ssrf_xxe_scan, **fk, call_timeout=900.0)
-        if not ok_ssrf and callable(globals().get("add_result")):
-            add_result("errors", {"stage": "ssrf_xxe", "error": str(res_ssrf)})
-    else:
-        if callable(globals().get("add_result")):
-            add_result("errors", {"stage": "ssrf_xxe", "error": "module_missing"})
-    mark("ssrf_xxe", t)
 
     gql_eps = [u for u in endpoints if isinstance(u, str) and ("/graphql" in u.lower())]
     gql_cfg = (cfg.get("graphql") or {})
