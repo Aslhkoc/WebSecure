@@ -67,9 +67,6 @@ def get_spoof_headers() -> Dict[str, str]:
         "X-Forwarded-Host": "localhost"
     }
 
-def _randomize_header_case(header: str) -> str:
-    """Randomly changes case of header characters."""
-    return "".join(c.upper() if random.random() > 0.5 else c.lower() for c in header)
 
 def _generate_junk_header() -> tuple[str, str]:
     """Generates a random junk header."""
@@ -918,19 +915,6 @@ class CurlCffiDriver:
             proxies = {"https": proxy_url, "http": proxy_url} if proxy_url else {}
             self._session.proxies = proxies
 
-    def update_profile(self, profile: str) -> None:
-        """TLS profilini değiştirir — yeni oturum oluşturur."""
-        self.profile = profile
-        old_headers = dict(self._session.headers) if self._session else {}
-        impersonate = _resolve_profile(profile)
-        proxies = {"https": self.proxy_url, "http": self.proxy_url} if self.proxy_url else None
-        self._session = _CffiSession(
-            impersonate=impersonate,
-            verify=self.verify,
-            proxies=proxies,
-        )
-        self._session.headers.update(old_headers)
-        _logger.debug(f"[TLSDriver] Profil güncellendi: {impersonate}")
 
     # ------------------------------------------------------------------
     def request_once(self, method: str, url: str, **kw) -> CffiResponse:
@@ -1162,10 +1146,6 @@ class ProxyEntry:
         p = urlparse(self.url)
         return p.scheme.lower()
 
-    @property
-    def is_socks(self) -> bool:
-        return self.scheme.startswith("socks")
-
 
 @dataclass
 class _StickySlot:
@@ -1374,13 +1354,6 @@ class ResidentialProxyPool:
                     f"({entry.consecutive_failures} hata): {entry.url[:40]}"
                 )
 
-    def reenable_all(self) -> None:
-        """Tüm proxy'leri yeniden etkinleştirir (hata sayaçlarını sıfırlar)."""
-        with self._lock:
-            for e in self._entries:
-                e.consecutive_failures = 0
-                e.disabled = False
-        _logger.info("[ProxyPool] Tüm proxy'ler yeniden etkinleştirildi.")
 
     # ------------------------------------------------------------------
     # Sağlık kontrolü
@@ -1733,16 +1706,6 @@ class EgressManager:
                 return True
         except OSError:
             return False
-
-    def proxy_pool_stats(self) -> dict:
-        if self._pool:
-            return self._pool.stats()
-        return {"total": 0, "active": 0, "disabled": 0}
-
-    def health_check_pool(self, **kwargs) -> dict:
-        if self._pool:
-            return self._pool.health_check_all(**kwargs)
-        return {}
 
 
 # ---------------------------------------------------------------------------
@@ -2302,9 +2265,6 @@ class WAFBypassMLScorer:
         ranked = self.rank_strategies(candidates)
         return ranked[0] if ranked else candidates[0]
 
-    def top_n(self, strategies: List[str], n: int = 3) -> List[str]:
-        """Return top N strategies by score."""
-        return self.rank_strategies(strategies)[:n]
 
     def summary(self) -> Dict[str, Any]:
         """Return scoring summary for diagnostics."""

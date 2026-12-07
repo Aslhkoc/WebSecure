@@ -394,10 +394,6 @@ class ScanSession:
         if self._hook:
             self._hook.on_module_done(module)
 
-    def save_now(self) -> None:
-        """Anında checkpoint kaydet."""
-        if self._checkpoint:
-            self._checkpoint.save(force=True)
 
     def add_finding(self, key: str, finding: Any) -> None:
         """Bulgu ekle ve checkpoint'e yaz."""

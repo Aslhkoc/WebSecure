@@ -267,9 +267,6 @@ _COMMON_UPLOAD_PATHS = [
 ]
 
 
-def _generate_boundary() -> str:
-    return "".join(random.choices(string.ascii_letters + string.digits, k=30))
-
 
 def _looks_like_upload_form(html: str) -> bool:
     if not html:

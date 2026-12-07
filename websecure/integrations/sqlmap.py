@@ -94,13 +94,6 @@ class SQLMapClient:
             logger.debug(f"SQLMap API error ({path}): {e}")
             return {}
 
-    def new_task(self) -> Optional[str]:
-        """Creates a new task ID."""
-        r = self._req("GET", "/task/new")
-        if r.get("success"):
-            self.task_id = r.get("taskid")
-            return self.task_id
-        return None
 
     def start_scan(self, url: str, options: Dict[str, Any] = None) -> bool:
         """Starts a scan on the current task ID."""
@@ -128,20 +121,6 @@ class SQLMapClient:
         r = self._req("GET", f"/scan/{self.task_id}/data")
         return r.get("data", [])
 
-    def get_log(self) -> list:
-        """Retrieves scan logs."""
-        if not self.task_id:
-            return []
-        r = self._req("GET", f"/scan/{self.task_id}/log")
-        return r.get("log", [])
-
-    def delete_task(self) -> bool:
-        """Clean up."""
-        if not self.task_id:
-            return True
-        r = self._req("GET", f"/task/{self.task_id}/delete")
-        self.task_id = None
-        return bool(r.get("success"))
 
     @staticmethod
     def is_alive(api_url="http://127.0.0.1:8775") -> bool:

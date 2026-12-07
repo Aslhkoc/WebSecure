@@ -28,7 +28,7 @@ import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse as _urlparse
 
 logger = logging.getLogger(__name__)
@@ -237,28 +237,6 @@ class FPLearner:
         )
         return rule
 
-    def unmark_false_positive(self, finding: Dict[str, Any]) -> bool:
-        """FP işaretini kaldır."""
-        url_pattern = self._make_url_pattern(finding.get("url", ""))
-        title_pattern = re.escape(finding.get("title", "")[:80])
-        sev = finding.get("severity", "")
-        tool = finding.get("tool", "")
-        # fingerprint() ile aynı format: "|" ayırıcı
-        key = f"{title_pattern}|{url_pattern}|{sev}|{tool}"
-        rule_fp = hashlib.sha256(key.encode()).hexdigest()[:16]
-
-        rule = None
-        with self._lock:
-            rule = self._rules.get(rule_fp)
-            if rule:
-                rule.confirm_count = max(0, rule.confirm_count - 1)
-                rule.confidence = self._bayesian_update(
-                    rule.confidence, rule.confirm_count, decay=True
-                )
-                if rule.confirm_count == 0:
-                    rule.active = False
-        self._save()
-        return rule is not None
 
     # ------------------------------------------------------------------
     # Filtreleme
@@ -322,29 +300,6 @@ class FPLearner:
 
         return clean
 
-    def is_false_positive(
-        self,
-        finding: Dict[str, Any],
-        tenant_id: Optional[str] = None,
-    ) -> Tuple[bool, Optional[FPRule]]:
-        """
-        Tek bir bulgunun FP olup olmadığını kontrol et.
-
-        Döndürür
-        --------
-        (is_fp: bool, matching_rule: Optional[FPRule])
-        """
-        with self._lock:
-            active_rules = [
-                r for r in self._rules.values()
-                if r.active and r.confirm_count >= _MIN_CONFIRMATIONS
-                and (tenant_id is None or r.tenant_id is None or r.tenant_id == tenant_id)
-            ]
-
-        for rule in active_rules:
-            if rule.matches(finding):
-                return True, rule
-        return False, None
 
     # ------------------------------------------------------------------
     # Kural yönetimi
@@ -364,17 +319,6 @@ class FPLearner:
         rules.sort(key=lambda r: r.confidence, reverse=True)
         return rules
 
-    def delete_rule(self, rule_id: str) -> bool:
-        to_del = None
-        with self._lock:
-            for fp, rule in self._rules.items():
-                if rule.id == rule_id:
-                    to_del = fp
-                    break
-            if to_del:
-                del self._rules[to_del]
-        self._save()
-        return to_del is not None
 
     def stats(self) -> Dict[str, Any]:
         with self._lock:

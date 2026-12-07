@@ -69,12 +69,6 @@ _logger = logging.getLogger(__name__)
 _DEFAULT_TIMEOUT_MS = 200
 _current_timeout_ms = _DEFAULT_TIMEOUT_MS
 
-def get_default_timeout_ms() -> int:
-    return int(_current_timeout_ms)
-
-def set_default_timeout_ms(ms: int) -> None:
-    global _current_timeout_ms
-    _current_timeout_ms = max(1, int(ms)) if ms > 0 else _DEFAULT_TIMEOUT_MS
 
 def _run_with_timeout(fn, timeout_ms: Optional[int] = None):
     ms = timeout_ms if timeout_ms is not None else _current_timeout_ms
@@ -96,11 +90,6 @@ def _run_with_timeout(fn, timeout_ms: Optional[int] = None):
         else:
             return fut.result()
 
-def safe_compile(pattern: str, flags: int = 0) -> re.Pattern:
-    # Basic linting
-    if re.search(r"\.\{10,}", pattern):
-        _logger.warning("Potential ReDoS pattern detected: large repetition")
-    return re.compile(pattern, flags)
 
 def safe_search(pattern: str, string: str, flags: int = 0, timeout_ms: int = None):
     return _run_with_timeout(lambda: re.search(pattern, string, flags), timeout_ms)
@@ -342,9 +331,6 @@ def _unicode_bypass(s: str) -> str:
 def _cmd_obfuscate(s: str) -> str:
     # Basic command obfuscation for Linux/Unix
     # cat /etc/passwd -> c'at' /e'tc'/p'asswd'
-    def _quote_char(m):
-        c = m.group(0)
-        return f"'{c}'" if random.random() < 0.3 else c
     
     # Don't quote special shell chars heavily
     specials = "|&; $`\\\"'"

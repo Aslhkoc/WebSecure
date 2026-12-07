@@ -2436,12 +2436,6 @@ RULE_REGISTRY_DEFAULTS = {
 }
 
 
-def _rule_ns(cfg: dict | None) -> str:
-    rep = (cfg or {}).get("reporting") if isinstance(cfg, dict) else None
-    sar = rep.get("sarif") if isinstance(rep, dict) else None
-    ns = sar.get("rule_namespace") if isinstance(sar, dict) else None
-    return ns if isinstance(ns, str) and ns.strip() else "websecure"
-
 
 def _diff_findings(base: Dict, cur: Dict) -> Dict:
     def _key(x: Dict) -> str:
@@ -2907,16 +2901,6 @@ def attach_oast_evidence(result: dict, events):
 
 
 # -------- Auth-Gap yardımcıları --------
-def _path_bucket(u: str) -> str:
-    from urllib.parse import urlparse
-
-    s = (u or "")
-    path = urlparse(s).path or "/"
-
-    # İlk segmenti al ("/foo/bar" -> "/foo", "foo" -> "/")
-    seg = path.split("/", 2)[1] if "/" in path[1:] else ""
-    return "/" + (seg or "")
-
 
 def _summarize_auth_gap(results: Dict[str, Any]) -> Dict[str, Any]:
     items: List[Dict[str, Any]] = list(results.get("auth_gap") or [])
@@ -2993,33 +2977,6 @@ def counters_snapshot() -> Dict[str, int]:
 def get_counters() -> Dict[str, int]:
     return counters_snapshot()
 
-
-def _build_type_counts(items: List[Dict]) -> Dict[str, Dict[str, int]]:
-    by_type: Dict[str, Dict[str, int]] = {}
-    for it in (items or []):
-        t = str(it.get("type") or "GEN").upper()
-        s = _norm_sev_tr(it.get("severity"))
-        d = by_type.setdefault(t, {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Info": 0})
-        d[s] = d.get(s, 0) + 1
-    return by_type
-
-
-def _gen_mermaid_pie(title: str, data: Dict[str, int]) -> str:
-    total = 0
-    for v in data.values():
-        sv = str(v).strip()
-        total += int(sv) if (sv and sv.lstrip("+-").isdigit()) else 0
-    if total <= 0:
-        return "> (Grafik için yeterli veri yok)"
-
-    lines = ["```mermaid", "pie title " + title]
-    for k, v in data.items():
-        sv = str(v).strip()
-        iv = int(sv) if (sv and sv.lstrip("+-").isdigit()) else 0
-        if iv:
-            lines.append(f'  "{k}" : {iv}')
-    lines.append("```")
-    return "\n".join(lines)
 
 
 def _gen_curl_for_finding(it: Dict) -> str:
@@ -3144,26 +3101,6 @@ def _render_exploit_playbook(items: List[Dict]) -> str:
 
 # Fallback: if not wired above, enrich overview via direct call from caller.
 
-
-def add_egress_health(result: dict, sections: dict | None = None, md: list | None = None) -> None:
-    # Kovaya ekle
-    add_result('egress_health', result)
-    # İsteğe bağlı render: sections/md sağlanırsa tablo satırlarını üret
-    if sections is None or md is None:
-        return
-    eh = sections.get('egress_health') or {}
-    obs = list((eh.get('observations') or [])) if isinstance(eh, dict) else []
-    if not obs:
-        return
-    md.append("## Egress Health")
-    md.append("| Endpoint | Status | IP |")
-    md.append("|-|-|-|")
-    for it in obs:
-        ep = str((it or {}).get('endpoint') or '')
-        st = str((it or {}).get('code') or '')
-        ip = str((it or {}).get('ip') or '')
-        md.append(f"| {ep} | {st} | {ip} |")
-    md.append("")
 
 
 # ===================== E-FAZI RAPORLAMA (Dil & Yapı) =====================
@@ -4108,15 +4045,6 @@ class VulnerabilityTrendAnalyzer:
                 else "SABIT"
             ),
         }
-
-    def multi_scan_trend(self, scans: List[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-        """Compare consecutive scan pairs. Returns list of compare results."""
-        results = []
-        for i in range(1, len(scans)):
-            comparison = self.compare(scans[i - 1], scans[i])
-            comparison["scan_index"] = i
-            results.append(comparison)
-        return results
 
 
 # ---------------------------------------------------------------------------

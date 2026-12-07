@@ -139,17 +139,6 @@ class BaseNotifier(ABC):
         """Send notification for a single finding. Returns True on success."""
         ...
 
-    def send_batch(self, findings: List[Dict[str, Any]]) -> int:
-        """Send all findings. Returns count of successful sends."""
-        ok = 0
-        for f in findings:
-            try:
-                if self.send(f):
-                    ok += 1
-            except Exception as e:
-                _logger.debug(f"[{self.__class__.__name__}] batch send error: {e}")
-        return ok
-
 
 # ---------------------------------------------------------------------------
 # JIRANotifier
@@ -494,15 +483,6 @@ class NotificationDispatcher:
             for name, ok in self.notify(finding).items():
                 totals[name] = totals.get(name, 0) + (1 if ok else 0)
         return totals
-
-    def add_notifier(self, notifier: BaseNotifier) -> None:
-        """Register a custom notifier (SOLID/OCP)."""
-        self._notifiers.append(notifier)
-
-    @classmethod
-    def from_config_dict(cls, cfg_dict: Dict[str, Any]) -> "NotificationDispatcher":
-        """Build dispatcher from raw config dict."""
-        return cls(NotificationConfig.from_dict(cfg_dict))
 
 
 __all__ = [

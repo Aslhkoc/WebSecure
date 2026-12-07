@@ -20,7 +20,6 @@ SOLID:
 from __future__ import annotations
 
 import logging
-import statistics
 import threading
 import time
 from collections import deque
@@ -74,11 +73,6 @@ class RateMetrics:
         with self._lock:
             self._samples.append(ResponseSample(elapsed_s, status_code, waf_blocked=waf_blocked))
 
-    def mean_elapsed(self) -> float:
-        with self._lock:
-            if not self._samples:
-                return 0.0
-            return statistics.mean(s.elapsed_s for s in self._samples)
 
     def p90_elapsed(self) -> float:
         with self._lock:

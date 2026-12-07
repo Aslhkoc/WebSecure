@@ -246,12 +246,6 @@ class WebhookDispatcher:
         logger.info(f"[Webhook] Endpoint eklendi: {url}")
         return self
 
-    def add_callback(
-        self, fn: Callable[[WebhookEvent, bool], None]
-    ) -> "WebhookDispatcher":
-        """Gönderim sonrası çağrılacak callback ekle."""
-        self._callbacks.append(fn)
-        return self
 
     # ------------------------------------------------------------------
     # Lifecycle

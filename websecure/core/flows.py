@@ -104,11 +104,6 @@ def _as_dict(v: Any) -> Dict[str, Any]:
     """
     return v if isinstance(v, dict) else {}
 
-def _merge_headers(base: Dict[str, str], add: Dict[str, str]) -> Dict[str,str]:
-    h = dict(base or {})
-    for k, v in _as_dict(add).items():
-        h[str(k)] = str(v)
-    return h
 
 # ================== Modern Koşucu ==================
 # faz6: eski run_business_logic_flows_legacy + yalnız onun kullandığı _apply_extractors

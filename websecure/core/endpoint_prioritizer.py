@@ -257,14 +257,6 @@ class EndpointPrioritizer:
             high_value_params=high_val_params,
         )
 
-    def filter_high_priority(
-        self,
-        endpoints: List[PrioritizedEndpoint],
-        *,
-        min_score: float = 0.30,
-    ) -> List[PrioritizedEndpoint]:
-        """Return only endpoints above the minimum priority score."""
-        return [e for e in endpoints if e.priority_score >= min_score]
 
     def group_by_priority(
         self,

@@ -75,9 +75,6 @@ class DashboardState:
         with self._lock:
             return list(self._findings)
 
-    def clear_findings(self) -> None:
-        with self._lock:
-            self._findings.clear()
 
     # ------------------------------------------------------------------
     # Logs

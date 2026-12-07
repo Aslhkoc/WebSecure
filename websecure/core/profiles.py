@@ -117,10 +117,6 @@ class AdaptiveMetrics:
     def is_slow_target(self) -> bool:
         return self.avg_response_ms > 2000
 
-    @property
-    def is_waf_protected(self) -> bool:
-        return self.waf_detected or self.block_rate > 0.1
-
 
 # ---------------------------------------------------------------------------
 # ScanProfile — Soyut Taban Sinifi
@@ -196,12 +192,6 @@ class ScanProfile(ABC):
     def _set_filter(self, cfg: dict, min_severity: str) -> None:
         cfg.setdefault("filter", {})["min_severity"] = min_severity
 
-    def _set_tools(self, cfg: dict, *,
-                   sqlmap: bool = True, nuclei: bool = True,
-                   nmap: bool = True, ffuf: bool = True) -> None:
-        for tool, enabled in [("_sqlmap", sqlmap), ("_nuclei", nuclei),
-                               ("_nmap", nmap), ("_ffuf", ffuf)]:
-            cfg.setdefault(tool, {})["enabled"] = enabled
 
     def _mark_profile(self, cfg: dict) -> None:
         cfg.setdefault("settings", {})["scan_profile"] = self.NAME
@@ -893,8 +883,6 @@ class ProfileLoader:
                 _logger.warning(f"[ProfileLoader] {path.name} yuklenemedi: {exc!r}")
         return profiles
 
-    def load_file(self, path: str) -> Optional[CustomProfile]:
-        return self._load_file(Path(path))
 
     def _load_file(self, path: Path) -> Optional[CustomProfile]:
         try:
@@ -1157,16 +1145,6 @@ class AdaptiveProfileEngine:
         }
         return cfg
 
-    def recommend_profile(self, metrics: AdaptiveMetrics) -> str:
-        """Metriklere gore en uygun profil adini oner."""
-        if metrics.waf_detected and metrics.avg_response_ms > 1000:
-            return "stealth"
-        if metrics.waf_detected:
-            return "bug_bounty"
-        if metrics.avg_response_ms < 200:
-            return "aggressive"
-        return "stealth"
-
 
 # ---------------------------------------------------------------------------
 # ProfileRegistry — Singleton Kayit Defteri
@@ -1215,8 +1193,6 @@ class ProfileRegistry:
     def list(self) -> List[str]:
         return sorted(self._profiles.keys())
 
-    def list_metadata(self) -> List[ProfileMetadata]:
-        return [p.metadata() for p in self._profiles.values()]
 
     def apply(self, name: str, cfg: dict) -> dict:
         """Profil adina gore cfg'yi uygula. Profil bulunamazsa cfg degismez."""

@@ -239,19 +239,6 @@ class BrowserCrawler:
             pass
         return base
 
-    def crawl_sync(self, base_url: str) -> BrowserCrawlResult:
-        """Synchronous wrapper for use in non-async contexts."""
-        if not _PLAYWRIGHT_AVAILABLE:
-            _logger.warning("[BrowserCrawler] Playwright unavailable, returning empty result")
-            return BrowserCrawlResult(endpoints=[base_url])
-        loop = asyncio.new_event_loop()
-        try:
-            return loop.run_until_complete(self.crawl(base_url))
-        except Exception as e:
-            _logger.error(f"[BrowserCrawler] Crawl failed: {e}")
-            return BrowserCrawlResult(endpoints=[base_url])
-        finally:
-            loop.close()
 
     async def crawl(self, base_url: str) -> BrowserCrawlResult:
         """Main async crawl entry point."""

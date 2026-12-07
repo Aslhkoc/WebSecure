@@ -361,12 +361,6 @@ class HttpxWrapper(ToolIntegration):
                 except OSError:
                     pass
 
-    def probe_single(self, url: str, **kwargs) -> Optional[ProbeResult]:
-        """Tek URL prob et, ProbeResult döndür."""
-        result = self.probe_bulk([url], **kwargs)
-        if result.extra.get("probe_results"):
-            return ProbeResult(**result.extra["probe_results"][0])
-        return None
 
     # ------------------------------------------------------------------ #
     # Komut oluşturma

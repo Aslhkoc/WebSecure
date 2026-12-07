@@ -39,8 +39,6 @@ def _emit_egress_degraded(feature: str, reason: str, details: dict | None = None
 
 
 
-def set_phase(name: str):
-    HTTP_METRICS["phase"] = name
 
 def is_open(host: str, port: int, timeout: float = 0.4) -> bool:
     try:
@@ -1548,31 +1546,6 @@ def _trend_per_minute(stamps: list[float]) -> float:
     per_s = len(stamps) / span
     return per_s * 60.0
 
-def phase_end(name: str, *, write_result: bool = True) -> dict:
-    nm = str(name)
-    st = _PHASE_STATS.get(nm) or {"start_ts": time.time(), "req": 0, "bytes": 0, "403_timestamps": [], "429_timestamps": [], "lat_hist": {k:0 for k in HTTP_LATENCY_HIST.keys()}}
-    dur = max(0.001, time.time() - st["start_ts"])
-    rps = st["req"] / dur
-    forb_pm = _trend_per_minute(st["403_timestamps"])
-    rl_pm = _trend_per_minute(st["429_timestamps"])
-    summary = {
-        "phase": nm,
-        "duration_s": round(dur, 3),
-        "requests": int(st["req"]),
-        "forbidden_ratio": round((len(st.get("403_timestamps", [])) / st["req"]) if st["req"] else 0.0, 4),
-        "rps": round(rps, 2),
-        "bytes": int(st["bytes"]),
-        "latency_histogram": dict(st["lat_hist"]),
-        "p50_ms": int(_percentile_from_hist(st["lat_hist"], 0.5)),
-        "p90_ms": int(_percentile_from_hist(st["lat_hist"], 0.9)),
-        "trend_403_per_min": round(forb_pm, 2),
-        "trend_429_per_min": round(rl_pm, 2),
-        "counters": {"2xx": int(HTTP_METRICS.get("2xx",0)), "403": int(HTTP_METRICS.get("403",0)), "429": int(HTTP_METRICS.get("429",0))},
-    }
-    if write_result and callable(globals().get("add_result")):
-        add_result("phase_metrics", summary)
-    # do not reset globals here; phase_begin will reset per-phase state on next phase
-    return summary
 
 def record_timing_ms(ms: int, status: int, *, content_bytes: int = 0) -> None:
     label = _bucket_label(int(ms))
@@ -1615,9 +1588,6 @@ def get_http_metrics() -> dict:
         "phases": {k: dict(v) for k,v in _PHASE_STATS.items()},
         "status_locations": status_locations,
     }
-
-def set_trace_id(trace_id: str | None) -> None:
-    _TRACE_CTX.set(trace_id)
 
 
 def get_trace_id() -> str | None:
@@ -2460,9 +2430,6 @@ class HttpClient:
     # Kolaycı
     def head(self, url: str, **kw) -> UnifiedResponse:
         return self.request("HEAD", url, **kw)
-
-    def get_http_version(self, resp: UnifiedResponse) -> str:
-        return resp.http_version
 
 
 # Tekil istemci (singleton)

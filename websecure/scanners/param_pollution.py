@@ -208,9 +208,6 @@ class QueryStringHPPProber(BaseScanner):
             q = urlencode(base_params + [safe_pair] + extra_params)
             return urlunparse(parsed._replace(query=q))
 
-        def _url_replace(new_params: List[Tuple[str, str]]) -> str:
-            q = urlencode(base_params + new_params)
-            return urlunparse(parsed._replace(query=q))
 
         variants: List[Tuple[str, str]] = [
             # Classic duplicate — last value wins on some backends

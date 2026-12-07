@@ -136,13 +136,6 @@ class TrendResult:
     max_score: float = 100.0
     avg_score: float = 100.0
 
-    @property
-    def is_improving(self) -> bool:
-        return self.direction == "improving"
-
-    @property
-    def is_degrading(self) -> bool:
-        return self.direction == "degrading"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -238,20 +231,6 @@ class ScoreCalculator:
             tenant_id=tenant_id,
         )
 
-    def calculate_from_severity_counts(
-        self,
-        scan_id: str,
-        target: str,
-        counts: Dict[str, int],
-        project_id: Optional[str] = None,
-        tenant_id: Optional[str] = None,
-    ) -> ScoreSnapshot:
-        """Doğrudan severity sayılarından hesapla."""
-        findings = []
-        for sev, cnt in counts.items():
-            findings.extend([{"severity": sev}] * cnt)
-        return self.calculate(scan_id, target, findings, project_id, tenant_id)
-
 
 # ---------------------------------------------------------------------------
 # ScoreTracker
@@ -316,13 +295,6 @@ class ScoreTracker:
         )
         return snapshot
 
-    def record_snapshot(self, snapshot: ScoreSnapshot) -> ScoreSnapshot:
-        """Hazır snapshot'ı kaydet (dış hesaplama)."""
-        with self._lock:
-            self._history.append(snapshot)
-        self._save()
-        self._db_record(snapshot)
-        return snapshot
 
     # ------------------------------------------------------------------
     # Sorgulama
@@ -394,10 +366,6 @@ class ScoreTracker:
             return None
         return round(snaps[-1].score - snaps[-2].score, 2)
 
-    def all_targets(self) -> List[str]:
-        """Skor geçmişi olan tüm hedefler."""
-        with self._lock:
-            return list({s.target for s in self._history})
 
     def stats(self) -> Dict[str, Any]:
         """Genel istatistikler."""

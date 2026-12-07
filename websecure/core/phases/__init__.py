@@ -200,15 +200,6 @@ def _report_phase_error(_phase: str, _where: str, _err: BaseException) -> None:
 
 
 
-def _importable(mod: str):
-    try:
-        import importlib.util as _iul
-        return _iul.find_spec(mod) is not None
-    except _BOUNDARY_EXC as e:
-        _logger.error('phase error [phases]', exc_info=True)
-        _report_phase_error('phases', 'phases.py', e)
-        return False
-
 
 # =============================================================================
 # TECH DETECTION ENGINE
@@ -1117,15 +1108,6 @@ def _host_from_url(u: str) -> str:
 
 # ----------------------------- Kritik hata işaretleme (no try/except) -----------------------------
 
-def set_critical_error(ctx: Any, reason: str) -> None:
-    if not hasattr(ctx, "shared") or not isinstance(ctx.shared, dict):
-        setattr(ctx, "shared", {})
-    ctx.shared["critical_error"] = reason or True
-    add_result("errors", {"stage": "critical", "reason": reason})
-
-def clear_critical_error(ctx: Any) -> None:
-    if hasattr(ctx, "shared") and isinstance(ctx.shared, dict):
-        ctx.shared.pop("critical_error", None)
 
 # ----------------------------- Faz çalıştırma izolasyonu (no try/except) -----------------------------
 
@@ -7522,13 +7504,6 @@ def _safe_call_runner(_fn, session=None, base_url=None, config=None, logger=None
 # --- Qualified import helpers (no try/except, no lazy hacks) ---
 _PKG_ROOT = (__package__.split('.')[0] if __package__ else 'websecure')  # expected 'websecure'
 
-def _qualify(name: str) -> str:
-    # Map 'core.xxx' to 'websecure.core.xxx' inside the package
-    if name.startswith(f"{_PKG_ROOT}."):
-        return name
-    if name.startswith("core."):
-        return f"{_PKG_ROOT}.{name}"
-    return name
 
 # _opt_import ve _resolve_module yukarıda tanımlı (satır 367 ve 379) — duplicate kaldırıldı
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]  # .../<root>
@@ -7551,14 +7526,6 @@ def _flush_report() -> None:
     if _reporting and hasattr(_reporting, "flush"):
         _reporting.flush()
 
-
-def _get_or_create_session(sess: Any):
-    """session nesnesi varsa döner, yoksa hardened_session oluşturur."""
-    if sess is not None:
-        return sess
-    if _requests is None:
-        raise RuntimeError("requests modülü bulunamadı; oturum gerekli.")
-    return hardened_session({})
 
 
 # ---------------------- Authenticated akışı arayıcı ----------------------
@@ -7597,10 +7564,6 @@ def _resolve_auth_runner():
                 return lambda session, base_url, config, logger: _safe_call_runner(fn, session, base_url, config, logger)
     return None
 
-
-def incremental_targets(all_links: list[str], previous: list[str] | None = None) -> list[str]:
-    prev = set(previous or [])
-    return [u for u in (all_links or []) if u not in prev]
 
 
 # HProfilePolicy + HProfileManager + hpm_* -> extracted to websecure.core.phases._hprofile (imported at top)
@@ -7856,13 +7819,6 @@ class _ExtendedRunnerConfig(RunnerConfig):
     on_error: ErrorPolicy = "continue"   # continue | skip | stop | ask
     cancel_on_sigint: bool = True
 
-def _cfg_extend(cfg: RunnerConfig, ctx: ScanContext) -> _ExtendedRunnerConfig:
-    rcfg = ((getattr(ctx, "config", {}) or {}).get("runner") or {})
-    return _ExtendedRunnerConfig(
-        **cfg.__dict__,
-        on_error=str(rcfg.get("on_error","continue")).lower(),
-        cancel_on_sigint=bool(rcfg.get("cancel_on_sigint", True)),
-    )
 import threading
 
 def _install_cancel_hook(enabled: bool):

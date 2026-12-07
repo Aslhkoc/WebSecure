@@ -28,13 +28,6 @@ from websecure.core.reporting import add_result
 _logger = None  # lazy — avoids circular import on early load
 
 
-def _get_logger():
-    global _logger
-    if _logger is None:
-        import logging
-        _logger = logging.getLogger(__name__)
-    return _logger
-
 
 # ---------------------------------------------------------------------------
 # Policy dataclass

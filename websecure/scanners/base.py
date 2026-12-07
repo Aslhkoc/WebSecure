@@ -586,15 +586,6 @@ class BaseScanner:
     # FAZ 2.3 — Baseline response fetch (replaces duplicated baseline logic)
     # ------------------------------------------------------------------
 
-    def get_cache_stats(self) -> dict:
-        """Return baseline cache statistics."""
-        with self._baseline_cache_lock:
-            size = len(self._baseline_cache)
-        return {
-            "hits": self._cache_hits,
-            "misses": self._cache_misses,
-            "size": size,
-        }
 
     def fetch_baseline(
         self,

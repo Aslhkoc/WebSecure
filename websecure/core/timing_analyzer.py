@@ -52,9 +52,6 @@ class TimingBaseline:
     k_factor: float            # auto-tuned sigma multiplier
     timestamp: float = field(default_factory=time.time)
 
-    def is_jittery(self) -> bool:
-        """High-stdev host — needs tighter cross-validation."""
-        return self.stdev_s > 0.5
 
     def cv(self) -> float:
         """Coefficient of variation: stdev / mean."""
@@ -74,14 +71,6 @@ class TimingResult:
     confirmed: bool
     confidence: float                 # 0.0 – 1.0
     evidence: str
-
-    @property
-    def mean_probe_time(self) -> float:
-        return statistics.mean(self.probe_times) if self.probe_times else 0.0
-
-    @property
-    def mean_benign_time(self) -> float:
-        return statistics.mean(self.benign_interleave_times) if self.benign_interleave_times else 0.0
 
 
 # ---------------------------------------------------------------------------

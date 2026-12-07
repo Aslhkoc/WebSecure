@@ -143,11 +143,6 @@ class TechProfile:
     ssti_engines: List[str] = field(default_factory=list)     # ["jinja2", "twig", ...]
     xss_contexts: List[str] = field(default_factory=list)     # ["html", "attr", "script"]
 
-    def has_tech(self, *techs: str) -> bool:
-        for t in techs:
-            if any(t.lower() in k.lower() for k in self.technologies):
-                return True
-        return False
 
     def top_technologies(self, n: int = 5) -> List[str]:
         return sorted(self.technologies, key=lambda t: self.technologies[t], reverse=True)[:n]

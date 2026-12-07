@@ -1228,9 +1228,6 @@ class JWTParts:
     def payload(self) -> Dict[str, Any]:
         return _json_loads_or_empty(_safe_b64url_decode(self.payload_raw))
 
-    def as_compact(self) -> str:
-        return ".".join([self.header_raw, self.payload_raw, self.signature_raw])
-
 
 def parse_bearer_jwt_from_session(session) -> Optional[JWTParts]:
     """Session.Authorization içinden JWT ayıkla (Bearer <token>)."""
@@ -1438,9 +1435,6 @@ class RequestPlan:
     label: str
     headers: Dict[str, str]
     body: Any  # dict veya list (batch)
-
-    def as_tuple(self) -> Tuple[str, Dict[str, str], Any]:
-        return self.label, self.headers, self.body
 
 
 def build_authz_diff_matrix(session, base_endpoint_headers: Optional[Dict[str, str]] = None,

@@ -330,24 +330,6 @@ class PluginMarketplace:
         logger.info(f"[Marketplace] Kuruldu: {meta.name} v{meta.version}")
         return meta
 
-    def install_local(self, plugin_dir: Path) -> Optional[PluginMeta]:
-        """Yerel dizinden plugin kur (symlink veya kopyala)."""
-        if not plugin_dir.is_dir():
-            logger.error(f"[Marketplace] Dizin bulunamadı: {plugin_dir}")
-            return None
-
-        dest = self._plugin_dir / plugin_dir.name
-        if not dest.exists():
-            shutil.copytree(str(plugin_dir), str(dest))
-
-        meta = PluginLoader.load_meta(dest)
-        if not meta:
-            meta = PluginMeta(name=plugin_dir.name, path=str(dest), source="local")
-
-        with self._lock:
-            self._registry[meta.name] = meta
-        self._save_registry()
-        return meta
 
     # ------------------------------------------------------------------
     # Yönetim
@@ -371,18 +353,6 @@ class PluginMarketplace:
             self._save_registry()
         return meta is not None
 
-    def uninstall(self, plugin_name: str) -> bool:
-        with self._lock:
-            meta = self._registry.pop(plugin_name, None)
-        if meta and meta.path:
-            dest = Path(meta.path)
-            if dest.exists():
-                shutil.rmtree(str(dest), ignore_errors=True)
-        # Önbellekten kaldır
-        with self._lock:
-            self._instances.pop(plugin_name, None)
-        self._save_registry()
-        return meta is not None
 
     def list_plugins(
         self,

@@ -36,7 +36,7 @@ import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from websecure.core import paths as _paths
 
@@ -733,9 +733,6 @@ class PayloadMutationEngine:
 
         return all_payloads[:total_limit] if total_limit else all_payloads
 
-    def available_strategies(self) -> List[str]:
-        return [s.name for s in self.strategies]
-
 
 # ============================================================================
 # 4. Payload Scorer — Bayesian başarı geçmişi tabanlı sıralama
@@ -821,38 +818,6 @@ class PayloadScorer:
         result = [p for p, _ in scored]
         return result[:top_k] if top_k else result
 
-    def top_payloads(
-        self,
-        category: str,
-        limit: int = 20,
-        min_score: float = 0.6,
-    ) -> List[Tuple[str, float]]:
-        """
-        Belirli kategori için en yüksek skorlu payload'ları döndür.
-
-        Döndürür
-        --------
-        List[Tuple[str, float]] — (payload_hash, score) çiftleri.
-        Ham payload saklanmaz; key = sha256(payload)[:16].
-        """
-        cat_key_prefix = f"{category}:"
-        results: List[Tuple[str, float]] = []
-
-        for key, entry in self._db.items():
-            if not key.startswith(cat_key_prefix):
-                continue
-            t = entry.get("t", 0)
-            if t < _SCORE_MIN_TRIALS:
-                continue
-            s = entry.get("s", 0.0)
-            sc = (s + self._ALPHA) / (t + self._ALPHA + self._BETA)
-            if sc >= min_score:
-                # key = "category:payload_hash" — payload'ı restore edemeyiz
-                # Bu yüzden sadece hash'i döndürüyoruz
-                results.append((key[len(cat_key_prefix):], sc))
-
-        results.sort(key=lambda x: x[1], reverse=True)
-        return results[:limit]
 
     # ------------------------------------------------------------------
     # Kalıcılık
@@ -1088,26 +1053,6 @@ class CVEPayloadMap:
             result.append(cve_id)
         return sorted(result)
 
-    def get_all_for_category(
-        self,
-        category: str,
-        callback_url: str = "{{CALLBACK}}",
-    ) -> Dict[str, List[str]]:
-        """
-        Belirli kategori için tüm CVE payload'larını döndür.
-
-        Döndürür
-        --------
-        Dict[str, List[str]] — {cve_id: payloads}
-        """
-        result: Dict[str, List[str]] = {}
-        for cve_id, info in self._map.items():
-            if info.get("category") == category:
-                payloads = self.get_payloads(cve_id, callback_url)
-                if payloads:
-                    result[cve_id] = payloads
-        return result
-
 
 # ============================================================================
 # 6. Encoding Variant Generator
@@ -1272,53 +1217,6 @@ class WordlistUpdater:
         self.base_dir = base_dir or (_DATA_DIR / "wordlists_ext")
         self.timeout = timeout
 
-    def update_all(
-        self,
-        sources: Optional[List[str]] = None,
-        dry_run: bool = False,
-    ) -> Dict[str, Dict[str, Any]]:
-        """
-        Tüm (veya seçili) kaynak listesini güncelle.
-
-        Parametreler
-        ------------
-        sources : None -> tüm kaynaklar; list -> sadece bu kaynaklar
-        dry_run : True -> sadece rapor ver, dosya değiştirme
-
-        Döndürür
-        --------
-        Dict[str, Dict] — {source_name: {action, status, message}}
-        """
-        report: Dict[str, Dict[str, Any]] = {}
-        names = sources or list(self._BUILTIN_SOURCES.keys())
-
-        for name in names:
-            src = self._BUILTIN_SOURCES.get(name)
-            if src is None:
-                report[name] = {"action": "skip", "status": "unknown_source"}
-                continue
-
-            target_dir = self.base_dir / src["target"]
-            if dry_run:
-                exists = target_dir.exists()
-                report[name] = {
-                    "action": "dry_run",
-                    "status": "exists" if exists else "missing",
-                    "path": str(target_dir),
-                }
-                continue
-
-            report[name] = self._update_source(name, src, target_dir)
-
-        return report
-
-    def update_source(self, source_name: str) -> Dict[str, Any]:
-        """Tek bir kaynağı güncelle."""
-        src = self._BUILTIN_SOURCES.get(source_name)
-        if src is None:
-            return {"status": "error", "message": f"Bilinmeyen kaynak: {source_name}"}
-        target_dir = self.base_dir / src["target"]
-        return self._update_source(source_name, src, target_dir)
 
     def _update_source(
         self, name: str, src: Dict[str, str], target_dir: Path

@@ -116,31 +116,6 @@ class ScanTask:
             return self.priority < other.priority
         return self.created_at < other.created_at  # FIFO tie-breaking
 
-    @classmethod
-    def from_module(
-        cls,
-        fn: Callable,
-        module: str,
-        url: str = "",
-        param: str = "",
-        *,
-        args: Tuple = (),
-        kwargs: Optional[Dict] = None,
-        description: str = "",
-    ) -> "ScanTask":
-        prio = _MODULE_PRIORITY.get(module, TaskPriority.MEDIUM)
-        return cls(
-            priority=int(prio),
-            created_at=time.monotonic(),
-            fn=fn,
-            args=args,
-            kwargs=dict(kwargs) if kwargs else {},
-            task_id=_make_task_id(module, url, param),
-            module=module,
-            url=url,
-            param=param,
-            description=description or f"{module}:{url}",
-        )
 
     def run(self) -> Any:
         return self.fn(*self.args, **self.kwargs)
@@ -206,17 +181,6 @@ class PriorityTaskQueue:
             self._not_empty.notify_all()
         return task
 
-    def put_many(self, tasks: Iterable[ScanTask]) -> int:
-        """Birden fazla görevi verimli biçimde ekle."""
-        count = 0
-        with self._not_empty:
-            for t in tasks:
-                heapq.heappush(self._heap, t)
-                self._total_in += 1
-                count += 1
-            if count:
-                self._not_empty.notify_all()
-        return count
 
     def qsize(self) -> int:
         with self._lock:
@@ -299,16 +263,6 @@ class ScanDeduplicator:
             self._misses += 1
         return True
 
-    def mark_seen(self, module: str, url: str, param: str = "", category: str = "") -> None:
-        """Kombinasyonu görüldü olarak işaretle (is_new() çağrısı olmadan)."""
-        fp = self.fingerprint(module, url, param, category)
-        with self._lock:
-            if fp not in self._seen:
-                if self._max_entries > 0 and len(self._seen) >= self._max_entries:
-                    old = self._order.popleft()
-                    self._seen.discard(old)
-                self._seen.add(fp)
-                self._order.append(fp)
 
     def reset(self) -> None:
         with self._lock:
@@ -362,16 +316,6 @@ class ETACalculator:
             self._completed += 1
             self._last_tick  = time.monotonic()
 
-    def tick_batch(self, count: int, total_duration_s: float) -> None:
-        """Birden fazla görevi aynı anda tamamla."""
-        if count <= 0:
-            return
-        per_task = total_duration_s / count
-        with self._lock:
-            for _ in range(count):
-                self._task_times.append(max(0.0, per_task))
-            self._completed += count
-            self._last_tick  = time.monotonic()
 
     @property
     def avg_task_s(self) -> float:
@@ -775,18 +719,6 @@ class StreamingURLProcessor:
         self._dedup         = dedup
         self._total_yielded = 0
 
-    def stream_file(self, filepath: str) -> Generator[str, None, None]:
-        """Büyük URL listesi dosyasını satır satır generator olarak okur."""
-        try:
-            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    url = line.strip()
-                    if url and not url.startswith("#"):
-                        yield url
-        except FileNotFoundError:
-            _logger.warning(f"[StreamingURL] Dosya bulunamadı: {filepath}")
-        except Exception as exc:
-            _logger.error(f"[StreamingURL] Okuma hatası: {exc!r}")
 
     def batches(
         self,
@@ -855,10 +787,6 @@ class StreamingURLProcessor:
         except Exception as _fix_e:
             _logger.debug(f"[core.concurrency] {type(_fix_e).__name__}: {_fix_e!r}")
         return current
-
-    @property
-    def total_yielded(self) -> int:
-        return self._total_yielded
 
 
 # ---------------------------------------------------------------------------
@@ -1003,18 +931,6 @@ class DistributedScanCoordinator(_BaseCoordinator):
             _logger.error(f"[Coordinator] Enqueue hatası: {exc!r}")
             return False
 
-    def enqueue_many(self, tasks: List[Dict[str, Any]]) -> int:
-        """Birden fazla görevi pipeline ile verimli biçimde ekle."""
-        import json
-        try:
-            pipe = self._redis.pipeline()
-            for task in tasks:
-                pipe.rpush(self._queue_key(), json.dumps(task))
-            pipe.execute()
-            return len(tasks)
-        except Exception as exc:
-            _logger.error(f"[Coordinator] Enqueue_many hatası: {exc!r}")
-            return 0
 
     def dequeue(self, timeout: int = 5) -> Optional[Dict[str, Any]]:
         """Kuyruktan bir görev al (blocking, timeout saniyelik)."""
@@ -1028,11 +944,6 @@ class DistributedScanCoordinator(_BaseCoordinator):
             _logger.error(f"[Coordinator] Dequeue hatası: {exc!r}")
         return None
 
-    def queue_size(self) -> int:
-        try:
-            return self._redis.llen(self._queue_key())
-        except Exception:
-            return 0
 
     # -- Görev kilitleme ------------------------------------------------
 
@@ -1089,26 +1000,9 @@ class DistributedScanCoordinator(_BaseCoordinator):
         except Exception as _fix_e:
             _logger.debug(f"[core.concurrency] {type(_fix_e).__name__}: {_fix_e!r}")
 
-    def active_workers(self) -> Dict[str, float]:
-        """Son 2 dakika içinde heartbeat gönderen worker'ları döner."""
-        try:
-            raw = self._redis.hgetall(self._workers_key())
-            now = time.time()
-            return {
-                wid: float(ts)
-                for wid, ts in raw.items()
-                if now - float(ts) < 120
-            }
-        except Exception:
-            return {}
 
     # -- Meta yönetimi --------------------------------------------------
 
-    def set_meta(self, key: str, value: Any) -> None:
-        try:
-            self._redis.hset(self._meta_key(), key, str(value))
-        except Exception as _fix_e:
-            _logger.debug(f"[core.concurrency] {type(_fix_e).__name__}: {_fix_e!r}")
 
     def get_meta(self, key: str) -> Optional[str]:
         try:

@@ -101,9 +101,6 @@ class ResponseDifferential:
     confidence: float        # 0.0 – 1.0 composite signal strength
     evidence_summary: str
 
-    @property
-    def is_significant(self) -> bool:
-        return self.confidence >= 0.50
 
     @property
     def is_reportable(self) -> bool:

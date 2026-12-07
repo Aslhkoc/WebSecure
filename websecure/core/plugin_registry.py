@@ -10,7 +10,6 @@ import importlib
 import importlib.util
 import logging
 import threading
-from pathlib import Path
 from typing import Dict, List, Optional
 
 _logger = logging.getLogger(__name__)
@@ -41,9 +40,6 @@ class PluginRegistry:
     def list_all(self) -> List[str]:
         return list(self._registry.keys())
 
-    def get_scanners_for_phase(self, phase: str) -> List[type]:
-        names = self._phase_map.get(phase, [])
-        return [self._registry[n] for n in names if n in self._registry]
 
     def discover_entry_points(self) -> int:
         """Discover and load scanners registered via Python entry points."""
@@ -64,38 +60,6 @@ class PluginRegistry:
             _logger.debug(f"[PluginRegistry] Entry point discovery error: {e}")
         return loaded
 
-    def load_from_directory(self, plugin_dir: str) -> int:
-        """
-        Load all .py files from a directory as plugins.
-        Each file must contain a class with 'name' and 'run' attributes.
-        """
-        loaded = 0
-        plugin_path = Path(plugin_dir)
-        if not plugin_path.exists():
-            _logger.warning(f"[PluginRegistry] Plugin directory not found: {plugin_dir}")
-            return 0
-
-        for py_file in plugin_path.glob("*.py"):
-            if py_file.name.startswith("_"):
-                continue
-            try:
-                spec = importlib.util.spec_from_file_location(py_file.stem, py_file)
-                if not spec or not spec.loader:
-                    continue
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                # Find classes that look like scanners
-                for attr_name in dir(module):
-                    attr = getattr(module, attr_name)
-                    if (isinstance(attr, type) and hasattr(attr, "run")
-                            and hasattr(attr, "name") and attr_name != "BaseScanner"):
-                        phase = getattr(attr, "phase", "offensive")
-                        self.register(attr, phase=phase)
-                        loaded += 1
-                        _logger.info(f"[PluginRegistry] Loaded from file: {py_file.name}::{attr_name}")
-            except Exception as e:
-                _logger.warning(f"[PluginRegistry] Error loading {py_file}: {e}")
-        return loaded
 
     def register_builtins(self) -> None:
         """Register all built-in scanners."""

@@ -408,9 +408,6 @@ class RequestContextTracker:
         # Cross-origin: use last visited page
         return self._visited[-1]
 
-    def get_session_age(self) -> float:
-        """Return the number of seconds since the session started."""
-        return time.time() - self._start_time
 
     def get_request_count(self) -> int:
         """Return the total number of requests recorded."""
@@ -591,13 +588,6 @@ class DetectionEvader:
         )
         time.sleep(cooldown)
 
-    def get_current_profile(self) -> BrowserProfile:
-        """Return the currently active BrowserProfile."""
-        return BROWSER_PROFILES[self._current_profile_index]
-
-    def is_in_cooldown(self) -> bool:
-        """Return True if currently in a detection-triggered cooldown."""
-        return time.time() < self._cooldown_until
 
     def _is_captcha(self, body: str) -> bool:
         """Return True if the response body contains captcha indicators."""
@@ -838,25 +828,6 @@ class HumanLikeAdapter:
         if candidates:
             self._browser = random.choice(candidates)
             _logger.info(f"[HumanLikeAdapter] Rotated to browser: '{self._browser.name}'")
-
-    def get_stats(self) -> Dict[str, Any]:
-        """
-        Return operational statistics for monitoring and reporting.
-
-        Returns:
-            Dict with request_count, detection_events, total_sleep_time,
-            session_age_seconds, current_browser, and request_rate.
-        """
-        age = time.time() - self._start_time
-        return {
-            "request_count": self._request_count,
-            "detection_events": self._detection_events,
-            "total_sleep_time_s": round(self._total_sleep_time, 2),
-            "session_age_s": round(age, 2),
-            "current_browser": self._browser.name,
-            "request_rate_per_min": round((self._request_count / max(age, 1)) * 60, 2),
-            "context_visits": self._context.get_request_count(),
-        }
 
 
 # ---------------------------------------------------------------------------

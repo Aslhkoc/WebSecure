@@ -253,14 +253,6 @@ class ToolResult:
     def finding_count(self) -> int:
         return len(self.findings)
 
-    @property
-    def critical_count(self) -> int:
-        return sum(1 for f in self.findings if f.severity == ToolSeverity.CRITICAL)
-
-    @property
-    def high_count(self) -> int:
-        return sum(1 for f in self.findings if f.severity == ToolSeverity.HIGH)
-
 
 # ---------------------------------------------------------------------------
 # Soyut temel sınıf

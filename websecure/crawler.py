@@ -14,7 +14,7 @@ from pathlib import Path
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, List, Optional, Pattern, Set, Tuple
-from urllib.parse import urljoin, urlparse, urldefrag, urlsplit, parse_qs
+from urllib.parse import urljoin, urlparse, urlsplit, parse_qs
 from xml.etree import ElementTree as ET
 
 import socket
@@ -136,10 +136,6 @@ def _should_skip_by_ext(url: str) -> bool:
     path = (urlsplit(url).path or "").lower()
     return any(path.endswith(ext) for ext in _DISALLOWED_EXTS)
 
-def _normalize_href(base: str, href: str) -> str:
-    url = urljoin(base, (href or '').strip())
-    url, _ = urldefrag(url)
-    return url
 
 def _same_host(a: str, b: str) -> bool:
     an = (urlparse(a).netloc or "").lower()

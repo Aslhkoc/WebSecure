@@ -112,8 +112,6 @@ def sign(token: str, secret: str = "") -> Optional[str]:
     if not secret: return None
     return hmac.new(secret.encode(), token.encode(), hashlib.sha256).hexdigest()
 
-def make_token(prefix: str = "ws") -> str:
-    return gen_token(prefix)
 
 def token_url(http_base: str, token: str) -> str:
     hb = (http_base or "").rstrip("/")
@@ -659,8 +657,6 @@ class OASTClient:
         root = self.cfg.root_domain or self.cfg.dns_domain or ""
         return root.strip(".") if root else "oast.example.com"
 
-    def build_url(self, handle=None, tag: str = "") -> str:
-        return token_url(f"https://{self.cfg.root_domain}", gen_token(self.cfg.payload_prefix))
 
     def poll(self, handle) -> dict:
         tokens = handle.get("tokens", []) if isinstance(handle, dict) else list(handle or [])
@@ -849,9 +845,6 @@ def run_oast_on_target(
     return results
 
 # Helper exports for injection
-def _inject_query_param(url, k, v):
-    return replace_query_param(url, k, v)
-
 
 # ============================================================================
 # PERSISTENT OAST POLLING THREAD
@@ -872,10 +865,6 @@ class OASTPollerThread:
         self._lock = threading.Lock()
         self._callbacks_received: List[dict] = []
 
-    def register_token(self, token: str, finding_ref: dict) -> None:
-        """Register an injection token to a finding dict for later correlation."""
-        with self._lock:
-            self._token_map[token] = finding_ref
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -891,8 +880,6 @@ class OASTPollerThread:
             self._thread.join(timeout=timeout)
         _logger.info(f"[OAST] Polling thread stopped. Total callbacks: {len(self._callbacks_received)}")
 
-    def get_verified_count(self) -> int:
-        return len(self._callbacks_received)
 
     def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -1317,15 +1304,6 @@ class OASTCorrelationEngine:
     def correlate_batch(self, events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [f for ev in events for f in [self.correlate_event(ev)] if f]
 
-    def get_unmatched_injections(self, min_age_s: float = 30.0) -> List[Dict[str, Any]]:
-        """Return injections with no callback yet (potential false negatives)."""
-        now = time.time()
-        with self._lock:
-            matched_tokens = {ev["token"] for ev in self._events}
-            return [
-                inj for tok, inj in self._injections.items()
-                if tok not in matched_tokens and (now - inj.get("inject_ts", now)) >= min_age_s
-            ]
 
     def summary(self) -> Dict[str, Any]:
         with self._lock:
@@ -1667,11 +1645,6 @@ class OASTScannerMixin:
         except Exception as _oast_ev_exc:
             _logger.debug(f"[core.oast] OAST kanıt iliştirme atlandı: {_oast_ev_exc!r}")
         return findings
-
-    def oast_summary(self) -> Dict[str, Any]:
-        if self._oast_correlation is None:
-            return {}
-        return self._oast_correlation.summary()
 
 
 # ---------------------------------------------------------------------------

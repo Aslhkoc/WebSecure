@@ -177,12 +177,6 @@ def _ws_import_any(*names: str):
     return None
 
 
-def _ws_import_attr(names, attr: str, default=None):
-    m = _ws_import_any(*names) if isinstance(names, (list, tuple)) else _ws_import_any(names)
-    if m is None:
-        return default
-    return getattr(m, attr, default)
-
 
 def _ws_spec(name: str):
     try:

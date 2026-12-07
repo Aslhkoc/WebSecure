@@ -440,11 +440,3 @@ def cb_reset() -> None:
     get_circuit_breaker().reset()
 
 
-def cb_status() -> dict:
-    """Return a diagnostic snapshot of the global circuit breaker."""
-    return get_circuit_breaker().status()
-
-
-def cb_get_trip_log() -> list[dict]:
-    """Return all OPEN-state trip events for the current scan run."""
-    return get_circuit_breaker().get_trip_log()

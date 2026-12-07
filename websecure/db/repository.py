@@ -181,14 +181,6 @@ class TenantRepository(_BaseRepository):
             c = conn.execute("DELETE FROM tenants WHERE id=?", (tenant_id,))
         return c.rowcount > 0
 
-    def get_or_create_default(self) -> Tenant:
-        """Default tenant al veya oluştur."""
-        with self._db.connection() as conn:
-            row = conn.execute("SELECT * FROM tenants WHERE name='default'").fetchone()
-        if row:
-            return self._row_to_tenant(row)
-        tenant = Tenant(name="default")
-        return self.create(tenant)
 
     @staticmethod
     def _row_to_tenant(row) -> Tenant:
@@ -302,10 +294,6 @@ class ScanRepository(_BaseRepository):
             c = conn.execute("DELETE FROM scans WHERE id=?", (scan_id,))
         return c.rowcount > 0
 
-    def count_by_target(self, target: str) -> int:
-        with self._db.connection() as conn:
-            row = conn.execute("SELECT COUNT(*) FROM scans WHERE target=?", (target,)).fetchone()
-        return row[0] if row else 0
 
     @staticmethod
     def _row_to_scan(row) -> Scan:
@@ -396,13 +384,6 @@ class FindingRepository(_BaseRepository):
             rows = conn.execute(query, params).fetchall()
         return [self._row_to_finding(r) for r in rows]
 
-    def list_by_fingerprint(self, fingerprint: str) -> List[Finding]:
-        with self._db.connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM findings WHERE fingerprint=? ORDER BY created_at DESC",
-                (fingerprint,),
-            ).fetchall()
-        return [self._row_to_finding(r) for r in rows]
 
     def mark_false_positive(self, finding_id: str, is_fp: bool = True) -> bool:
         with self._db.connection() as conn:
@@ -412,27 +393,6 @@ class FindingRepository(_BaseRepository):
             )
         return c.rowcount > 0
 
-    def mark_verified(self, finding_id: str, verified: bool = True) -> bool:
-        with self._db.connection() as conn:
-            c = conn.execute(
-                "UPDATE findings SET verified=? WHERE id=?",
-                (int(verified), finding_id),
-            )
-        return c.rowcount > 0
-
-    def count_by_severity(self, scan_id: str) -> Dict[str, int]:
-        with self._db.connection() as conn:
-            rows = conn.execute(
-                """SELECT severity, COUNT(*) as cnt FROM findings
-                   WHERE scan_id=? AND false_positive=0
-                   GROUP BY severity""",
-                (scan_id,),
-            ).fetchall()
-        counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Info": 0}
-        for row in rows:
-            if row["severity"] in counts:
-                counts[row["severity"]] = row["cnt"]
-        return counts
 
     def search(
         self,
@@ -592,14 +552,6 @@ class ScoreRepository(_BaseRepository):
             rows = conn.execute(query, params).fetchall()
         return [self._row_to_record(r) for r in rows]
 
-    def global_trend(self, tenant_id: str, limit: int = 30) -> List[ScoreRecord]:
-        with self._db.connection() as conn:
-            rows = conn.execute(
-                """SELECT * FROM score_history WHERE tenant_id=?
-                   ORDER BY recorded_at DESC LIMIT ?""",
-                (tenant_id, limit),
-            ).fetchall()
-        return [self._row_to_record(r) for r in rows]
 
     @staticmethod
     def _row_to_record(row) -> ScoreRecord:

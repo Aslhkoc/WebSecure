@@ -1207,9 +1207,6 @@ class NmapWrapper(ToolIntegration):
     # Yardımcı: temp XML temizle
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _rm_temp(path: Optional[str]) -> None:
-        _rm_xml(path)
 
     # ------------------------------------------------------------------
     # Yardımcılar
@@ -1285,10 +1282,6 @@ class NmapWrapper(ToolIntegration):
             "mongodb-info,redis-info"
         )
 
-    @staticmethod
-    def _extract_open_ports(xml_file: str) -> List[int]:
-        """XML dosyasından sadece açık port numaralarını çıkarır (eski compat)."""
-        return NmapParser.extract_open_ports_safe(xml_file)
 
     def quick_web_scan(self, target: str) -> List[Dict[str, Any]]:
         """Web odaklı hızlı tarama — sadece web portları, T4, web scriptleri."""
