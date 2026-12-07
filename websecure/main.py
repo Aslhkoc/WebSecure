@@ -54,7 +54,6 @@ _logger = _logging.getLogger(__name__)
 import requests
 
 # [WS3-ANCHOR] New Module Imports
-from websecure.core import chain_reactor
 if not globals().get("__package__"):
     _pkg_dir = _os.path.dirname(_os.path.abspath(__file__))
     _parent = _os.path.dirname(_pkg_dir)
@@ -1346,15 +1345,6 @@ def _run_scan_phases(
     if _n_static > 0:
         _logger.info(f"[fuzz] {_n_static} statik asset enjeksiyon listesinden elendi "
                      f"({len(_inj_endpoints)} enjekte edilebilir hedef)")
-
-    # 7. Chain Reactor (Detection + Exploitation)
-    if isinstance(results, dict):
-        _logger.info("[ChainReactor] Zincirleme analizi + exploit başlatılıyor…")
-        try:
-            # phase_chain_reactor: detection VE exploitation (credential dump, ATO, RCE)
-            chain_reactor.phase_chain_reactor({"results": results, "session": session})
-        except Exception as e:
-            _logger.error(f"Chain Reactor failed: {e}")
 
     bl_cfg = (cfg.get("business_logic") or {}) if isinstance(cfg, dict) else {}
     if bl_cfg.get("enabled", True):

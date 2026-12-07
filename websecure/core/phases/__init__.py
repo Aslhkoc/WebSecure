@@ -1121,6 +1121,7 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     "verify_and_score":    60,
     "reporting":           60,
     "exploit_orchestrator": 120,
+    "chain_reactor":        120,
 }
 _DEFAULT_PHASE_TIMEOUT = 120  # 2 min default (was 5 min — too long for light scanners)
 
@@ -1257,8 +1258,8 @@ _PHASE_PRIORITY: Dict[str, int] = {
     # Düşük / en son (pasif veya türev)
     "headers_scanner": 35, "session_scanner": 35, "waf_fingerprint": 35,
     "polyglot_probe": 30, "dalfox_verify": 25,
-    # Exploit türev fazı EN SON — tüm scanner bulguları birikmeli
-    "exploit_orchestrator": 15,
+    # Exploit/zincir türev fazları EN SON — tüm scanner bulguları birikmeli
+    "exploit_orchestrator": 15, "chain_reactor": 12,
 }
 _DEFAULT_PHASE_PRIORITY = 50
 
@@ -3428,6 +3429,48 @@ def _runner_exploit_orchestrator(ctx) -> None:
         _report_phase_error("exploit_orchestrator", "phases._runner_exploit_orchestrator", e)
 
 
+def _runner_chain_reactor(ctx) -> None:
+    """Chain Reactor — biriken TÜM bulguları çok-sıçramalı exploit zincirlerine
+    bağlar ve en güçlü zincirleri gerçekten exploit etmeyi dener.
+
+    Eski main.py bloğu bunu YEREL `results` dict'iyle çağırıyordu — oysa bulgular
+    global kovalarda birikir, yerel dict değil → çoğu koşuda "zincirlenecek bulgu
+    yok" ile boşa dönüyordu. Burada global kovalar beslenir.
+    """
+    try:
+        from websecure.core.chain_reactor import phase_chain_reactor  # noqa: PLC0415
+        from websecure.core.reporting import get_global_results  # noqa: PLC0415
+    except ImportError:
+        add_result("meta", {"stage": "chain_reactor", "status": "skipped:module-not-found"})
+        return
+    try:
+        g_res = get_global_results()  # tüm kovalardan bulguları gören anlık kopya
+        cr_ctx: Dict[str, Any] = {"results": g_res, "session": getattr(ctx, "session", None)}
+        phase_chain_reactor(cr_ctx)
+        _cd = g_res.get("chain_detection") or []
+        _cx = g_res.get("chain_exploitation") or []
+        base_url = (getattr(ctx, "url", None) or getattr(ctx, "base_url", None)
+                    or getattr(ctx, "target", None) or "")
+        # chain_detection graftan TÜRETİLEN spekülatif çok-hop zincirleridir
+        # (confidence="Medium", sentetik düğümler): kanıtlanmış exploit DEĞİL. Bunları
+        # Critical bulgu olarak sürmek kanıtsız-severity FP seli üretir (e2e'de 7 FP) ve
+        # gerçek zincir korelasyonunu zaten verify_and_score Correlation Engine yapıyor.
+        # Yalnız bilgi amaçlı meta'ya say; bulgu kovasına GİRMEZ.
+        # chain_exploitation ise kanıt-kapılıdır (ChainExploitRunner yalnız gerçek cred
+        # dump/ATO çıkarınca sonuç döner, aksi halde None) → exploitation kovasına sür.
+        if _cx:
+            add_result("exploitation", {"chain_exploitation": _cx, "total": len(_cx),
+                                        "target": base_url})
+        add_result("meta", {"stage": "chain_reactor",
+                            "chains_detected": len(_cd), "chains_exploited": len(_cx)})
+        if _cd or _cx:
+            _logger.info(f"[phases] Chain Reactor: {len(_cd)} spekülatif zincir (bilgi), "
+                         f"{len(_cx)} kanıtlı exploit")
+    except Exception as e:
+        _logger.warning(f"[phases] Chain Reactor runner error: {e}")
+        _report_phase_error("chain_reactor", "phases._runner_chain_reactor", e)
+
+
 def _runner_human_adapter(ctx) -> None:
     """HumanLike Adapter — tarama oturumunu insan benzeri davranışla sarar."""
     try:
@@ -4232,6 +4275,13 @@ def _offensive_phases(ctx) -> List[Phase]:
             enabled=_flag("exploit_orchestrator", default=True),
             runner=lambda c: _safe(c, lambda: _runner_exploit_orchestrator(c), "exploit_orchestrator"),
             tags=["exploitation", "rce", "post_exploit", "chain"],
+        ),
+        Phase(
+            id="chain_reactor",
+            title="Chain Reactor (Çok-Sıçramalı Zincir + Exploit)",
+            enabled=_flag("chain_reactor", default=True),
+            runner=lambda c: _safe(c, lambda: _runner_chain_reactor(c), "chain_reactor"),
+            tags=["exploitation", "chain", "correlation", "post_exploit"],
         ),
         Phase(
             id="oast_verification",
