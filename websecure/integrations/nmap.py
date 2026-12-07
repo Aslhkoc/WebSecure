@@ -1233,55 +1233,6 @@ class NmapWrapper(ToolIntegration):
         if "-n" not in args:
             args.append("-n")
 
-    @staticmethod
-    def _build_script_list(safe_only: bool = False, windows_safe: bool = False) -> str:
-        """
-        NSE script listesi oluşturur.
-        windows_safe=True → raw socket gerektiren scriptleri (lltd-discovery dahil) hariç tutar.
-        safe_only=True    → sadece bilgi toplama scriptleri (brute/vuln yok).
-        """
-        if windows_safe or safe_only:
-            # Windows veya stealth: discovery kategorisini (lltd-discovery dahil) dışla,
-            # raw socket gerektiren scriptleri dışla, explicit liste kullan.
-            return (
-                "default,auth,version,safe,"
-                "banner,ssl-cert,ssl-enum-ciphers,ssl-date,"
-                "http-title,http-headers,http-methods,http-auth-finder,"
-                "http-server-header,http-robots.txt,http-git,"
-                "http-backup-finder,http-default-accounts,"
-                "ssh-auth-methods,ssh-hostkey,ssh2-enum-algos,"
-                "ftp-anon,ftp-syst,"
-                "smtp-commands,smtp-open-relay,"
-                "smb-security-mode,smb-enum-shares,"
-                "mysql-info,mysql-empty-password,"
-                "ms-sql-info,ms-sql-empty-password,"
-                "rdp-enum-encryption,"
-                "dns-recursion,"
-                "mongodb-info,redis-info"
-            )
-        # Linux/Mac full scan: discovery kategorisi dahil ama lltd-discovery explicit değil
-        # (lltd-discovery sadece Windows hedefler için, Linux'ta safe)
-        return (
-            "default,auth,discovery,version,vuln,exploit,malware,safe,"
-            "banner,ssl-cert,ssl-enum-ciphers,ssl-heartbleed,ssl-dh-params,"
-            "ssl-poodle,ssl-ccs-injection,ssl-date,sslv2,"
-            "http-title,http-headers,http-methods,http-auth-finder,"
-            "http-server-header,http-robots.txt,http-git,http-shellshock,"
-            "http-open-proxy,http-vuln-cve2017-5638,http-vuln-cve2015-1635,"
-            "http-backup-finder,http-default-accounts,"
-            "ssh-auth-methods,ssh-hostkey,ssh2-enum-algos,"
-            "ftp-anon,ftp-bounce,ftp-vsftpd-backdoor,ftp-proftpd-backdoor,"
-            "smtp-commands,smtp-open-relay,smtp-enum-users,"
-            "smb-os-discovery,smb-security-mode,smb-enum-shares,"
-            "smb-vuln-ms17-010,smb-vuln-ms08-067,"
-            "mysql-info,mysql-empty-password,mysql-databases,"
-            "ms-sql-info,ms-sql-empty-password,"
-            "rdp-enum-encryption,rdp-vuln-ms12-020,"
-            "dns-recursion,dns-zone-transfer,dns-brute,"
-            "snmp-info,snmp-sysdescr,"
-            "mongodb-info,redis-info"
-        )
-
 
     def quick_web_scan(self, target: str) -> List[Dict[str, Any]]:
         """Web odaklı hızlı tarama — sadece web portları, T4, web scriptleri."""

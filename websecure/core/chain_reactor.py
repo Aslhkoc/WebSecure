@@ -2710,44 +2710,6 @@ class ChainExploitRunner:
                             urls.append(candidate)
         return list(dict.fromkeys(urls))[:5]
 
-    def _try_login(
-        self,
-        login_url: str,
-        username: Optional[str],
-        password: Optional[str],
-    ) -> bool:
-        """
-        Attempt login with a credential pair.
-
-        Uses multiple common field names to maximise form compatibility.
-        Returns True only when the response gives no failure indicators.
-        """
-        if not username or not password:
-            return False
-
-        fail_indicators = [
-            "invalid", "incorrect", "wrong", "failed", "error", "denied",
-        ]
-        try:
-            r = self.session.post(
-                login_url,
-                data={
-                    "username": username,
-                    "password": password,
-                    "email": username,
-                    "user": username,
-                    "pass": password,
-                },
-                timeout=8,
-                allow_redirects=True,
-            )
-            if r.status_code in (200, 302) and not any(
-                f in r.text.lower() for f in fail_indicators
-            ):
-                return True
-        except Exception as _e:
-            _logger.debug(f"[ChainExploitRunner] Exploit verify request failed: {_e!r}")
-        return False
 
     def get_results(self) -> List[Dict[str, Any]]:
         """Return all successful exploitation results collected so far."""

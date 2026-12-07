@@ -7376,7 +7376,6 @@ def run_business_logic_races(ctx) -> None:
 # ScanContext, ScanMode, run_mode, run, run_many, build_plan delegates
 # ===========================================================================
 import re
-from importlib.util import find_spec
 import asyncio
 import importlib
 from dataclasses import dataclass
@@ -7821,30 +7820,6 @@ class _ExtendedRunnerConfig(RunnerConfig):
 
 import threading
 
-def _install_cancel_hook(enabled: bool):
-    if not enabled:
-        return lambda: None
-
-    # Sadece ana thread ve SIGINT mevcutsa kanca kur.
-    is_main_thread = threading.current_thread() is threading.main_thread()
-    has_sigint = hasattr(signal, "SIGINT") and callable(getattr(signal, "signal", None))
-    if not (is_main_thread and has_sigint):
-        return lambda: None
-
-    cancelled = {"val": False}
-
-    def _mark(_signum, _frame):
-        cancelled["val"] = True  # Yerel bayrak; iptal kontrolünüz ctx tarafında ilerliyor.
-
-    old = signal.getsignal(signal.SIGINT) if hasattr(signal, "getsignal") else None
-    signal.signal(signal.SIGINT, _mark)
-
-    def _restore():
-        if old is not None and is_main_thread and has_sigint:
-            signal.signal(signal.SIGINT, old)
-
-    return _restore
-
 
 _EXPORTS = ("run", "run_many", "run_plan")
 __all__ = [name for name in _EXPORTS if name in globals()]
@@ -7922,66 +7897,8 @@ def run_many(targets, cfg, *, session=None, debug=False, event_cb=None, progress
             progress_cb("end", {"index": idx, "target": t})
     return results
 
-def _dyn_profile_update(stats: dict, current: str) -> str:
-    p = (current or "NORMAL").upper()
-    four = int(stats.get("403",0)) + int(stats.get("429",0))
-    ok = int(stats.get("2xx",0))
-    if four >= 5:
-        if p == "AGGRESSIVE": return "NORMAL"
-        if p == "NORMAL": return "STEALTH"
-    if ok >= 20 and four == 0:
-        if p == "STEALTH": return "NORMAL"
-        if p == "NORMAL": return "AGGRESSIVE"
-    return p
-
-
-def _maybe_adjust_profile(current: str) -> str:
-    pkg = (__package__ or "").strip()
-    candidates = []
-    if pkg:
-        candidates.append(f"{pkg}.http")   # yerel paket
-    candidates.append("core.http")         # proje içi çekirdek
-    candidates.append("http")              # düz ad (legacy)
-
-    http_mod = None
-    for name in candidates:
-        if find_spec(name) is not None:
-            http_mod = importlib.import_module(name)
-            break
-
-    if http_mod is None or not hasattr(http_mod, "get_http_metrics"):
-        log_warn("get_http_metrics yok; profil ayarı değiştirilmedi.")
-        return current
-
-    stats = http_mod.get_http_metrics()    # hata varsa yükselir; saklama yok
-    return _dyn_profile_update(stats, current)
-
-
 
 # -- Compatibility wrapper: accept (plan, ctx) or (plan, ctx, cfg) --
-def run_plan_adapt(*args, _run_plan=None, **kwargs):
-
-    import inspect
-
-    # 1) run_plan hedefini çağrı anında çöz
-    rp = _run_plan if _run_plan is not None else globals().get("run_plan")
-    if rp is None or not callable(rp):
-        raise RuntimeError("run_plan not available in current module scope")
-
-    # 2) Argümanları tek noktadan çıkar
-    plan = kwargs.get("plan", args[0] if len(args) > 0 else None)
-    ctx  = kwargs.get("ctx",  args[1] if len(args) > 1 else None)
-    cfg  = kwargs.get("cfg",  args[2] if len(args) > 2 else getattr(ctx, "config", None))
-
-    # 3) İmzaya göre çağır
-    params = list(inspect.signature(rp).parameters.values())
-    if len(params) >= 3:
-        return rp(plan, ctx, cfg)
-    elif len(params) == 2:
-        return rp(plan, ctx)
-    else:
-        # Olağandışı durum: beklenmeyen imza
-        return rp()
 
 def _ensure_session(ctx):
     from websecure.core.http import build_session

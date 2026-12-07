@@ -193,21 +193,6 @@ class CookieSecurityAnalyzer:
             results.append(self.parse_set_cookie(hval))
         return results
 
-    def analyze_jar(self, cookies: Dict[str, str]) -> List[CookieAuditResult]:
-        """Analyze a flat cookie dict (from requests.cookies). Flags are unknown — marks as missing."""
-        results: List[CookieAuditResult] = []
-        for name, val in cookies.items():
-            r = CookieAuditResult(
-                name=name,
-                value_snippet=str(val)[:32],
-                http_only=False,
-                secure=False,
-                same_site=None,
-            )
-            self._audit(r)
-            results.append(r)
-        return results
-
 
 # ---------------------------------------------------------------------------
 # SessionEntropyAnalyzer

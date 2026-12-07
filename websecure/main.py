@@ -2,7 +2,6 @@
 from __future__ import annotations
 import sys
 import pathlib
-import os
 
 # [CRITICAL] Path patching MUST happen before local imports
 # This ensures running from 'websecure/' subdirectory works in PyCharm/CLI
@@ -62,8 +61,6 @@ except ImportError:
 import logging as _logging
 from urllib.parse import urlparse, urldefrag, parse_qsl
 from time import sleep
-import shutil
-import subprocess
 
 
 from pathlib import Path as _P
@@ -533,93 +530,6 @@ else:
 
 
 # === Dinamik kanonik çözümleyici (core.utils.resolve_canonical_base) ===
-def _get_resolve_canonical_base():
-    # Öncelik: core.utils, sonra kök utils
-    mod_name = None
-    if _ws_spec("websecure.core.utils") is not None:
-        mod_name = "websecure.core.utils"
-    elif _ws_spec("utils") is not None:
-        mod_name = "utils"
-
-    if mod_name is not None:
-        mod = _im.import_module(mod_name)
-        func = getattr(mod, "resolve_canonical_base", None)
-        if callable(func):
-            return func
-
-    # Minimal fallback (modül bulunamazsa en azından erişim deneyelim)
-    # subprocess/shutil modül seviyesinde zaten import edili (üst blok); lokal
-    # redundant importlar kaldırıldı.
-    def _fallback(target, session, timeout=6, try_www=True):
-        t = (target or "").strip()
-        if not t:
-            return None
-
-        if "://" in t:
-            candidates = [t]
-        else:
-            host = t.strip("/")
-            if try_www:
-                candidates = [
-                    f"https://{host}",
-                    f"https://www.{host}",
-                    f"http://{host}",
-                    f"http://www.{host}",
-                ]
-            else:
-                candidates = [f"https://{host}", f"http://{host}"]
-
-        ua = "Mozilla/5.0"
-        sess_headers = getattr(session, "headers", None)
-        if isinstance(sess_headers, dict):
-            ua = (sess_headers.get("User-Agent") or ua) or "Mozilla/5.0"
-        verify = getattr(session, "verify", True)
-
-        curl_bin = shutil.which("curl")
-
-        if curl_bin:
-            def _probe_with_curl(url: str) -> str | None:
-                args = [curl_bin, "-I", "-L", "-sS", "--max-time", str(float(timeout)), "-A", ua, url,
-                        "-w", "%{url_effective} %{http_code}\n", "-o", os.devnull]
-                if isinstance(verify, bool) and verify is False:
-                    args.insert(1, "--insecure")
-                elif isinstance(verify, str) and verify:
-                    args[1:1] = ["--cacert", verify]
-
-                cp = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
-                if cp.returncode == 0:
-                    out = (cp.stdout or "").strip()
-                    if out:
-                        parts = out.split()
-                        if len(parts) >= 2 and parts[-1].isdigit():
-                            code = int(parts[-1])
-                            final = " ".join(parts[:-1])
-                            if 200 <= code < 600:
-                                return final.split("#", 1)[0].rstrip("/")
-                return None
-
-            for url in candidates:
-                ok = _probe_with_curl(url)
-                if ok:
-                    return ok
-            return None
-
-        # curl yoksa, sessiyonla ilerle (istisna yakalama YOK; hata olursa bastırılmaz)
-        get = getattr(session, "get", None)
-        if not callable(get):
-            return None
-
-        req_headers = {"User-Agent": ua}
-        for url in candidates:
-            r = get(url, headers=req_headers, timeout=timeout, allow_redirects=True, verify=verify)
-            sc = getattr(r, "status_code", 0)
-            if 200 <= sc < 600:
-                return r.url.split("#", 1)[0].rstrip("/")
-
-        return None
-
-    return _fallback
-
 
 _scan_spec = _ws_spec("websecure.core.phases")
 if _scan_spec is not None:
@@ -1017,54 +927,6 @@ def _off_profile_allows(cfg: dict, key: str) -> bool:
     allowed_set = deep if prof == "deep" else stealth
     return key in allowed_set
 
-
-def _has_hsts(results: dict) -> bool:
-    """security_headers çıktısından HSTS var mı? (istisnasız, bastırmasız)"""
-
-    def _norm(x) -> str:
-        return (str(x).strip().lower()) if x is not None else ""
-
-    positive = {"mevcut", "present", "enabled", "ok", "yes", "true", "var", "on"}
-
-    if not isinstance(results, dict):
-        return False
-
-    sh = results.get("security_headers")
-    if sh is None:
-        return False
-
-    # Liste biçimi: [{"header": "...", "status": "..."}]
-    if isinstance(sh, (list, tuple)):
-        for it in sh:
-            if isinstance(it, dict):
-                h = _norm(it.get("header"))
-                st_raw = it.get("status")
-                st = _norm(st_raw)
-                if h == "strict-transport-security" and (st in positive or (isinstance(st_raw, bool) and st_raw)):
-                    return True
-            elif isinstance(it, (list, tuple)) and len(it) >= 2:
-                h = _norm(it[0])
-                st_raw = it[1]
-                st = _norm(st_raw)
-                if h == "strict-transport-security" and (st in positive or (isinstance(st_raw, bool) and st_raw)):
-                    return True
-        return False
-
-    # Sözlük biçimi: {"Strict-Transport-Security": "Mevcut"/True/...}
-    if isinstance(sh, dict):
-        val = sh.get("Strict-Transport-Security") or sh.get("strict-transport-security")
-        if val is not None:
-            st = _norm(val)
-            if st in positive or (isinstance(val, bool) and val):
-                return True
-        # Bazı raporlarda {"header": {"status": ...}} şeklinde olabilir
-        node = sh.get("header") if isinstance(sh.get("header"), dict) else None
-        if node and _norm(node.get("name")) == "strict-transport-security":
-            v = node.get("status")
-            return (isinstance(v, bool) and v) or (_norm(v) in positive)
-        return False
-
-    return False
 
 
 # Not: _auth_cov_note ve _public_surface_seeds kaldırıldı — ikisi de hiç çağrılmayan

@@ -29,7 +29,6 @@ import hashlib
 import json
 import logging
 import re
-import subprocess
 import threading
 import urllib.parse
 import urllib.request
@@ -1218,75 +1217,7 @@ class WordlistUpdater:
         self.timeout = timeout
 
 
-    def _update_source(
-        self, name: str, src: Dict[str, str], target_dir: Path
-    ) -> Dict[str, Any]:
-        url = src["url"]
-        src_type = src.get("type", "git")
-        branch = src.get("branch", "master")
 
-        self.base_dir.mkdir(parents=True, exist_ok=True)
-
-        if src_type == "git":
-            return self._git_sync(name, url, target_dir, branch)
-        elif src_type == "http":
-            return self._http_download(name, url, target_dir)
-        else:
-            return {"status": "error", "message": f"Bilinmeyen kaynak tipi: {src_type}"}
-
-    def _git_sync(
-        self, name: str, url: str, target: Path, branch: str
-    ) -> Dict[str, Any]:
-        """Git clone veya pull."""
-        try:
-            if (target / ".git").exists():
-                # Pull
-                proc = subprocess.run(
-                    ["git", "-C", str(target), "pull", "--ff-only", "--depth=1"],
-                    capture_output=True, text=True,
-                    timeout=self.timeout, check=False,
-                )
-                action = "pull"
-            elif not target.exists():
-                # Clone
-                proc = subprocess.run(
-                    ["git", "clone", "--depth=1", "--branch", branch,
-                     url, str(target)],
-                    capture_output=True, text=True,
-                    timeout=self.timeout, check=False,
-                )
-                action = "clone"
-            else:
-                return {
-                    "status": "skip",
-                    "message": f"Dizin mevcut ama git repo değil: {target}",
-                }
-
-            success = proc.returncode == 0
-            return {
-                "action": action,
-                "status": "ok" if success else "error",
-                "message": (proc.stdout or proc.stderr or "")[:300],
-            }
-        except subprocess.TimeoutExpired:
-            return {"action": "git", "status": "timeout", "message": f">{self.timeout}s"}
-        except FileNotFoundError:
-            return {"action": "git", "status": "error", "message": "git binary bulunamadı"}
-        except Exception as exc:
-            return {"action": "git", "status": "error", "message": str(exc)[:200]}
-
-    def _http_download(
-        self, name: str, url: str, target_dir: Path
-    ) -> Dict[str, Any]:
-        """HTTP üzerinden tek dosya indir."""
-        try:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            filename = url.rsplit("/", 1)[-1] or f"{name}.txt"
-            dest = target_dir / filename
-            urllib.request.urlretrieve(url, dest)
-            return {"action": "download", "status": "ok", "path": str(dest)}
-        except Exception as exc:
-            return {"action": "download", "status": "error", "message": str(exc)[:200]}
 
     def status(self) -> Dict[str, Dict[str, Any]]:
         """Tüm kaynakların mevcut durumunu raporla."""

@@ -991,18 +991,6 @@ def _normalize_host(url: str) -> t.Tuple[str, int, str]:
     pt = p.port or (443 if sch == "https" else 80)
     return h, pt, sch
 
-def _parse_dt_openssl(s: str) -> datetime:
-    s = " ".join(s.split())
-    return datetime.strptime(s, "%b %d %H:%M:%S %Y %Z")
-
-def _host_matches_san(host: str, san: t.Iterable[str]) -> bool:
-    host = (host or "").lower()
-    for name in (san or []):
-        n = (name or "").lower()
-        if n.startswith("*."):
-            if host.endswith(n[1:]) and host.count(".") >= n[1:].count("."): return True
-        elif host == n: return True
-    return False
 
 class PySSLCertChecker:
     def __init__(self, session=None):

@@ -366,41 +366,6 @@ class AsyncScanRunner:
     # Kolaylık metodları
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def make_tasks(
-        urls: List[str],
-        method: str = "GET",
-        payloads: Optional[List[str]] = None,
-        headers: Optional[Dict[str, str]] = None,
-        timeout_s: float = 10.0,
-    ) -> List[AsyncScanTask]:
-        """
-        URL listesi + opsiyonel payload'lardan task listesi üret.
-
-        Payload varsa: her URL × her payload kombinasyonu.
-        Payload yoksa: her URL için tek GET görevi.
-        """
-        tasks = []
-        hdrs = headers or {}
-        if payloads:
-            for url in urls:
-                for payload in payloads:
-                    tasks.append(AsyncScanTask(
-                        url=url,
-                        method=method,
-                        payload=payload,
-                        headers=hdrs,
-                        timeout_s=timeout_s,
-                    ))
-        else:
-            for url in urls:
-                tasks.append(AsyncScanTask(
-                    url=url,
-                    method=method,
-                    headers=hdrs,
-                    timeout_s=timeout_s,
-                ))
-        return tasks
 
     def stats(self, results: List[AsyncScanResult]) -> Dict[str, Any]:
         """Sonuç istatistikleri."""

@@ -455,38 +455,6 @@ class AuthMatrixScanner(BaseScanner):
 
         return findings
 
-    def get_matrix_html(self, matrix: Dict) -> str:
-        if not matrix:
-            return "<p>No matrix data</p>"
-
-        all_roles = set()
-        for endpoint_results in matrix.values():
-            all_roles.update(endpoint_results.keys())
-        roles = sorted(all_roles)
-
-        rows = []
-        for endpoint, results in list(matrix.items())[:50]:
-            cells = [f"<td><code>{endpoint[:60]}</code></td>"]
-            for role in roles:
-                r = results.get(role, {})
-                status = r.get("status", "-")
-                meaning = r.get("meaning", "")
-                color = {
-                    "allowed": "#d4edda", "forbidden": "#f8d7da",
-                    "redirect": "#fff3cd", "not_found": "#e2e3e5",
-                    "error": "#f5c6cb",
-                }.get(meaning, "#ffffff")
-                cells.append(f'<td style="background:{color}">{status}</td>')
-            rows.append(f"<tr>{''.join(cells)}</tr>")
-
-        header = "<tr><th>Endpoint</th>" + "".join(f"<th>{r}</th>" for r in roles) + "</tr>"
-        return f"""
-        <table class="table table-sm table-bordered" style="font-size:0.8rem">
-            <thead class="thead-light">{header}</thead>
-            <tbody>{''.join(rows)}</tbody>
-        </table>
-        """
-
 
 def run(target: str, session=None, results=None, debug=False, **kwargs):
     """

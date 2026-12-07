@@ -21,7 +21,7 @@ import base64
 from pathlib import Path
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict, Protocol, runtime_checkable
+from typing import Any, Dict, List, Optional, Set, Tuple, Protocol, runtime_checkable
 from urllib.parse import urlparse, urljoin, parse_qsl
 
 import requests
@@ -98,15 +98,6 @@ def safe_search(pattern: str, string: str, flags: int = 0, timeout_ms: int = Non
 # SECTION 3: ANOMALY DETECTION (formerly detect.py)
 # ============================================================================
 
-class BaselineMeta(TypedDict, total=False):
-    len: int
-    time_samples: List[float]
-    body: str
-
-class CurrentMeta(TypedDict, total=False):
-    len: int
-    time_ms: float
-    body: str
 
 def size_delta(baseline_len: int, current_len: int) -> int:
     return abs(int(current_len) - int(baseline_len))
@@ -147,31 +138,6 @@ def semantic_ratio(a: str, b: str, html_aware: bool = True) -> float:
         return (score + 1.0) / 2.0
     return levenshtein_ratio(a, b)
 
-def anomaly_score(baseline: BaselineMeta, current: CurrentMeta, thresholds: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
-    th = {"size_delta": 1024.0, "time_stddev": 250.0, "lev_ratio": 0.85, "semantic_ratio": 0.80}
-    if thresholds: th.update(thresholds)
-
-    sd = size_delta(baseline.get("len", 0), current.get("len", 0))
-    tsamples = list(baseline.get("time_samples", []))
-    if "time_ms" in current: tsamples.append(float(current["time_ms"]))
-    tsd = time_stddev(tsamples) if tsamples else 0.0
-    
-    a_body, b_body = str(baseline.get("body", "")), str(current.get("body", ""))
-    lev = levenshtein_ratio(a_body, b_body)
-    sem = semantic_ratio(a_body, b_body)
-    
-    sig_size = sd >= float(th["size_delta"])
-    sig_time = tsd >= float(th["time_stddev"])
-    sig_diff = lev <= float(th["lev_ratio"])
-    sig_sem = sem <= float(th["semantic_ratio"])
-    
-    score = (int(sig_size) + int(sig_time) + int(sig_diff) + int(sig_sem)) / 4.0
-    
-    return {
-        "score": score,
-        "signals": {"size": sig_size, "time": sig_time, "diff": sig_diff, "semantic": sig_sem},
-        "metrics": {"size_delta": sd, "time_stddev": tsd, "lev_ratio": lev, "semantic_ratio": sem}
-    }
 
 _SENSITIVE_ACTION_HINTS = (
     "login", "signin", "sign-in", "register", "signup", "sign-up", "auth",

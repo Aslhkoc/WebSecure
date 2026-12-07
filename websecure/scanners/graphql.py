@@ -4,7 +4,7 @@ import json
 import re
 import logging
 from dataclasses import dataclass
-from typing import Dict, Any, List, Optional, Protocol, Tuple, Set
+from typing import Dict, Any, List, Optional, Tuple, Set
 
 from .base import BaseScanner
 
@@ -99,8 +99,6 @@ class Finding:
     latency: Optional[float] = None
     body_hint: Optional[str] = None
 
-class GraphQLProbe(Protocol):
-    def run(self, client: GraphQLClient, url: str) -> List[Finding]: ...
 
 # --- Probes ---
 class IntrospectionProbe:

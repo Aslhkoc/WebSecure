@@ -244,8 +244,6 @@ def scan_tls(url: str, session=None, results=None, debug: bool = False, **kwargs
         "new_findings": findings,
     }
 
-def scan_tls_quick(url):
-    return scan_tls(url)
 
 # Plugin registry compat alias
 run = scan_tls
@@ -258,16 +256,6 @@ run = scan_tls
 
 _tls_logger = logging.getLogger(__name__ + ".adim9")
 
-
-def _tls_socket(host: str, port: int, timeout: int = 8) -> Optional[ssl.SSLSocket]:
-    try:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode    = ssl.CERT_NONE
-        raw = socket.create_connection((host, port), timeout=timeout)
-        return ctx.wrap_socket(raw, server_hostname=host)
-    except Exception:
-        return None
 
 
 def _raw_socket(host: str, port: int, timeout: int = 8) -> Optional[socket.socket]:

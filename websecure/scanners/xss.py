@@ -5,7 +5,7 @@ import re
 import string
 import time
 import uuid
-from typing import Any, Callable, List, Dict, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, List, Dict, Optional, TYPE_CHECKING
 from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 
 import requests as _requests
@@ -467,13 +467,6 @@ class XSSScanner(BaseScanner):
         uid = str(uuid.uuid4())[:4]
         return f"{self.canary_prefix}-{token}-{uid}"
 
-    def _get_baseline(self, url: str, params: dict) -> Tuple[str, int]:
-        """Orijinal parametrelerle baseline response al."""
-        try:
-            r = self.session.get(url, params=params, timeout=10, allow_redirects=True)
-            return r.text, r.status_code
-        except Exception:
-            return "", 0
 
     def _verify_xss_reflection(self, response_text: str, payload: str, context: str) -> Dict:
         """

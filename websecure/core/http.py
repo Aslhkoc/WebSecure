@@ -1491,27 +1491,6 @@ HTTP_LAT_BUCKETS = ((0,50),(50,100),(100,250),(250,500),(500,1000),(1000,None))
 HTTP_LATENCY_HIST: dict[str, int] = {f"{lo}-{hi if hi is not None else '+'}": 0 for (lo,hi) in HTTP_LAT_BUCKETS}
 _PHASE_STATS: dict[str, dict] = {}
 
-def _percentile_from_hist(hist: dict[str,int], p: float) -> int:
-    total = sum(int(v) for v in hist.values())
-    if total <= 0:
-        return 0
-    target = total * p
-    acc = 0
-    def _parse(label: str) -> tuple[int,int|None]:
-        if label.endswith('+'):
-            lo = int(label.split('-',1)[0])
-            return lo, None
-        lo, hi = label.split('-')
-        return int(lo), int(hi)
-    ordered = sorted(hist.items(), key=lambda kv: _parse(kv[0])[0])
-    for lab, cnt in ordered:
-        acc += int(cnt)
-        if acc >= target:
-            lo, hi = _parse(lab)
-            if hi is None:
-                return lo
-            return int((lo + hi) // 2)
-    return 0
 
 def _bucket_label(ms: int) -> str:
     val = int(ms)
@@ -1521,30 +1500,6 @@ def _bucket_label(ms: int) -> str:
         if hi is not None and lo <= val < hi:
             return f"{lo}-{hi}"
     return "unknown"
-
-def phase_begin(name: str) -> None:
-    nm = str(name)
-    set_active_phase(nm)
-    HTTP_METRICS["2xx"] = int(HTTP_METRICS.get("2xx", 0))
-    HTTP_METRICS["403"] = int(HTTP_METRICS.get("403", 0))
-    HTTP_METRICS["429"] = int(HTTP_METRICS.get("429", 0))
-    _PHASE_STATS[nm] = {
-        "start_ts": time.time(),
-        "req": 0,
-        "bytes": 0,
-        "403_timestamps": [],
-        "429_timestamps": [],
-        "lat_hist": {k:0 for k in HTTP_LATENCY_HIST.keys()},
-    }
-
-def _trend_per_minute(stamps: list[float]) -> float:
-    if not stamps:
-        return 0.0
-    first = stamps[0]
-    last = stamps[-1]
-    span = max(1.0, last - first)
-    per_s = len(stamps) / span
-    return per_s * 60.0
 
 
 def record_timing_ms(ms: int, status: int, *, content_bytes: int = 0) -> None:

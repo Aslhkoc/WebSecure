@@ -2598,26 +2598,6 @@ class HTTP2MultiplexingEvasion:
         except Exception as e:
             return {"payload": payload, "status": 0, "body": "", "error": str(e)}
 
-    def probe_waf_with_h2(
-        self, url: str, attack_payloads: List[str], param: str = "q"
-    ) -> Dict[str, Any]:
-        """
-        Convenience: inject attack_payloads into `param` via HTTP/2 multiplexing.
-        Returns summary of blocked vs passed.
-        """
-        payloads = [{"params": {param: p}, "method": "GET"} for p in attack_payloads]
-        results = self.send_multiplexed(url, payloads)
-        blocked = [r for r in results if r.get("status", 0) in (403, 429, 406)]
-        passed = [r for r in results if r.get("status", 0) not in (0, 403, 429, 406)]
-        return {
-            "total": len(results),
-            "blocked": len(blocked),
-            "passed": len(passed),
-            "pass_rate": round(len(passed) / max(len(results), 1), 2),
-            "http2_used": any(r.get("http_version") == "HTTP/2" for r in results),
-            "results": results,
-        }
-
 
 # ===========================================================================
 # WAF FINGERPRINTING + BYPASS SCANNER — Faz D (WAF Bypass Engine)

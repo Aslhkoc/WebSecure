@@ -27,7 +27,7 @@ import statistics
 import threading
 import time
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Set, Tuple
@@ -120,10 +120,6 @@ class ScanTask:
     def run(self) -> Any:
         return self.fn(*self.args, **self.kwargs)
 
-
-def _make_task_id(module: str, url: str, param: str) -> str:
-    key = f"{module}:{url}:{param}"
-    return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------------------
@@ -617,38 +613,6 @@ class AdaptiveThreadPool:
             self._active += 1
         return self._executor.submit(_wrapped)
 
-    def map_tasks(
-        self,
-        tasks: Iterable[ScanTask],
-        stop_on_first: bool = False,
-    ) -> List[Any]:
-        """PriorityTaskQueue'dan gelen görevleri sırayla işler."""
-        futures: Dict[Future, ScanTask] = {}
-        results: List[Any] = []
-
-        for task in tasks:
-            fut = self.submit(
-                task.fn, *task.args,
-                module=task.module, url=task.url, param=task.param,
-                **task.kwargs,
-            )
-            if fut:
-                futures[fut] = task
-
-        for fut in as_completed(futures):
-            try:
-                result = fut.result()
-                if result is not None:
-                    results.append(result)
-                    if stop_on_first:
-                        for f in futures:
-                            f.cancel()
-                        break
-            except Exception as exc:
-                task = futures[fut]
-                _logger.debug(f"[AdaptivePool] Görev hatası {task.task_id}: {exc!r}")
-
-        return results
 
     def _maybe_resize(self) -> None:
         """Executor worker sayısını adaptive controller'a göre ayarla."""

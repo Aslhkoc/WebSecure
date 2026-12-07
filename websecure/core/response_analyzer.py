@@ -571,25 +571,6 @@ class ResponseBehaviorAnalyzer:
 
         return _DifferentialComputer.compute(baseline, resp, payload, elapsed)
 
-    def analyse_post(
-        self,
-        baseline: BaselineCapture,
-        url: str,
-        payload: str,
-        data: Dict[str, str],
-        *,
-        timeout: int = 12,
-    ) -> Optional[ResponseDifferential]:
-        """POST variant of analyse() for form injection."""
-        try:
-            t0 = time.time()
-            resp = self.session.post(url, data=data, timeout=timeout)
-            elapsed = time.time() - t0
-        except Exception as exc:
-            _logger.debug(f"[RBA] POST injected request failed {url}: {exc!r}")
-            return None
-
-        return _DifferentialComputer.compute(baseline, resp, payload, elapsed)
 
     def is_error_reflected(
         self,
@@ -619,32 +600,6 @@ class ResponseBehaviorAnalyzer:
         all_hits = db_hits + fw_hits
         return bool(all_hits), all_hits
 
-    def batch_scan_errors(
-        self,
-        url: str,
-        param: str,
-        payloads: List[str],
-        inject_fn: Any,
-        *,
-        timeout: int = 12,
-    ) -> List[Tuple[str, ResponseDifferential]]:
-        """
-        Run all payloads and return list of (payload, diff) for reportable differentials.
-        Baseline is captured once; payloads are tested sequentially.
-        Uses baseline comparison to eliminate false positives from pages that already
-        contain error text.
-        """
-        baseline = self.capture_baseline(url, param, timeout=timeout)
-        if baseline is None:
-            return []
-
-        results: List[Tuple[str, ResponseDifferential]] = []
-        for payload in payloads:
-            injected = inject_fn(url, param, payload)
-            diff = self.analyse(baseline, injected, payload, timeout=timeout)
-            if diff and diff.is_reportable:
-                results.append((payload, diff))
-        return results
 
     def confidence_label(self, confidence: float) -> str:
         if confidence >= 0.85:

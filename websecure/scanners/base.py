@@ -423,37 +423,6 @@ class BaseScanner:
             lines.append(snippet)
         return "\n".join(lines)
 
-    def verify_finding(
-        self,
-        vuln_type: str,
-        url: str,
-        param: str,
-        payload: str,
-        probe_fn: Callable[[], bool],
-        detection_method: str = "error_based",
-    ) -> bool:
-        """
-        FP-reduction pipeline gate.
-        Re-runs probe_fn N times per detection_method threshold.
-        Returns True if confirmed (safe to report), False if suppressed.
-        Falls back to True when FPR is unavailable so scanners never silently drop findings.
-        """
-        if self._fpr is None:
-            return True
-        v = self._fpr.verify_and_gate(
-            vuln_type=vuln_type,
-            url=url,
-            param=param,
-            payload=payload,
-            probe_fn=probe_fn,
-            detection_method=detection_method,
-        )
-        if not v.is_confirmed:
-            self.logger.debug(
-                f"[FPR] Suppressed {vuln_type} @ {url} param={param} "
-                f"({v.successes}/{v.attempts} confirmations, key={v.finding_key})"
-            )
-        return v.is_confirmed
 
     def _should_skip_param(self, param_name: str, attack_category: str, value: str = "") -> bool:
         """
@@ -471,28 +440,6 @@ class BaseScanner:
         except Exception:
             return False
 
-    def check_anomaly(
-        self,
-        baseline_len: int,
-        baseline_time_ms: float,
-        baseline_body: str,
-        current_len: int,
-        current_time_ms: float,
-        current_body: str,
-    ) -> float:
-        """
-        Anomaly scoring for blind injection detection.
-        Compares response length, timing, and body similarity against baseline.
-        Returns score 0.0–1.0; >0.5 = likely significant response change.
-        """
-        try:
-            from ..core.analysis import anomaly_score
-            return float(anomaly_score(
-                baseline={"len": baseline_len, "time_samples": [baseline_time_ms], "body": baseline_body},
-                current={"len": current_len, "time_ms": current_time_ms, "body": current_body},
-            )["score"])
-        except Exception:
-            return 0.0
 
     # ------------------------------------------------------------------
     # FAZ 2.1 — URL parameter injection (replaces _inject_param duplicates)

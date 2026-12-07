@@ -26,8 +26,6 @@ from __future__ import annotations
 
 import logging
 import os
-import statistics
-import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1029,86 +1027,6 @@ class AdaptiveProfileEngine:
     PROBE_COUNT       = 5    # kac probe isteği atilacak
     PROBE_TIMEOUT     = 10   # saniye
 
-    def probe_target(
-        self,
-        url:     str,
-        session: Any = None,
-    ) -> AdaptiveMetrics:
-        """Hedefe probe istekleri atarak temel metrikleri olcer."""
-        timings:  List[float] = []
-        errors:   int = 0
-        blocks:   int = 0
-
-        probe_session = session
-        if probe_session is None:
-            from websecure.core.http import hardened_session as _hs
-            probe_session = _hs({})
-            probe_session.headers["User-Agent"] = (
-                "Mozilla/5.0 (compatible; WebSecureProbe/1.0)"
-            )
-
-        for _ in range(self.PROBE_COUNT):
-            try:
-                t0 = time.monotonic()
-                resp = probe_session.get(
-                    url, timeout=self.PROBE_TIMEOUT,
-                    allow_redirects=True
-                )
-                elapsed_ms = (time.monotonic() - t0) * 1000
-                timings.append(elapsed_ms)
-                if resp.status_code in (403, 429, 406, 503):
-                    blocks += 1
-            except Exception:
-                errors += 1
-
-        total = self.PROBE_COUNT
-        block_rate = blocks / total
-        error_rate = errors / total
-
-        if not timings:
-            avg_ms = 0.0
-            p95_ms = 0.0
-        else:
-            avg_ms = statistics.mean(timings)
-            sorted_t = sorted(timings)
-            p95_ms = sorted_t[min(int(len(sorted_t) * 0.95), len(sorted_t) - 1)]
-
-        # WAF tespiti (basit: block rate yuksekse WAF var)
-        waf_detected = block_rate > 0.3
-
-        # Onerilen RPS
-        if avg_ms > 3000 or error_rate > 0.5:
-            recommended_rps = 1.0
-            recommended_concurrency = 2
-        elif avg_ms > 1500:
-            recommended_rps = 3.0
-            recommended_concurrency = 5
-        elif avg_ms > 500:
-            recommended_rps = 8.0
-            recommended_concurrency = 10
-        elif waf_detected:
-            recommended_rps = 2.0
-            recommended_concurrency = 3
-        else:
-            recommended_rps = 15.0
-            recommended_concurrency = 20
-
-        metrics = AdaptiveMetrics(
-            avg_response_ms=round(avg_ms, 1),
-            p95_response_ms=round(p95_ms, 1),
-            error_rate=round(error_rate, 3),
-            block_rate=round(block_rate, 3),
-            waf_detected=waf_detected,
-            recommended_rps=recommended_rps,
-            recommended_concurrency=recommended_concurrency,
-        )
-
-        _logger.info(
-            f"[AdaptiveEngine] Probe tamamlandi: avg={avg_ms:.0f}ms, "
-            f"waf={waf_detected}, block_rate={block_rate:.2f}, "
-            f"onerildi: {recommended_rps} RPS / {recommended_concurrency} concurrency"
-        )
-        return metrics
 
     def adjust(self, cfg: dict, metrics: AdaptiveMetrics) -> dict:
         """Metriklere gore cfg parametrelerini canli guncelle."""

@@ -160,9 +160,6 @@ class SQLInjectionScanner(BaseScanner):
         p = payload.upper()
         return any(kw in p for kw in ("SLEEP", "WAITFOR", "PG_SLEEP", "DBMS_PIPE"))
 
-    def _is_union_payload(self, payload: str) -> bool:
-        p = payload.upper()
-        return "UNION" in p and "SELECT" in p
 
     # Max columns to try for UNION-based probing
     _UNION_MAX_COLS = 10
@@ -342,10 +339,6 @@ class SQLInjectionScanner(BaseScanner):
             return None
         return st, len(r.text or "")
 
-    def _get_response_len(self, url: str, param: str, value: str) -> Optional[int]:
-        """Helper: inject `value` for `param` and return response length, or None on error."""
-        s = self._get_response_sample(url, param, value)
-        return s[1] if s else None
 
     def _boolean_blind_test(self, url: str, param: str, value: str) -> Optional[Dict]:
         """
