@@ -302,6 +302,14 @@ def main(argv: Optional[Sequence[str]] = None) -> bool:
     mode.add_argument("--install-hook", action="store_true",
                       help="--gate'i .git/hooks/pre-push kilidi olarak kur")
     args = parser.parse_args(argv)
+    # Windows cp1254 konsolu (ve pre-push hook) kapı çıktısındaki '�' gibi
+    # karakterleri basamayınca kapı UnicodeEncodeError ile ÇÖKÜYORDU (sonuç yerine
+    # traceback) → kodlanamayan karakter '?' olsun, kapı hükmü her zaman yazılsın.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError):
+            pass
     if args.install_hook:
         return install_pre_push_hook()
     if args.gate:
