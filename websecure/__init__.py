@@ -1,10 +1,12 @@
 """
-WebSecure Analysis Framework — v20.0.0
+WebSecure Analysis Framework
 Sektör lideri web güvenlik tarama motoru.
 """
 from __future__ import annotations
 
-__version__ = "20.0.0"
+# SÜRÜMÜN TEK KAYNAĞI (O7): CLI --version, API /health, SARIF tool.version buradan okur.
+# PEP 440 biçimi; git etiketi "v" + bu değer olmalı (CHANGELOG.md başlığıyla aynı).
+__version__ = "21.0.0rc1"
 
 # ---------------------------------------------------------------------------
 # Temel bileşenler

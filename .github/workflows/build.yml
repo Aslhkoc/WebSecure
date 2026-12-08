@@ -41,6 +41,12 @@ jobs:
           pip install ruff==0.14.0 pyflakes==3.4.0 vulture==2.16 mypy==2.4.1 types-requests types-PyYAML
       - name: Static gates
         run: python websecure/scripts/preflight_check.py --lint
+      # Sürüm etiketi tek kaynakla (websecure.__version__) uyuşmazsa yayın yapılmaz.
+      - name: Tag matches __version__
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python -c "import os, sys, websecure; v = 'v' + websecure.__version__; t = os.environ['TAG']; sys.exit(0 if t == v else f'etiket {t} != {v} (websecure/__init__.py)')"
 
   build:
     name: build (${{ matrix.os }})
@@ -130,6 +136,9 @@ jobs:
         with:
           files: artifacts/**
           generate_release_notes: true
+          # rc/dev etiketleri (PEP 440: 21.0.0rc1, 21.0.0.dev1) "ön sürüm" olarak yayınlanır
+          # → son kullanıcıya "latest" görünmez.
+          prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'dev') }}
           fail_on_unmatched_files: false
 
   # Intel binary başarıyla build edildiyse aynı release'e ekle (gecikse de sorun değil).
@@ -149,4 +158,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/**
+          prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'dev') }}
           fail_on_unmatched_files: false

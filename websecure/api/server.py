@@ -41,6 +41,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from websecure.core.utils.net import JSONRequestHandler
+from websecure import __version__
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ class APIHandler(JSONRequestHandler):
 
         # Public endpoint (auth gereksiz)
         if path == "/api/v1/health":
-            self._send_json({"status": "ok", "version": "20.0.0"}, 200)
+            self._send_json({"status": "ok", "version": __version__}, 200)
             return
 
         # Auth gerekli — params zaten parse edildi, tekrar parse etme
@@ -276,7 +277,7 @@ class APIServer:
 
     def _health(self, ctx: Dict) -> Tuple[int, Any]:
         return _ok({
-            "version": "20.0.0",
+            "version": __version__,
             "db": self._db is not None,
             "no_auth": self.no_auth,
         })

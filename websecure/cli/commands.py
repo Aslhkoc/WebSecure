@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-_VERSION = "20.0.0"
+from websecure import __version__ as _VERSION
 logger = logging.getLogger(__name__)
 
 

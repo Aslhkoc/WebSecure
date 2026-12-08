@@ -24,6 +24,7 @@ from websecure.integrations.base import (
     ToolResult,
     ToolSeverity,
 )
+from websecure import __version__
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ logger = logging.getLogger(__name__)
 _SARIF_SCHEMA   = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json"
 _SARIF_VERSION  = "2.1.0"
 _TOOL_NAME      = "WebSecure"
-_TOOL_VERSION   = "2.0"
+_TOOL_VERSION   = __version__  # tek kaynak (eskiden elle "2.0" — paket sürümüyle uyuşmuyordu)
 
 # WebSecure severity -> SARIF level
 _SEV_TO_SARIF_LEVEL: Dict[ToolSeverity, str] = {

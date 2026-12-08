@@ -10,6 +10,7 @@ _pkg_root = str(_p.parent.parent)
 if _pkg_root not in sys.path:
     sys.path.insert(0, _pkg_root)
 
+from websecure import __version__
 from websecure.core.http import verify_for_phase
 import inspect
 from websecure.core.auth_flow import (
@@ -397,6 +398,7 @@ def _normalize_webdriver_cfg(cfg: dict) -> dict:
 def _build_arg_parser() -> argparse.ArgumentParser:
     """CLI argüman tanımları — main()'den bağımsız, test edilebilir."""
     p = argparse.ArgumentParser(description="WebSecure hedef seçimi")
+    p.add_argument("--version", "-V", action="version", version=f"WebSecure {__version__}")
     p.add_argument("--waf", action="store_true", help="WAF bypass modunu etkinleştir")
     p.add_argument("--fuzz-ml", action="store_true", help="Heuristik tabanlı anomali tespiti")
     p.add_argument("--target", "-t", help="Hedef domain veya URL")

@@ -182,6 +182,37 @@ kaybolmaz. Çıkış isteğinin kendisi tekrarlanmaz.
 Tarama sonunda sayaçlar `auth_meta.reauth` içindedir (`relogins`, `drops_detected`,
 `exhausted`).
 
+### Bulgu güven seviyeleri
+
+Her bulgu bir `confidence` değeri taşır:
+
+| Seviye | Anlamı | Örnek kanıt |
+|---|---|---|
+| `high` | Kesin kanıt | DB hata mesajı, `/etc/passwd` içeriği, komut çıktısı, OOB geri çağrısı, çıkarılmış veri |
+| `medium` | Güçlü dolaylı kanıt | Zaman gecikmesi, boolean (doğru/yanlış) yanıt farkı |
+| `low` | Kanıt yok, yalnız şüphe | — |
+
+`low` olan Critical/High bulgular bir kademe düşürülür ve raporda **"Manuel
+Doğrulama Gerekli"** bölümünde listelenir; Düzeltme Matrisi'ne girmez. Asıl şiddet
+`original_severity` alanında kalır. Kanıt tablosunda olmayan bulgu türleri (ör. eksik
+güvenlik başlıkları) derecelendirilmez.
+
+### Bilinen sınırlamalar
+
+- **Kör SSRF/XXE** ancak bir OAST (Interactsh) sunucusuyla kesinleşir; yoksa bu
+  bulgular `low` kalır ve manuel doğrulama ister.
+- **"Manuel Doğrulama Gerekli" bölümü** şimdilik yalnız HTML raporda. Markdown raporda
+  her bulgunun `confidence` değeri görünür ama ayrı bölüm yoktur; PDF raporda güven
+  seviyesi gösterilmez.
+- **Otomatik yeniden giriş** yalnız form girişinde çalışır; SSO/OAuth tarayıcı akışları
+  oturum düşünce yeniden açılmaz.
+- **Kimlikli taramada** tarayıcılar `/logout` adresini de ziyaret eder; oturum geri
+  kazanılır ama her seferinde birkaç ek istek harcanır.
+- **Süre:** yalnız varsayılan profil yerel test hedefinde ölçüldü (~5 dk). Stealth/Tor
+  profilleri saatler sürebilir ve sistematik ölçülmedi.
+- **Testler** herkese açık depoda bulunmaz; GitHub CI yalnız statik kontrolleri koşar,
+  birim testleri ve benchmark geliştiricinin yerel kilidinde koşar.
+
 ---
 
 ## Opsiyonel özellikler

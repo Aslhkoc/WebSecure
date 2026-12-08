@@ -1,13 +1,16 @@
+import re
 from pathlib import Path
 from setuptools import setup, find_packages
 
 ROOT = Path(__file__).parent
+# Surumun tek kaynagi websecure/__init__.py -> __version__ (paketi import etmeden okunur)
+VERSION = re.search(r'^__version__ = "([^"]+)"', (ROOT / "__init__.py").read_text(encoding="utf-8"), re.M).group(1)
 README = (ROOT / "README.md").read_text(encoding="utf-8") if (ROOT / "README.md").exists() else ""
 
 if __name__ == "__main__":
     setup(
         name="websecure-scanner",
-        version="0.1.0",
+        version=VERSION,
         description="Hybrid web security scanner",
         long_description=README,
         long_description_content_type="text/markdown",
