@@ -233,7 +233,7 @@ def reconcile_behavioral_waf(results: Dict[str, Any]) -> None:
             f"({ban403}×403, {thr429}×429). İmza tespiti başta WAF'ı kaçırdı; "
             f"yüksek ban oranı aktif bir WAF/bot-koruması olduğunu gösterir."
         ),
-        "ts": _now_iso() if "_now_iso" in globals() else None,
+        "ts": _now_iso(),
     })
     results["waf"] = waf_bucket
     # tech_profile.waf'ı da doldur (bazı raporlar oradan okur)
@@ -851,7 +851,7 @@ def add_result(bucket: str, item: Any) -> None:
         # URL with a "vulnerable" verdict and no proof of WHAT was sent / WHERE.
         _hoist_injection_evidence(it)
 
-        enforce = globals().get("_ENFORCE_REDACT", True)
+        enforce = _ENFORCE_REDACT
         # [WS3] Bypass redaction for explicit 'sessions' bucket if user requested visibility
         if bucket == "sessions":
             safe_it = it
