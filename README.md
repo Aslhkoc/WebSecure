@@ -138,6 +138,29 @@ weasyprint / reportlab (PDF raporu).
   veya `WEBSECURE_CONFIG=/yol/config.json` ortam değişkenini ayarlayın.
 - Veri/çıktı dizinini taşımak için: `WEBSECURE_HOME=/yol` ayarlayın.
 
+### İki adımlı doğrulama (2FA)
+
+Parola adımından sonra hedef bir doğrulama kodu sayfası gösterirse, WebSecure kodu
+kendisi üretir/alır ve gönderir (form ve tarayıcı girişinde). `config.json`:
+
+```json
+"auth": {
+  "login": {"url": "/login"},
+  "profiles": [{"username": "alice", "password": "..."}],
+  "two_factor": {
+    "method": "totp",
+    "totp_secret": "BASE32GIZLI"
+  }
+}
+```
+
+- `method`: `totp` (doğrulayıcı uygulama gizli anahtarı) veya `email`
+  (`imap_host`, `imap_user`, `imap_password`, `subject_hint`, `body_regex`).
+- Gizli bilgileri dosyaya yazmak yerine ortam değişkeni: `TOTP_SECRET`, `IMAP_HOST`,
+  `IMAP_USER`, `IMAP_PASS`, `OTP_METHOD`.
+- Opsiyonel: `field` (kod alanının adı; verilmezse sayfadan bulunur), `url` (kod
+  sayfası yönlendirmeyle gelmiyorsa adresi).
+
 ---
 
 ## Opsiyonel özellikler

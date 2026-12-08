@@ -1,5 +1,6 @@
 from __future__ import annotations
 from websecure.core.http import hardened_session
+from websecure.core.auth.providers import create_twofactor_provider, read_2fa_config
 import logging
 import re
 import time
@@ -600,6 +601,123 @@ def install_auth_retry_adapter(session: requests.Session, cfg: Dict[str, Any]) -
     session._auth_retry_installed = True  # type: ignore[attr-defined]
 
 # -----------------------------------------------------------------------------
+# İki adımlı doğrulama (2FA): auth.two_factor | settings.security.two_factor
+# Parola adımından sonra hedef bir OTP formu gösterirse, yapılandırılmış sağlayıcı
+# (TOTP / e-posta OTP — core.auth.providers) kodu üretir, aşağıdaki "challenge"
+# nesnelerinin submit_2fa(code) metoduyla aynı oturumdan gönderilir.
+# -----------------------------------------------------------------------------
+
+_FORM_RX = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.I | re.S)
+_OTP_NAME_HINTS = ("otp", "totp", "2fa", "mfa", "one_time", "onetime", "verification",
+                   "verify", "passcode", "auth_code", "authcode", "code", "pin", "dogrulama")
+_OTP_INPUT_TYPES = ("text", "number", "tel")
+_OTP_MIN_SCORE = 3  # ad ipucu ya da autocomplete=one-time-code şart: arama kutusu OTP sayılmaz
+
+
+def _otp_score(a: Dict[str, str]) -> int:
+    name = (a.get("name") or "").lower()
+    typ = (a.get("type") or "text").lower()
+    if not name or typ not in _OTP_INPUT_TYPES or name in _CSRF_NAMES:
+        return 0
+    score = 0
+    if (a.get("autocomplete") or "").lower() == "one-time-code":
+        score += 5
+    if any(h in name or h in (a.get("id") or "").lower() for h in _OTP_NAME_HINTS):
+        score += 3
+    if (a.get("inputmode") or "").lower() == "numeric":
+        score += 1
+    if (a.get("maxlength") or "").isdigit() and 4 <= int(a["maxlength"]) <= 8:
+        score += 1
+    return score
+
+
+def _find_otp_form(html: str, field_hint: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Sayfadaki OTP formunu bul → {field, action, method, hidden}; yoksa None.
+
+    Parola alanı içeren form login formudur (OTP değil) → atlanır. ``field_hint``
+    (config) verilmişse yalnız o adı taşıyan form kabul edilir.
+    """
+    for form_attr_src, body in _FORM_RX.findall(html or ""):
+        inputs = [_input_attrs(t) for t in _INPUT_TAG_RX.findall(body)]
+        if any((a.get("type") or "").lower() == "password" for a in inputs):
+            continue
+        if field_hint:
+            field = field_hint if any(a.get("name") == field_hint for a in inputs) else None
+        else:
+            scored = sorted(((_otp_score(a), a.get("name")) for a in inputs), reverse=True)
+            field = scored[0][1] if scored and scored[0][0] >= _OTP_MIN_SCORE else None
+        if not field:
+            continue
+        fa = _input_attrs("<form " + form_attr_src + ">")
+        hidden = {a["name"]: a.get("value", "") for a in inputs
+                  if a.get("name") and (a.get("type") or "").lower() == "hidden"}
+        return {"field": field, "action": fa.get("action") or "",
+                "method": (fa.get("method") or "POST").upper(), "hidden": hidden}
+    return None
+
+
+class _RequestsOtpChallenge:
+    """requests oturumu üzerinden OTP formunu gönderen 2FA bağlamı."""
+
+    def __init__(self, session: requests.Session, page_url: str, form: Dict[str, Any],
+                 hints: Tuple[Pattern[str], ...], timeout: int):
+        self.session = session
+        self.action = urljoin(page_url, form["action"]) if form["action"] else page_url
+        self.method = form["method"]
+        self.field = form["field"]
+        self.hidden = dict(form["hidden"])
+        self.hints = hints
+        self.timeout = timeout
+
+    def submit_2fa(self, code: str) -> bool:
+        data = {**self.hidden, self.field: code}
+        get = self.method == "GET"
+        r = self.session.request(
+            self.method, self.action, data=None if get else data, params=data if get else None,
+            timeout=self.timeout, allow_redirects=True, verify=getattr(self.session, "verify", True))
+        return _looks_authenticated(getattr(r, "text", "") or "", r, self.hints)
+
+
+class _DriverOtpChallenge:
+    """Selenium sürücüsünde OTP alanını doldurup gönderen 2FA bağlamı."""
+
+    def __init__(self, driver, field: str, hints: Tuple[Pattern[str], ...]):
+        self.driver = driver
+        self.field = field
+        self.hints = hints
+
+    def submit_2fa(self, code: str) -> bool:
+        if not _has_selenium:
+            return False
+        css = getattr(By, "CSS_SELECTOR", "css selector")
+        el = _find_first(self.driver, [(css, f"input[name='{self.field}']")])
+        if not _type_safe(el, code):
+            return False
+        btn = _find_first(self.driver, [(css, "button[type='submit']"), (css, "input[type='submit']")])
+        if not _click_safe(btn) and hasattr(el, "submit"):
+            el.submit()
+        return _looks_authenticated(getattr(self.driver, "page_source", "") or "", None, self.hints)
+
+
+def _two_factor_provider(cfg: Dict[str, Any]):
+    """Yapılandırılmış 2FA sağlayıcısı + ayarları; yapılandırılmamışsa (None, ayar)."""
+    tfa = read_2fa_config(cfg)
+    if (tfa.method or "none").lower() == "none":
+        return None, tfa
+    provider = create_twofactor_provider(tfa)
+    return (provider if getattr(provider, "configured", False) else None), tfa
+
+
+def _complete_two_factor(provider, challenge, method: str, emit: Callable[[str, Dict[str, Any]], None]) -> bool:
+    try:
+        ok = bool(provider.verify(challenge))
+    except Exception as exc:  # IMAP/ağ hatası girişi çökertmesin
+        logging.getLogger(__name__).warning("[2FA] doğrulama adımı hata verdi: %r", exc)
+        ok = False
+    emit("auth.two_factor", {"ok": ok, "method": method})
+    return ok
+
+# -----------------------------------------------------------------------------
 # Strategy Pattern
 # -----------------------------------------------------------------------------
 
@@ -662,8 +780,30 @@ class RequestsLoginStrategy(LoginStrategy):
             headers=hdrs, timeout=int(self.cfg.get("timeout", 12)), allow_redirects=True, verify=getattr(self.session, "verify", True)
         )
         ok = _looks_authenticated(r1.text, r1, self.hints)
+        if not ok:
+            ok = self._two_factor_step(r1, _abs)
         self._emit("auth.requests_login", {"ok": bool(ok), "status": getattr(r1, "status_code", None)})
         return bool(ok)
+
+    def _two_factor_step(self, r1, _abs: Callable[[str], str]) -> bool:
+        """Parola sonrası OTP formu varsa yapılandırılmış 2FA sağlayıcısıyla tamamla."""
+        provider, tfa = _two_factor_provider(self.cfg)
+        if provider is None:
+            return False
+        timeout = int(self.cfg.get("timeout", 12))
+        page_url = str(getattr(r1, "url", "") or "")
+        html = getattr(r1, "text", "") or ""
+        if tfa.url:  # OTP ayrı sayfadaysa (redirect ile gelmiyorsa) oradan al
+            page_url = _abs(str(tfa.url))
+            r2 = self.session.get(page_url, timeout=timeout, allow_redirects=True,
+                                  verify=getattr(self.session, "verify", True))
+            page_url, html = str(getattr(r2, "url", "") or page_url), getattr(r2, "text", "") or ""
+        form = _find_otp_form(html, tfa.field)
+        if form is None or not _is_http_url(page_url):
+            self._emit("auth.two_factor", {"ok": False, "method": tfa.method, "reason": "otp-form-not-found"})
+            return False
+        challenge = _RequestsOtpChallenge(self.session, page_url, form, self.hints, timeout)
+        return _complete_two_factor(provider, challenge, tfa.method, self._emit)
 
 class WebDriverLoginStrategy(LoginStrategy):
     def __init__(self, session: requests.Session, cfg: Dict[str, Any], driver, base_url: Optional[str], hints: Tuple[Pattern[str], ...],
@@ -710,12 +850,30 @@ class WebDriverLoginStrategy(LoginStrategy):
             target_login_url = u if _is_http_url(u) else urljoin(str(base).rstrip("/") + "/", u.lstrip("/"))
 
         ok = _webdriver_login(self.driver, str(base), str(user), str(password), login_url=target_login_url, debug=bool(self.cfg.get("debug")), selectors=selectors)
+        if not ok:
+            ok = self._two_factor_step()
         if ok:
             _sync_driver_cookies_to_session(self.driver, self.session, str(base))
             self._emit("auth.webdriver_login", {"ok": True})
             return True
         self._emit("auth.webdriver_login", {"ok": False})
         return False
+
+    def _two_factor_step(self) -> bool:
+        """Tarayıcıda parola sonrası OTP alanı göründüyse 2FA sağlayıcısıyla tamamla."""
+        provider, tfa = _two_factor_provider(self.cfg)
+        if provider is None:
+            return False
+        if tfa.url and hasattr(self.driver, "get"):
+            base = self.base_url or (self.cfg.get("base_url") or self.cfg.get("target") or "")
+            u = str(tfa.url)
+            self.driver.get(u if _is_http_url(u) else urljoin(str(base).rstrip("/") + "/", u.lstrip("/")))
+        form = _find_otp_form(getattr(self.driver, "page_source", "") or "", tfa.field)
+        if form is None:
+            self._emit("auth.two_factor", {"ok": False, "method": tfa.method, "reason": "otp-form-not-found"})
+            return False
+        return _complete_two_factor(provider, _DriverOtpChallenge(self.driver, form["field"], self.hints),
+                                    tfa.method, self._emit)
 
 # -----------------------------------------------------------------------------
 # Akış: header/cookie/bearer uygula + strategylere denetim ver

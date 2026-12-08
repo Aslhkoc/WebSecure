@@ -1,4 +1,5 @@
 import os
+import time
 import logging
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, Protocol
@@ -9,6 +10,9 @@ from .flows import EmailOtpProvider  # merged from email.py
 logger = logging.getLogger(__name__)
 
 class TwoFactorProvider(Protocol):
+    # False → 2FA yapılandırılmamış/eksik (Null2FA); giriş akışı 2FA adımını atlar.
+    configured: bool
+
     def verify(self, ctx: Any) -> bool: ...
 
 @dataclass
@@ -25,6 +29,9 @@ class TwoFAConfig:
     body_regex: str = r"\b(\d{6})\b"
     search_unseen_first: bool = True
     strict_subject: bool = False
+    # Hedef tarafı: OTP input adı (boşsa sayfadan çıkarılır) ve ayrı OTP sayfası URL'i.
+    field: Optional[str] = None
+    url: Optional[str] = None
 
 def read_2fa_config(config: Dict[str, Any] | None) -> TwoFAConfig:
     sec = (config or {}).get("settings", {}).get("security", {}) if config else {}
@@ -37,7 +44,7 @@ def read_2fa_config(config: Dict[str, Any] | None) -> TwoFAConfig:
             c = auth_conf.get("two_factor", {}) or {}
     
     return TwoFAConfig(
-        method=c.get("method") or c.get("provider") or os.getenv("OTP_METHOD", "none"),
+        method=str(c.get("method") or c.get("provider") or os.getenv("OTP_METHOD") or "none"),
         totp_secret=c.get("totp_secret") or os.getenv("TOTP_SECRET"),
         imap_host=c.get("imap_host") or os.getenv("IMAP_HOST"),
         imap_port=int(c.get("imap_port") or os.getenv("IMAP_PORT") or 993),
@@ -48,12 +55,16 @@ def read_2fa_config(config: Dict[str, Any] | None) -> TwoFAConfig:
         subject_hint=c.get("subject_hint", "verification code"),
         body_regex=c.get("body_regex", r"\b(\d{6})\b"),
         search_unseen_first=bool(c.get("search_unseen_first", True)),
-        strict_subject=bool(c.get("strict_subject", False))
+        strict_subject=bool(c.get("strict_subject", False)),
+        field=c.get("field") or None,
+        url=c.get("url") or None,
     )
 
 # --- Concrete Providers Wrappers ---
 
 class _Base2FA(TwoFactorProvider):
+    configured = True
+
     def _submit_code(self, ctx: Any, code: str) -> bool:
         submit = getattr(ctx, "submit_2fa", None)
         if callable(submit):
@@ -71,8 +82,16 @@ class Totp2FA(_Base2FA):
     def __init__(self, secret: str):
         self.totp = TOTP(secret)
 
+    # Pencere sonuna bu kadar saniyeden az kaldıysa bir sonraki pencereyi bekle:
+    # kod hedefe ulaşana kadar süresi dolup reddedilmesin.
+    MIN_REMAINING_S = 3.0
+
     def verify(self, ctx: Any) -> bool:
-        code = self.totp.generate() # Assumes native TOTP class
+        interval = float(self.totp.interval)
+        remaining = interval - (time.time() % interval)
+        if remaining < self.MIN_REMAINING_S:
+            time.sleep(remaining + 0.2)
+        code = self.totp.generate()
         return self._submit_code(ctx, code)
 
 class EmailOtp2FA(_Base2FA):
@@ -98,6 +117,8 @@ class EmailOtp2FA(_Base2FA):
         return False
 
 class Null2FA(_Base2FA):
+    configured = False
+
     def verify(self, ctx: Any) -> bool:
         return True
 

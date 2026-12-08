@@ -469,6 +469,54 @@
               "type": "string"
             }
           }
+        },
+        "two_factor": {
+          "type": "object",
+          "description": "Parola sonrası 2FA adımı (OTP formu algılanınca kod üretilip gönderilir).",
+          "additionalProperties": true,
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "none",
+                "totp",
+                "email"
+              ]
+            },
+            "totp_secret": {
+              "type": "string",
+              "description": "Base32 TOTP gizli anahtarı (ya da TOTP_SECRET env)"
+            },
+            "field": {
+              "type": "string",
+              "description": "OTP input adı; boşsa sayfadan çıkarılır"
+            },
+            "url": {
+              "type": "string",
+              "description": "OTP sayfası (yönlendirmeyle gelmiyorsa)"
+            },
+            "imap_host": {
+              "type": "string"
+            },
+            "imap_port": {
+              "type": "integer"
+            },
+            "imap_user": {
+              "type": "string"
+            },
+            "imap_password": {
+              "type": "string"
+            },
+            "imap_folder": {
+              "type": "string"
+            },
+            "subject_hint": {
+              "type": "string"
+            },
+            "body_regex": {
+              "type": "string"
+            }
+          }
         }
       }
     },
