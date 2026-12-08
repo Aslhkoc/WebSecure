@@ -4,10 +4,10 @@ name: build
 # - Tag push (v*)            → binary'leri build edip GitHub Release'e ekler.
 # - Elle (workflow_dispatch) → sadece build + artifact (release yok).
 #
-# Tasarım: güvenilir 3 platform (win/linux/mac-arm64) 'release' job'ını besler ve
-# HEMEN yayınlanır. macOS Intel (macos-13) runner'ı kıt/yavaş olabildiğinden AYRI,
-# release'i BLOKLAMAYAN bir job'tur; başarılı olursa 'release-intel' onu aynı
-# release'e ekler, olmazsa release yine de 3 binary ile yayınlanır.
+# Tasarım: güvenilir 2 platform (windows/linux) 'release' job'ını besler ve HEMEN
+# yayınlanır. macOS runner'ları kıt olabildiğinden (2026-12-08: v21.0.0rc1'de arm64
+# makinesi "not acquired" ile iptal oldu ve TÜM yayını düşürdü) iki macOS derlemesi
+# AYRI, yayını BLOKLAMAYAN işlerdir; hazır olan 'release-macos' ile aynı release'e eklenir.
 #
 # - master push              → yalnız 'lint' (statik kapılar). Build/release koşmaz.
 # Regresyon kilidi: build 'lint'e bağlıdır (needs) → kırmızı statik kapıyla binary
@@ -62,9 +62,6 @@ jobs:
           - os: ubuntu-latest
             artifact: websecure-linux
             built: dist/websecure
-          - os: macos-latest        # Apple Silicon (arm64)
-            artifact: websecure-macos-arm64
-            built: dist/websecure
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -88,14 +85,23 @@ jobs:
           path: out/${{ matrix.artifact }}
           if-no-files-found: error
 
-  # macOS Intel — opsiyonel, release'i bloklamaz (runner kuyruğu uzun olabilir).
-  build-macos-intel:
-    name: build (macos-13 / Intel)
+  # macOS (arm64 + Intel) — opsiyonel, release'i bloklamaz (runner kuyruğu uzun /
+  # kapasite yok olabilir). macos-13 GitHub'da emekliye ayrıldı → Intel: macos-15-intel.
+  build-macos:
+    name: build (${{ matrix.os }})
     needs: [lint]
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-    runs-on: macos-13
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest        # Apple Silicon (arm64)
+            artifact: websecure-macos-arm64
+          - os: macos-15-intel      # Intel (x86_64)
+            artifact: websecure-macos-intel
+    runs-on: ${{ matrix.os }}
     continue-on-error: true
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -111,14 +117,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          cp dist/websecure "out/websecure-macos-intel"
+          cp dist/websecure "out/${{ matrix.artifact }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: websecure-macos-intel
-          path: out/websecure-macos-intel
+          name: ${{ matrix.artifact }}
+          path: out/${{ matrix.artifact }}
           if-no-files-found: error
 
-  # Çekirdek 3 platform hazır olunca release'i yayınla (Intel'i BEKLEMEZ).
+  # Windows + Linux hazır olunca release'i yayınla (macOS'u BEKLEMEZ).
   release:
     name: publish release
     needs: [build]
@@ -130,6 +136,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: websecure-{windows,linux}*
           merge-multiple: true
       - name: Create / update GitHub Release
         uses: softprops/action-gh-release@v2
@@ -141,20 +148,27 @@ jobs:
           prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'dev') }}
           fail_on_unmatched_files: false
 
-  # Intel binary başarıyla build edildiyse aynı release'e ekle (gecikse de sorun değil).
-  release-intel:
-    name: attach macOS Intel
-    needs: [build-macos-intel]
-    if: ${{ needs.build-macos-intel.result == 'success' && startsWith(github.ref, 'refs/tags/') }}
+  # Hazır olan macOS binary'lerini aynı release'e ekle (gecikse de sorun değil). Release
+  # önce oluşturulmuş olmalı (needs: release) → notlar/ön-sürüm bayrağı ezilmez.
+  release-macos:
+    name: attach macOS
+    needs: [build-macos, release]
+    if: ${{ always() && needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: websecure-macos-intel
           path: artifacts
+          pattern: websecure-macos-*
+          merge-multiple: true
+      - name: Any macOS binary built?
+        id: any
+        shell: bash
+        run: echo "found=$(ls artifacts 2>/dev/null | wc -l)" >> "$GITHUB_OUTPUT"
       - name: Attach to GitHub Release
+        if: steps.any.outputs.found != '0'
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/**
