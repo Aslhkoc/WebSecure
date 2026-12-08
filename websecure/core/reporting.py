@@ -536,7 +536,11 @@ BANNER_FILE = "zemsec_dark.png" if (ASSETS_DIR / "zemsec_dark.png").exists() els
 # -------------------- Global durum (thread-safe) --------------------
 _lock = threading.RLock()
 _buckets: Dict[str, List[Dict[str, Any]]] = {}
-_logger: logging.Logger | None = None
+# Tek, kararlı logger nesnesi: configure_logging onu YERİNDE yapılandırır (yeniden
+# bağlamaz). Eskiden None başlıyor, yalnız configure_logging çağrılırsa atanıyordu →
+# phases.run yolunda (API/kuyruk/e2e) perform_reporting hata dallarındaki
+# _logger.debug/error AttributeError atıp asıl hatayı gizliyordu.
+_logger: logging.Logger = logging.getLogger("websec")
 
 # -------------------- Maskeleme / Redaction (FAZ 4.1 — ayrı modül) --------------------
 _ENFORCE_REDACT = True
@@ -559,9 +563,7 @@ def _safe_host_for_filename(url: str) -> str:
 
 # -------------------- Logging --------------------
 def configure_logging(level: str | int = "INFO", fmt: str = "[%(levelname)s] %(message)s") -> logging.Logger:
-    global _logger
     lvl = getattr(logging, str(level).upper(), logging.INFO) if isinstance(level, str) else int(level)
-    _logger = logging.getLogger("websec")
     _logger.setLevel(lvl)
     _logger.handlers = []
     h = logging.StreamHandler()
@@ -572,13 +574,13 @@ def configure_logging(level: str | int = "INFO", fmt: str = "[%(levelname)s] %(m
     return _logger
 
 
-def log_info(msg, *a):  (_logger or logging.getLogger("websec")).info(msg, *a)
+def log_info(msg, *a):  _logger.info(msg, *a)
 
 
-def log_warn(msg, *a):  (_logger or logging.getLogger("websec")).warning(msg, *a)
+def log_warn(msg, *a):  _logger.warning(msg, *a)
 
 
-def log_err(msg, *a):   (_logger or logging.getLogger("websec")).error(msg, *a)
+def log_err(msg, *a):   _logger.error(msg, *a)
 
 
 # -------------------- Kova API --------------------
@@ -1767,11 +1769,8 @@ def enrich_cvss_cwe(results: Dict[str, Any], cfg: Dict[str, Any] | None = None) 
     # prefer to expose enriched list as 'final' for downstream exporters
     out["final"] = items
     return out
-def perform_reporting(session, cfg: Dict, results: Dict, logger: 'logging.Logger|None'=None, **_kw) -> Dict:
+def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
     """Top-level reporting: write JSON, MD/HTML/SARIF/JUnit, charts, proofs, summary."""
-    global _logger
-    if logger is not None:
-        _logger = logger
     # Output directory & formats
     rep_cfg = (cfg.get("reporting") or {}) if isinstance(cfg, dict) else {}
     out_dir = (rep_cfg.get("output_dir") or "output")
