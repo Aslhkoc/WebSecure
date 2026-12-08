@@ -1404,14 +1404,13 @@ class ChainReactor:
                     f"[ChainReactor] MultiHop: {len(mh_findings)} ek zincir keşfedildi."
                 )
 
-        # Raporla
-        try:
-            from websecure.core.reporting import add_result
-            for cf in chain_findings:
-                add_result("vulnerability", _chain_finding_to_dict(cf))
-        except Exception as exc:
-            _logger.warning(f"[ChainReactor] Raporlama hatası: {exc!r}")
-
+        # BULGU KOVASINA YAZILMAZ: buradaki zincirler graftan TÜRETİLEN hipotezlerdir
+        # (bileşen bulgular birlikte görüldü → "zincirlenebilir"); zincir exploit
+        # EDİLMEDİ. Eskiden her biri add_result("vulnerability", Critical/locked) ile
+        # sürülüyordu → e2e'de hedefte olmayan "SSRF → Yanal Hareket", "Parola Tekrar
+        # Kullanımı → ATO" gibi kanıtsız Critical FP'ler. Çağıran (phase_chain_reactor)
+        # hipotezleri chain_detection olarak bilgiye taşır; yalnız ChainExploitRunner'ın
+        # KANITLI sonucu (chain_exploitation) bulgu kovasına girer.
         _logger.info(
             f"[ChainReactor] Analiz tamamlandı: {len(chain_findings)} zincir tespit edildi "
             f"({len(graph.nodes())} düğüm)."
@@ -2689,18 +2688,9 @@ def phase_chain_reactor(ctx: Dict[str, Any]) -> None:
     _logger.info(f"[ChainReactor] {len(chain_findings)} chains detected")
 
     # Store chain detection results in the results bucket
-    results["chain_detection"] = [
-        {
-            "type": f"Exploit Chain ({len(cf.nodes)}-hop)",
-            "severity": cf.severity,
-            "cvss_score": cf.cvss_score,
-            "chain_length": len(cf.nodes),
-            "impact": cf.description[:200],
-            "chain_id": cf.chain_id,
-            "node_types": [n.vuln_type for n in cf.nodes],
-        }
-        for cf in chain_findings
-    ]
+    # Hipotez listesi (bilgi): tek şekil _chain_finding_to_dict — bulgu kovasına
+    # GİRMEZ, runner bunu meta'ya özetler.
+    results["chain_detection"] = [_chain_finding_to_dict(cf) for cf in chain_findings]
 
     # Attempt exploitation of top detected chains
     session = ctx.get("session") or _hardened_session({})

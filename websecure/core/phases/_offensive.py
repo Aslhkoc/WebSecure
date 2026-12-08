@@ -1288,7 +1288,7 @@ def _runner_chain_reactor(ctx) -> None:
         # chain_detection graftan TÜRETİLEN spekülatif çok-hop zincirleridir
         # (confidence="Medium", sentetik düğümler): kanıtlanmış exploit DEĞİL. Bunları
         # Critical bulgu olarak sürmek kanıtsız-severity FP seli üretir (e2e'de 7 FP) ve
-        # gerçek zincir korelasyonunu zaten verify_and_score Correlation Engine yapıyor.
+        # verify_and_score korelasyonu da yalnız bilgi ("correlation" raporu) üretir.
         # Yalnız bilgi amaçlı meta'ya say; bulgu kovasına GİRMEZ.
         # chain_exploitation ise kanıt-kapılıdır (ChainExploitRunner yalnız gerçek cred
         # dump/ATO çıkarınca sonuç döner, aksi halde None) → exploitation kovasına sür.
@@ -1296,7 +1296,12 @@ def _runner_chain_reactor(ctx) -> None:
             add_result("exploitation", {"chain_exploitation": _cx, "total": len(_cx),
                                         "target": base_url})
         add_result("meta", {"stage": "chain_reactor",
-                            "chains_detected": len(_cd), "chains_exploited": len(_cx)})
+                            "chains_detected": len(_cd), "chains_exploited": len(_cx),
+                            # Hipotezler kaybolmasın: başlık + bileşen türleri bilgi olarak
+                            "chain_hypotheses": [
+                                {"title": c.get("title"), "node_types": c.get("node_types"),
+                                 "url": c.get("url")}
+                                for c in _cd if isinstance(c, dict)][:20]})
         if _cd or _cx:
             _logger.info(f"[phases] Chain Reactor: {len(_cd)} spekülatif zincir (bilgi), "
                          f"{len(_cx)} kanıtlı exploit")
@@ -1402,24 +1407,13 @@ def _runner_verify_and_score(ctx) -> None:
                     f"[phases] Korelasyon: {len(matches)} zincir tespit edildi — "
                     + ", ".join(report.get("chains", []))
                 )
-                # Kritik zincirleri offensive bucket'a da ekle.
-                # B3 FIX: url alanı yoktu → raporda `url=-` hayalet/placeholder bulgu
-                # gibi görünüyordu. Korelasyon hedefin kendisiyle ilgili olduğundan
-                # taban URL'i ekle (boşsa zincirdeki bulgu URL'lerinden ilkini kullan).
-                _chain_url = (getattr(ctx, "url", None) or getattr(ctx, "base_url", None)
-                              or getattr(ctx, "target", None) or "")
-                for m in matches:
-                    _m_url = _chain_url or getattr(m, "url", "") or ""
-                    add_result("offensive", {
-                        "type": "Exploit Chain",
-                        "severity": "High",
-                        "url": _m_url,
-                        "chain": m.chain_name,
-                        "confidence": m.confidence,
-                        "description": m.description,
-                        "finding1_id": m.finding1_id,
-                        "finding2_id": m.finding2_id,
-                    })
+                # Eşleşmeler offensive kovasına "Exploit Chain"/High bulgu olarak
+                # SÜRÜLMEZ: ChainCorrelation iki bulgunun metninde anahtar-kelime çifti
+                # arar (_CHAIN_PAIRS) — zincir HİPOTEZİDİR, exploit edilmedi ve tek
+                # locus'u yok (taban URL'e yapıştırılıyordu). e2e'de hedefte olmayan
+                # sınıf olarak her koşuda 1 FP veriyordu. Bilgi 'correlation' raporunda
+                # (zincir adları + eşleşmeler; type/severity yok → bulgu sayılmaz) kalır;
+                # kanıtlı zincir yalnız chain_reactor'ın chain_exploitation'ıdır.
     except Exception as e:
         _logger.warning(f"[phases] correlation_engine error: {e}")
 
