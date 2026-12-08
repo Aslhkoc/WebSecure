@@ -252,6 +252,31 @@ class BrowserCrawler:
         self._api_requests = []
         self._intercepted_requests = []
 
+        launch_opts = self._build_launch_options()
+
+        # Duvar-saati bütçesi: crawl'ın BİTMESİNİ garanti eder (no_timeout açıkken
+        # bile). Sınırsız bir keşif + Tor yavaşlığı = aksi halde sonsuz donma.
+        budget = self.overall_budget_seconds()
+        deadline = (_time.monotonic() + budget) if budget > 0 else None
+
+        def _over_budget() -> bool:
+            return deadline is not None and _time.monotonic() > deadline
+
+        async with async_playwright() as pw:
+            browser = await self._launch_browser(launch_opts, pw)
+            if browser is None:  # Chromium başlatılamadı (nedeni _launch_browser'da loglandı)
+                return self._result
+            page = await self._open_page(browser)
+            self._attach_listeners(page, base_url)
+            await self._crawl_pages(page, to_visit, base_domain, budget, _over_budget)
+            await self._discover_spa_routes(page, base_url, base_domain, _over_budget)
+            await browser.close()
+
+        self._finalize_result()
+        return self._result
+
+    def _build_launch_options(self):
+        """Chromium baslatma secenekleri: headless/gorunur, slow_mo, proxy (socks5h->socks5) + WebRTC sizinti kapatma."""
         # show_browser=True -> headless=False (görünür Chrome)
         use_headless = self.config.headless and not self.config.show_browser
         launch_opts: Dict[str, Any] = {"headless": use_headless}
@@ -275,55 +300,74 @@ class BrowserCrawler:
                 "[BrowserCrawler] Görünür mod aktif — Chrome penceresi açılıyor. "
                 "Test adımlarını, form doldurmayı ve payload denemelerini izleyebilirsiniz."
             )
+        return launch_opts
 
-        # Duvar-saati bütçesi: crawl'ın BİTMESİNİ garanti eder (no_timeout açıkken
-        # bile). Sınırsız bir keşif + Tor yavaşlığı = aksi halde sonsuz donma.
-        budget = self.overall_budget_seconds()
-        deadline = (_time.monotonic() + budget) if budget > 0 else None
+    def _finalize_result(self):
+        """API istekleri ve yakalanan XHR kayitlarini sonuca birlestirir, endpointleri tekillestirir, ozet loglar."""
+        # Merge api_requests into result
+        for ar in self._api_requests:
+            if ar not in self._result.api_endpoints:
+                self._result.api_endpoints.append(ar)
 
-        def _over_budget() -> bool:
-            return deadline is not None and _time.monotonic() > deadline
+        # Merge intercepted request records
+        self._result.intercepted_requests = list(self._intercepted_requests)
 
-        async with async_playwright() as pw:
-            # launch yerel bir işlemdir ama Chromium kurulu değilse/bozuksa asılı
-            # kalabilir — sınırlı bekle ki burada sonsuza dek takılmasın.
-            try:
-                browser: Browser = await asyncio.wait_for(
-                    pw.chromium.launch(**launch_opts), timeout=90
+        self._result.endpoints = list(set(self._result.endpoints))
+        _logger.info(
+            f"[BrowserCrawler] Done: {len(self._result.endpoints)} pages, "
+            f"{len(self._result.api_endpoints)} API endpoints, "
+            f"{len(self._result.js_files)} JS files, "
+            f"{len(self._result.spa_routes)} SPA routes, "
+            f"{len(self._result.intercepted_requests)} intercepted XHR/fetch"
+        )
+
+    async def _launch_browser(self, launch_opts, pw):
+        """Chromium'u sinirli surede baslatir; gorunur mod cokerse headless'e duser.
+
+        Baslatilamazsa None doner (cagiran crawl() o zaman bos sonucu dondurur)."""
+        # launch yerel bir işlemdir ama Chromium kurulu değilse/bozuksa asılı
+        # kalabilir — sınırlı bekle ki burada sonsuza dek takılmasın.
+        try:
+            browser: Browser = await asyncio.wait_for(
+                pw.chromium.launch(**launch_opts), timeout=90
+            )
+        except Exception as e:
+            # GÖRÜNÜR mod başarısızsa (kullanıcının ortamında sistem Chrome/GUI
+            # çökebilir — gerçek taramada Selenium "Chrome instance exited" verdi)
+            # HEADLESS'e DÜŞ. Aksi halde SPA form keşfi tamamen ölüyor → JS-render
+            # input alanlarına (login/register/ödeme) HİÇ enjeksiyon yapılamıyordu.
+            if not launch_opts.get("headless", True):
+                _logger.warning(
+                    "[BrowserCrawler] Görünür Chrome başlatılamadı (%s) — headless'e "
+                    "düşülüyor ki SPA formları yine de keşfedilsin.", e
                 )
-            except Exception as e:
-                # GÖRÜNÜR mod başarısızsa (kullanıcının ortamında sistem Chrome/GUI
-                # çökebilir — gerçek taramada Selenium "Chrome instance exited" verdi)
-                # HEADLESS'e DÜŞ. Aksi halde SPA form keşfi tamamen ölüyor → JS-render
-                # input alanlarına (login/register/ödeme) HİÇ enjeksiyon yapılamıyordu.
-                if not launch_opts.get("headless", True):
-                    _logger.warning(
-                        "[BrowserCrawler] Görünür Chrome başlatılamadı (%s) — headless'e "
-                        "düşülüyor ki SPA formları yine de keşfedilsin.", e
+                launch_opts["headless"] = True
+                launch_opts.pop("slow_mo", None)
+                try:
+                    browser = await asyncio.wait_for(
+                        pw.chromium.launch(**launch_opts), timeout=90
                     )
-                    launch_opts["headless"] = True
-                    launch_opts.pop("slow_mo", None)
-                    try:
-                        browser = await asyncio.wait_for(
-                            pw.chromium.launch(**launch_opts), timeout=90
-                        )
-                    except Exception as e2:
-                        _logger.error(f"[BrowserCrawler] Chromium başlatılamadı (headless de): {e2}")
-                        return self._result
-                else:
-                    _logger.error(f"[BrowserCrawler] Chromium başlatılamadı/zaman aşımı: {e}")
-                    return self._result
-            ctx_opts: Dict[str, Any] = _random_browser_fingerprint()
-            # Güvenlik tarayıcısı: TLS sertifika hatalarını yok say (test/iç hedeflerde
-            # süresi dolmuş/self-signed cert yaygın; aksi halde sayfa hiç yüklenmez).
-            ctx_opts.setdefault("ignore_https_errors", True)
-            if self.config.auth_storage_state:
-                ctx_opts["storage_state"] = self.config.auth_storage_state
+                except Exception as e2:
+                    _logger.error(f"[BrowserCrawler] Chromium başlatılamadı (headless de): {e2}")
+                    return None
+            else:
+                _logger.error(f"[BrowserCrawler] Chromium başlatılamadı/zaman aşımı: {e}")
+                return None
+        return browser
 
-            context: BrowserContext = await browser.new_context(**ctx_opts)
+    async def _open_page(self, browser):
+        """Parmak-izi rastgele baglam (TLS hatalari yok sayilir, oturum/cookie enjeksiyonu, canvas/WebGL gurultusu) + yeni sayfa."""
+        ctx_opts: Dict[str, Any] = _random_browser_fingerprint()
+        # Güvenlik tarayıcısı: TLS sertifika hatalarını yok say (test/iç hedeflerde
+        # süresi dolmuş/self-signed cert yaygın; aksi halde sayfa hiç yüklenmez).
+        ctx_opts.setdefault("ignore_https_errors", True)
+        if self.config.auth_storage_state:
+            ctx_opts["storage_state"] = self.config.auth_storage_state
 
-            # Canvas / WebGL fingerprint randomization — evade bot-detection systems
-            await context.add_init_script("""
+        context: BrowserContext = await browser.new_context(**ctx_opts)
+
+        # Canvas / WebGL fingerprint randomization — evade bot-detection systems
+        await context.add_init_script("""
                 (function() {
                     // Canvas: add per-pixel noise so toDataURL output is unique per session
                     const _origGetContext = HTMLCanvasElement.prototype.getContext;
@@ -360,126 +404,131 @@ class BrowserCrawler:
                 })();
             """)
 
-            # Inject auth cookies if provided
-            if self.config.auth_cookies:
-                await context.add_cookies(self.config.auth_cookies)
+        # Inject auth cookies if provided
+        if self.config.auth_cookies:
+            await context.add_cookies(self.config.auth_cookies)
 
-            page: Page = await context.new_page()
+        page: Page = await context.new_page()
+        return page
 
-            # Enhanced network interceptor: captures method, headers, and POST body
-            async def _on_request(request):
-                url = request.url
-                resource_type = request.resource_type
-                method = request.method
+    def _attach_listeners(self, page, base_url):
+        """XHR/fetch istek yakalayici (kapsam ici API kaydi) ve konsol dinleyicisini sayfaya baglar."""
+        # Enhanced network interceptor: captures method, headers, and POST body
+        async def _on_request(request):
+            url = request.url
+            resource_type = request.resource_type
+            method = request.method
 
-                # Scope gate: üçüncü-parti host'ları (analytics.google.com,
-                # doubleclick, hotjar vb.) keşif havuzuna ALMA. Aksi halde GA4
-                # 'g/collect' beacon'ları gibi binlerce alakasız URL fuzz fazına
-                # sızıp taramayı saatlerce uzatır. same_site alt-domain'lere izin
-                # verir (api.site.com), yalnız farklı siteyi eler.
-                if not _in_scope(url, base_url):
-                    return
+            # Scope gate: üçüncü-parti host'ları (analytics.google.com,
+            # doubleclick, hotjar vb.) keşif havuzuna ALMA. Aksi halde GA4
+            # 'g/collect' beacon'ları gibi binlerce alakasız URL fuzz fazına
+            # sızıp taramayı saatlerce uzatır. same_site alt-domain'lere izin
+            # verir (api.site.com), yalnız farklı siteyi eler.
+            if not _in_scope(url, base_url):
+                return
 
-                if resource_type in ("xhr", "fetch"):
-                    req_record: Dict[str, Any] = {
-                        "url": url,
-                        "method": method,
-                        "resource_type": resource_type,
-                        "headers": dict(request.headers) if request.headers else {},
-                    }
-                    try:
-                        body = request.post_data
-                        if body:
-                            req_record["body"] = body[:4096]
-                    except Exception as _fix_e:
-                        _logger.debug(f"[core.browser_crawler] {type(_fix_e).__name__}: {_fix_e!r}")
-                    self._intercepted_requests.append(req_record)
-                    if url not in self._api_requests:
-                        self._api_requests.append(url)
-
-                if resource_type == "script" and ".js" in url:
-                    if url not in self._result.js_files:
-                        self._result.js_files.append(url)
-
-                if resource_type == "websocket":
-                    if url not in self._result.ws_endpoints:
-                        self._result.ws_endpoints.append(url)
-
-            page.on("request", _on_request)
-
-            # Capture console errors (potential DOM XSS indicators)
-            def _on_console(msg):
-                if msg.type in ("error", "warning"):
-                    self._result.console_errors.append(f"[{msg.type}] {msg.text}")
-
-            page.on("console", _on_console)
-
-            # Tor/proxy üzerinde 15sn navigation timeout fazla dardır (Tor HTTP
-            # tabanı 20-45sn) → hem networkidle hem domcontentloaded patlar, sayfa
-            # hiç yüklenmez (keşif boş döner). Proxy varsa tavanı yükselt.
-            nav_timeout = (
-                max(self.config.timeout_ms, 30000)
-                if self.config.proxy_url else self.config.timeout_ms
-            )
-
-            page_count = 0
-            while to_visit and page_count < self.config.max_pages:
-                if _over_budget():
-                    _logger.info(
-                        "[BrowserCrawler] Süre bütçesi (%.0fs) doldu — %d sayfa sonrası "
-                        "keşif durduruluyor; bulunanlar döndürülüyor (faz atlanmıyor).",
-                        budget, page_count,
-                    )
-                    break
-                url = to_visit.pop(0)
-                if url in self._visited:
-                    continue
-                self._visited.add(url)
-                page_count += 1
-
+            if resource_type in ("xhr", "fetch"):
+                req_record: Dict[str, Any] = {
+                    "url": url,
+                    "method": method,
+                    "resource_type": resource_type,
+                    "headers": dict(request.headers) if request.headers else {},
+                }
                 try:
+                    body = request.post_data
+                    if body:
+                        req_record["body"] = body[:4096]
+                except Exception as _fix_e:
+                    _logger.debug(f"[core.browser_crawler] {type(_fix_e).__name__}: {_fix_e!r}")
+                self._intercepted_requests.append(req_record)
+                if url not in self._api_requests:
+                    self._api_requests.append(url)
+
+            if resource_type == "script" and ".js" in url:
+                if url not in self._result.js_files:
+                    self._result.js_files.append(url)
+
+            if resource_type == "websocket":
+                if url not in self._result.ws_endpoints:
+                    self._result.ws_endpoints.append(url)
+
+        page.on("request", _on_request)
+
+        # Capture console errors (potential DOM XSS indicators)
+        def _on_console(msg):
+            if msg.type in ("error", "warning"):
+                self._result.console_errors.append(f"[{msg.type}] {msg.text}")
+
+        page.on("console", _on_console)
+
+    async def _crawl_pages(self, page, to_visit, base_domain, budget, _over_budget):
+        """BFS sayfa gezintisi: butce/max_pages sinirli; link/form/JS toplama ve form-metot cikarimi."""
+        # Tor/proxy üzerinde 15sn navigation timeout fazla dardır (Tor HTTP
+        # tabanı 20-45sn) → hem networkidle hem domcontentloaded patlar, sayfa
+        # hiç yüklenmez (keşif boş döner). Proxy varsa tavanı yükselt.
+        nav_timeout = (
+            max(self.config.timeout_ms, 30000)
+            if self.config.proxy_url else self.config.timeout_ms
+        )
+
+        page_count = 0
+        while to_visit and page_count < self.config.max_pages:
+            if _over_budget():
+                _logger.info(
+                    "[BrowserCrawler] Süre bütçesi (%.0fs) doldu — %d sayfa sonrası "
+                    "keşif durduruluyor; bulunanlar döndürülüyor (faz atlanmıyor).",
+                    budget, page_count,
+                )
+                break
+            url = to_visit.pop(0)
+            if url in self._visited:
+                continue
+            self._visited.add(url)
+            page_count += 1
+
+            try:
+                try:
+                    await page.goto(url, timeout=nav_timeout, wait_until="networkidle")
+                except Exception:
+                    # networkidle can timeout on SPAs — fall back to domcontentloaded
                     try:
-                        await page.goto(url, timeout=nav_timeout, wait_until="networkidle")
+                        await page.goto(url, timeout=nav_timeout, wait_until="domcontentloaded")
+                    except Exception as nav_err:
+                        _logger.debug(f"[BrowserCrawler] Navigation failed for {url}: {nav_err}")
+                        continue
+                await page.wait_for_timeout(self.config.wait_after_load_ms)
+
+                # Scroll to trigger lazy loading
+                await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                await page.wait_for_timeout(500)
+
+                # Yavaş SPA (Angular/Vue/React) + Tor: form alanları JS render'ı
+                # BİTMEDEN çıkarılırsa forms_meta BOŞ döner → input alanları
+                # (login/register/ödeme: name/email/password/kart) HİÇ fuzz'lanmaz.
+                # Proxy (Tor) altında form/input elementlerinin görünmesini kısa,
+                # SINIRLI bekle: form varsa anında döner; hiç yoksa en fazla bu süre.
+                if self.config.proxy_url:
+                    try:
+                        await page.wait_for_selector(
+                            "form, input, textarea", timeout=6000, state="attached")
+                        await page.wait_for_timeout(400)  # kardeş alanlar da render olsun
                     except Exception:
-                        # networkidle can timeout on SPAs — fall back to domcontentloaded
-                        try:
-                            await page.goto(url, timeout=nav_timeout, wait_until="domcontentloaded")
-                        except Exception as nav_err:
-                            _logger.debug(f"[BrowserCrawler] Navigation failed for {url}: {nav_err}")
-                            continue
-                    await page.wait_for_timeout(self.config.wait_after_load_ms)
+                        pass  # gerçekten form yoksa sorun değil, keşfe devam
 
-                    # Scroll to trigger lazy loading
-                    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                    await page.wait_for_timeout(500)
-
-                    # Yavaş SPA (Angular/Vue/React) + Tor: form alanları JS render'ı
-                    # BİTMEDEN çıkarılırsa forms_meta BOŞ döner → input alanları
-                    # (login/register/ödeme: name/email/password/kart) HİÇ fuzz'lanmaz.
-                    # Proxy (Tor) altında form/input elementlerinin görünmesini kısa,
-                    # SINIRLI bekle: form varsa anında döner; hiç yoksa en fazla bu süre.
-                    if self.config.proxy_url:
-                        try:
-                            await page.wait_for_selector(
-                                "form, input, textarea", timeout=6000, state="attached")
-                            await page.wait_for_timeout(400)  # kardeş alanlar da render olsun
-                        except Exception:
-                            pass  # gerçekten form yoksa sorun değil, keşfe devam
-
-                    # Extract links
-                    links = await page.evaluate("""
+                # Extract links
+                links = await page.evaluate("""
                         () => Array.from(document.querySelectorAll('a[href]'))
                               .map(a => a.href)
                               .filter(h => h.startsWith('http'))
                     """)
-                    for link in links:
-                        if urlparse(link).netloc == base_domain and link not in self._visited:
-                            to_visit.append(link)
-                            if link not in self._result.endpoints:
-                                self._result.endpoints.append(link)
+                for link in links:
+                    if urlparse(link).netloc == base_domain and link not in self._visited:
+                        to_visit.append(link)
+                        if link not in self._result.endpoints:
+                            self._result.endpoints.append(link)
 
-                    # Extract forms
-                    forms_data = await page.evaluate("""
+                # Extract forms
+                forms_data = await page.evaluate("""
                         () => Array.from(document.querySelectorAll('form')).map(f => ({
                             action: f.action || window.location.href,
                             method: f.method || 'GET',
@@ -490,13 +539,13 @@ class BrowserCrawler:
                             }))
                         }))
                     """)
-                    if forms_data:
-                        _infer_form_methods(forms_data, url)
-                        self._result.forms_meta.append({"url": url, "forms": forms_data})
+                if forms_data:
+                    _infer_form_methods(forms_data, url)
+                    self._result.forms_meta.append({"url": url, "forms": forms_data})
 
-                    # SPA: shadow DOM traversal + React/Angular/Vue loose inputs
-                    try:
-                        spa_forms = await page.evaluate("""
+                # SPA: shadow DOM traversal + React/Angular/Vue loose inputs
+                try:
+                    spa_forms = await page.evaluate("""
                             () => {
                                 const forms = [];
                                 function collectFromRoot(root) {
@@ -537,90 +586,72 @@ class BrowserCrawler:
                                 return forms;
                             }
                         """)
-                        if spa_forms:
-                            _infer_form_methods(spa_forms, url)
-                            self._result.forms_meta.append({"url": url + "#spa", "forms": spa_forms})
-                    except Exception as _fix_e:
-                        _logger.debug(f"[core.browser_crawler] {type(_fix_e).__name__}: {_fix_e!r}")
+                    if spa_forms:
+                        _infer_form_methods(spa_forms, url)
+                        self._result.forms_meta.append({"url": url + "#spa", "forms": spa_forms})
+                except Exception as _fix_e:
+                    _logger.debug(f"[core.browser_crawler] {type(_fix_e).__name__}: {_fix_e!r}")
 
-                    # Detect framework
-                    tech = await self._detect_framework(page, url)
-                    for t in tech:
-                        if t not in self._result.tech_stack:
-                            self._result.tech_stack.append(t)
+                # Detect framework
+                tech = await self._detect_framework(page, url)
+                for t in tech:
+                    if t not in self._result.tech_stack:
+                        self._result.tech_stack.append(t)
 
-                    # Check page source for secrets
-                    content = await page.content()
-                    self._scan_for_secrets(content, url)
+                # Check page source for secrets
+                content = await page.content()
+                self._scan_for_secrets(content, url)
 
-                except Exception as e:
-                    _logger.debug(f"[BrowserCrawler] Error on {url}: {e}")
+            except Exception as e:
+                _logger.debug(f"[BrowserCrawler] Error on {url}: {e}")
 
-            # -- Phase 2: SPA route extraction from JS bundles --------------
-            # KRİTİK: sayfa-içi fetch()'in timeout'u YOKTUR; Tor üzerinde asılı bir
-            # JS-bundle indirmesi page.evaluate'i (kendisi de timeout'suz) sonsuza
-            # dek bekletir → tüm tarama donar. İki katmanlı sınır: (1) sayfa-içi
-            # AbortController 20sn'de fetch'i iptal eder, (2) Python tarafında
-            # asyncio.wait_for donmuş bir sekme/evaluate'e karşı son kalkan.
-            spa_routes_discovered: List[str] = []
-            for js_url in self._result.js_files[:15]:
-                if _over_budget():
-                    break
+    async def _discover_spa_routes(self, page, base_url, base_domain, _over_budget):
+        """JS dosyalarindan SPA rotalari cikarir (fetch AbortController 20sn + wait_for) ve rotalarda gezinir."""
+        # -- Phase 2: SPA route extraction from JS bundles --------------
+        # KRİTİK: sayfa-içi fetch()'in timeout'u YOKTUR; Tor üzerinde asılı bir
+        # JS-bundle indirmesi page.evaluate'i (kendisi de timeout'suz) sonsuza
+        # dek bekletir → tüm tarama donar. İki katmanlı sınır: (1) sayfa-içi
+        # AbortController 20sn'de fetch'i iptal eder, (2) Python tarafında
+        # asyncio.wait_for donmuş bir sekme/evaluate'e karşı son kalkan.
+        spa_routes_discovered: List[str] = []
+        for js_url in self._result.js_files[:15]:
+            if _over_budget():
+                break
+            js_content = ""
+            try:
+                js_content = await asyncio.wait_for(
+                    page.evaluate(
+                        "async (u) => {"
+                        "  try {"
+                        "    const c = new AbortController();"
+                        "    const t = setTimeout(() => c.abort(), 20000);"
+                        "    const r = await fetch(u, {signal: c.signal});"
+                        "    const txt = await r.text();"
+                        "    clearTimeout(t);"
+                        "    return txt;"
+                        "  } catch(e) { return ''; }"
+                        "}",
+                        js_url,
+                    ),
+                    timeout=25,
+                )
+            except Exception as exc:
+                _logger.debug(f"[BrowserCrawler] JS route extraction {js_url}: {exc}")
                 js_content = ""
-                try:
-                    js_content = await asyncio.wait_for(
-                        page.evaluate(
-                            "async (u) => {"
-                            "  try {"
-                            "    const c = new AbortController();"
-                            "    const t = setTimeout(() => c.abort(), 20000);"
-                            "    const r = await fetch(u, {signal: c.signal});"
-                            "    const txt = await r.text();"
-                            "    clearTimeout(t);"
-                            "    return txt;"
-                            "  } catch(e) { return ''; }"
-                            "}",
-                            js_url,
-                        ),
-                        timeout=25,
-                    )
-                except Exception as exc:
-                    _logger.debug(f"[BrowserCrawler] JS route extraction {js_url}: {exc}")
-                    js_content = ""
-                if js_content:
-                    for route in self._extract_spa_routes_from_js(js_content, base_url):
-                        if route not in spa_routes_discovered:
-                            spa_routes_discovered.append(route)
+            if js_content:
+                for route in self._extract_spa_routes_from_js(js_content, base_url):
+                    if route not in spa_routes_discovered:
+                        spa_routes_discovered.append(route)
 
-            # -- Phase 3: Navigate to newly discovered SPA routes ------------
-            for route in spa_routes_discovered[:25]:
-                if _over_budget():
-                    break
-                if urlparse(route).netloc != base_domain:
-                    continue
-                if route in self._visited:
-                    continue
-                await self._simulate_spa_navigation(page, route, base_domain)
-
-            await browser.close()
-
-        # Merge api_requests into result
-        for ar in self._api_requests:
-            if ar not in self._result.api_endpoints:
-                self._result.api_endpoints.append(ar)
-
-        # Merge intercepted request records
-        self._result.intercepted_requests = list(self._intercepted_requests)
-
-        self._result.endpoints = list(set(self._result.endpoints))
-        _logger.info(
-            f"[BrowserCrawler] Done: {len(self._result.endpoints)} pages, "
-            f"{len(self._result.api_endpoints)} API endpoints, "
-            f"{len(self._result.js_files)} JS files, "
-            f"{len(self._result.spa_routes)} SPA routes, "
-            f"{len(self._result.intercepted_requests)} intercepted XHR/fetch"
-        )
-        return self._result
+        # -- Phase 3: Navigate to newly discovered SPA routes ------------
+        for route in spa_routes_discovered[:25]:
+            if _over_budget():
+                break
+            if urlparse(route).netloc != base_domain:
+                continue
+            if route in self._visited:
+                continue
+            await self._simulate_spa_navigation(page, route, base_domain)
 
     def _extract_spa_routes_from_js(self, js_content: str, base_url: str) -> List[str]:
         """

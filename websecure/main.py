@@ -800,6 +800,107 @@ def _run_scan_phases(
     All scanner module globals are accessible because this function lives in
     the same module where they are dynamically loaded at import time.
     """
+    debug, detailed, logger, mode = _resolve_scan_mode(cfg, profile)
+    driver, session = _setup_driver_and_session(cfg)
+    _human_adapter_inst = _init_human_adapter(cfg)
+    _playwright_prelogin(cfg, session)
+    _check_egress(cfg, results, session)
+    # Hedef erişilebilirlik kapısı: çıkış sağlıklıyken hedef tamamen erişilemezse
+    # 30+ dk boş timeout öğütmesi yerine ERKENDEN dur (devre kesici no_timeout/Tor
+    # tolerant modunda 30 ardışık hata bekler → çok geç). Kullanıcı isterse devam
+    # edebilir; aksi halde sürücüyü kapat ve temiz çık.
+    if not _target_reachability_gate(session, url, cfg, results):
+        _abort_unreachable_scan(driver, session)
+        return
+    _record_scan_meta(cfg, url, profile, results, session)
+    _run_auth_flow(cfg, url, debug, driver, session)
+    # [Defensive] Ensure url is defined (e.g. if curl failed or logic skipped)
+    if 'url' not in locals() or url is None:
+        print("[WARN] 'url' variable resolved to None. Recovering from args...")
+        url = (args.target or "").strip()
+        if not url and isinstance(cfg, dict):
+            url = str(cfg.get("target") or "")
+        if not url:
+            url = "http://localhost"
+        scheme = "https" if url.startswith("https") else "http"
+    ctx = _build_scan_context(
+        cfg,
+        url,
+        scheme,
+        results,
+        debug,
+        detailed,
+        logger,
+        driver,
+        session,
+        _human_adapter_inst,
+    )
+    _prime_target_session(cfg, url, session)
+    _run_smart_login(cfg, url, debug, driver, session)
+    _run_hunter(cfg, url, session)
+    _prepare_auth_context(cfg, session, ctx)
+
+    def mark(phase_name, start_t=None):
+        if 'phase_timings' not in results or not isinstance(results.get('phase_timings'), dict):
+            results['phase_timings'] = {}
+        if start_t is None:
+            return time.time()
+        results["phase_timings"][phase_name] = round(time.time() - start_t, 2)
+
+    print("[*] Standart tarama başlatılıyor…")
+
+    print("[*] Gelismis tarama plani calistiriliyor (Unified Framework)...")
+    run_plan_if_needed(ctx)
+    _record_coverage(results)
+    _fingerprint_technology(url, results, session)
+    _prioritize_endpoints(url, results)
+    # ===================== SKORLAMA + RAPORLAMA (EN SON) =====================
+    # Tüm taramalar (pasif/aktif/offensive/fuzz/OAST) bittikten SONRA tek
+    # seferde skorla + raporla. Böylece rapor HER bulguyu kapsar ve program
+    # "Tamamlandı" dediğinde gerçekten bitmiş olur.
+    print("[•] Skorlama/Doğrulama (MD)…")
+    t = mark("reporting")
+    buckets, final = _collect_and_verify_findings(results)
+    written = _write_reports(cfg, url, results, detailed, mode, session, buckets, final)
+    mark("reporting", t)
+
+    # Rapor başarıyla üretildi → finally safety-net'in İKİNCİ kez raporlamasını
+    # engelle (çift "Raporlama süreci" çıktısını önler).
+    globals()["_REPORTING_DONE"] = True
+
+    if driver is not None:
+        quit_driver(driver)  # kapat + reaper kaydından düş
+    s = session
+    if s is not None:
+        getattr(s, 'close', lambda: None)()
+    print("\n[i] Tamamlandı.")
+    print(
+        # yazılan dosyalar ve webhook sonucunu içerir
+        f"[i] Üretilen dosyalar: {json.dumps(written, ensure_ascii=False)}")
+
+
+def _abort_unreachable_scan(driver, session):
+    """Hedef erisilemez: surucu/oturumu kapat, tarama-bitti sinyali ver, safety-net raporlamasini bastir."""
+    try:
+        if driver is not None:
+            quit_driver(driver)
+    except Exception as _q_exc:
+        _logger.debug(f"[gate] driver kapatma: {_q_exc!r}")
+    try:
+        getattr(session, "close", lambda: None)()
+    except Exception:
+        pass
+    try:
+        from websecure.core.http import signal_scan_over as _sso  # noqa: PLC0415
+        _sso()
+    except Exception as _sso_exc:
+        _logger.debug(f"[gate] signal_scan_over: {_sso_exc!r}")
+    # Safety-net raporlamasını bastır: iptal edilen taramanın bulgusu yok.
+    globals()["_REPORTING_DONE"] = True
+
+
+def _resolve_scan_mode(cfg, profile):
+    """Tarama modu (hizli/detayli), debug bayragi ve logger kurulumu."""
     mode = _choose_mode_from_config(cfg)
     detailed = (ScanMode is not None and mode == ScanMode.DETAILED) or bool(
         (cfg.get("settings") or {}).get("detailed", False))
@@ -807,7 +908,11 @@ def _run_scan_phases(
 
     debug = str((cfg.get("settings") or {}).get("logging", {}).get("level", "")).upper() == "DEBUG"
     logger = setup_logging(level='DEBUG' if debug else 'INFO')
+    return debug, detailed, logger, mode
 
+
+def _setup_driver_and_session(cfg):
+    """Selenium surucusu (normalize webdriver ayari) ve konfigurasyondan HTTP oturumu."""
     driver = None
     _wd_c = _normalize_webdriver_cfg(cfg)
     driver = setup_webdriver(headless=_wd_c["webdriver"]["headless"])
@@ -815,7 +920,11 @@ def _run_scan_phases(
         print("[i] WebDriver açılamadı; dinamik gezinme olmadan devam edilecek.")
 
     session = _setup_session_from_config(cfg)
+    return driver, session
 
+
+def _init_human_adapter(cfg):
+    """Insan-benzeri zamanlama adaptoru (scan_profile; yoksa None)."""
     # --- HumanLike session adapter (stealth/evasion modu) ---
     _human_adapter_inst = None
     try:
@@ -827,7 +936,11 @@ def _run_scan_phases(
             print(f"[+] HumanLike Adapter etkin (profil: {_scan_profile_name})")
     except Exception as _ha_exc:
         _logger.debug(f"[HumanAdapter] Yüklenemedi: {_ha_exc}")
+    return _human_adapter_inst
 
+
+def _playwright_prelogin(cfg, session):
+    """Gercek (yer tutucu olmayan) authenticated.auth_profiles[0] varsa Playwright ile on-giris ve cookie aktarimi."""
     # --- Otomatik Playwright login (auth_profiles yapılandırılmışsa) ---
     # config.json varsayılan olarak PLACEHOLDER auth_profile içerir
     # (KULLANICI_ADI / SIFRE / https://hedef-site.com/login). Eski koşul yalnız
@@ -867,35 +980,15 @@ def _run_scan_phases(
         except Exception as _pw_exc:
             print(f"[!] Otomatik login hatasi: {_pw_exc}. Scan devam ediyor.")
 
-    # --- Ön tanımlar: daha sonra kullanılan bağlamlar (lint/akış güvenliği) ---
-    auth_ctx = None
-    oast_cfg = (cfg.get('oast') or {})
+
+def _check_egress(cfg, results, session):
+    """Cikis politikasi zorlamasi + cikis sagligi kontrolu."""
     _enforce_egress_policy(cfg)
     _egress_health_check(session, cfg, results)
 
-    # Hedef erişilebilirlik kapısı: çıkış sağlıklıyken hedef tamamen erişilemezse
-    # 30+ dk boş timeout öğütmesi yerine ERKENDEN dur (devre kesici no_timeout/Tor
-    # tolerant modunda 30 ardışık hata bekler → çok geç). Kullanıcı isterse devam
-    # edebilir; aksi halde sürücüyü kapat ve temiz çık.
-    if not _target_reachability_gate(session, url, cfg, results):
-        try:
-            if driver is not None:
-                quit_driver(driver)
-        except Exception as _q_exc:
-            _logger.debug(f"[gate] driver kapatma: {_q_exc!r}")
-        try:
-            getattr(session, "close", lambda: None)()
-        except Exception:
-            pass
-        try:
-            from websecure.core.http import signal_scan_over as _sso  # noqa: PLC0415
-            _sso()
-        except Exception as _sso_exc:
-            _logger.debug(f"[gate] signal_scan_over: {_sso_exc!r}")
-        # Safety-net raporlamasını bastır: iptal edilen taramanın bulgusu yok.
-        globals()["_REPORTING_DONE"] = True
-        return
 
+def _record_scan_meta(cfg, url, profile, results, session):
+    """Kimlik yeniden-deneme adaptoru, faz zamanlamalari ve meta (egress kimligi, profil, hedef)."""
     # Not: eski 'prime_session' çağrısı kaldırıldı — bu sembol hiçbir yerde
     # tanımlanmıyordu (detect.py yok, core.http'de de yok) → globals().get hep None,
     # blok hiç çalışmıyordu. Aktif oturum priming'i _session_priming() (aşağıda) yapar.
@@ -917,6 +1010,9 @@ def _run_scan_phases(
     if callable(globals().get("add_result")):
         add_result("meta", {"scan_profile": profile, **({"target": url} if url else {})})
 
+
+def _run_auth_flow(cfg, url, debug, driver, session):
+    """Kimlik akisi; auth.strict_required ise basarisiz/eksik kimlikte RuntimeError."""
     auth_ok = False
     if callable(run_auth_flow):
         auth_ok = bool(run_auth_flow(session, cfg, driver=driver, base_url=url, debug=debug))
@@ -945,16 +1041,9 @@ def _run_scan_phases(
                 'strict_required=true fakat kullanılabilir kimlik yöntemi yapılandırılmamış '
                 '(bearer/api_key/cookie veya login_url+creds eksik).')
 
-    # [Defensive] Ensure url is defined (e.g. if curl failed or logic skipped)
-    if 'url' not in locals() or url is None:
-        print("[WARN] 'url' variable resolved to None. Recovering from args...")
-        url = (args.target or "").strip()
-        if not url and isinstance(cfg, dict):
-            url = str(cfg.get("target") or "")
-        if not url:
-            url = "http://localhost"
-        scheme = "https" if url.startswith("https") else "http"
 
+def _build_scan_context(cfg, url, scheme, results, debug, detailed, logger, driver, session, _human_adapter_inst):
+    """Faz plani icin tarama baglami (ctx) kurar."""
     def _build_ctx():
         required = {"url", "scheme", "config", "driver", "session", "results", "detailed", "save_report", "debug",
                     "logger"}
@@ -1052,7 +1141,11 @@ def _run_scan_phases(
         return ctx
 
     ctx = _build_ctx()
+    return ctx
 
+
+def _prime_target_session(cfg, url, session):
+    """Yerel hedef uyarisi, oturum priming ve sinif-adi geri donusu."""
     # [WS3] SAFETY CHECK: Localhost Warning
     _turl = (url or "").lower()
     if "localhost" in _turl or "127.0.0.1" in _turl:
@@ -1074,6 +1167,9 @@ def _run_scan_phases(
     except Exception as _snfb_exc:
         _logger.debug(f"[PlanB] SoftNotFoundBaseline reset error: {_snfb_exc!r}")
 
+
+def _run_smart_login(cfg, url, debug, driver, session):
+    """Akilli giris (kimlik olaylari canli izleyiciye)."""
     # NOT: istek hızı http.configure_request_rate(cfg) ile (phases.run başında,
     # profil uygulanmış config'ten) çözülür.
 
@@ -1108,6 +1204,9 @@ def _run_scan_phases(
         print("[*] Akıllı Oturum Yönetimi başlatılıyor (Smart Auth)...")
         smart_login(session, cfg, driver=driver, base_url=url, debug=debug, event_cb=_on_auth_event)
 
+
+def _run_hunter(cfg, url, session):
+    """aggressive/safe_full profillerinde hunter on-taramasi."""
     # [WS3] SESSION SCANNER — weak session brute-force + timestamp prediction
     # Runs on aggressive/safe_full profiles (already wired into phases runner;
     # this block provides a direct call path for standalone main.py invocations)
@@ -1126,6 +1225,9 @@ def _run_scan_phases(
         except Exception as e:
             print(f"[!] Session Scanner hatası: {e}")
 
+
+def _prepare_auth_context(cfg, session, ctx):
+    """Otomatik kayit / destekli kimlik ve kimlik baglaminin ctx'e baglanmasi."""
     _auth = (cfg.get('auth') or {}) if isinstance(cfg, dict) else {}
     _auto = (_auth.get('auto_signup') or {}) if isinstance(_auth, dict) else {}
     _assi = (_auth.get('assisted') or {}) if isinstance(_auth, dict) else {}
@@ -1144,18 +1246,9 @@ def _run_scan_phases(
     except (AttributeError, TypeError):
         pass
 
-    def mark(phase_name, start_t=None):
-        if 'phase_timings' not in results or not isinstance(results.get('phase_timings'), dict):
-            results['phase_timings'] = {}
-        if start_t is None:
-            return time.time()
-        results["phase_timings"][phase_name] = round(time.time() - start_t, 2)
 
-    print("[*] Standart tarama başlatılıyor…")
-
-    print("[*] Gelismis tarama plani calistiriliyor (Unified Framework)...")
-    run_plan_if_needed(ctx)
-
+def _record_coverage(results):
+    """Kapsam ozeti (taranan sayfa, icerik kesfi, toplam endpoint)."""
     # --- Coverage / Keşif Özeti ---
     crawled_pages = as_int(((results.get("crawl_summary") or {}).get("pages") or 0), 0)
     cd_count = as_int(results.pop("_content_discovery_count", 0) or 0, 0)
@@ -1171,6 +1264,9 @@ def _run_scan_phases(
     if callable(globals().get("add_result")):
         add_result("coverage_summary", cov)
 
+
+def _fingerprint_technology(url, results, session):
+    """Plan-B teknoloji parmak izi."""
     # Plan B (B5): Technology fingerprinting — runs once on base URL before offensive scanning
     if _PLAN_B_AVAILABLE and _TechFingerprinter is not None:
         try:
@@ -1202,6 +1298,9 @@ def _run_scan_phases(
         except Exception as _fp_exc:
             _logger.debug(f"[PlanB] TechFingerprinter error: {_fp_exc!r}")
 
+
+def _prioritize_endpoints(url, results):
+    """Endpoint listesini temizler (junk/stream) ve Plan-B onceliklendiricisiyle siralar."""
     endpoints = list(results.get("endpoints", [])) or [url]
 
     # Defense-in-depth: crawler artefaktı çöp URL'leri (özyinelemeli urljoin,
@@ -1267,12 +1366,9 @@ def _run_scan_phases(
         except Exception as _ep_exc:
             _logger.debug(f"[PlanB] EndpointPrioritizer error: {_ep_exc!r}")
 
-    # ===================== SKORLAMA + RAPORLAMA (EN SON) =====================
-    # Tüm taramalar (pasif/aktif/offensive/fuzz/OAST) bittikten SONRA tek
-    # seferde skorla + raporla. Böylece rapor HER bulguyu kapsar ve program
-    # "Tamamlandı" dediğinde gerçekten bitmiş olur.
-    print("[•] Skorlama/Doğrulama (MD)…")
-    t = mark("reporting")
+
+def _collect_and_verify_findings(results):
+    """Kova bulgulari + OAST olaylari -> gercek bulgu filtresi -> verify_and_score; kanit zincirleri."""
     buckets = get_bucket_results()
 
     all_dicts = []
@@ -1333,7 +1429,11 @@ def _run_scan_phases(
                         print(f"      - {c['title']} (score={c['chain_score']})")
         except Exception as _cb_exc:
             _logger.debug(f"[PlanB] EvidenceChainBuilder error: {_cb_exc!r}")
+    return buckets, final
 
+
+def _write_reports(cfg, url, results, detailed, mode, session, buckets, final):
+    """Rapor yukunu (kovalar + meta) kurar ve perform_reporting ile yazar."""
     report_payload = dict(results)
     report_payload.update(get_bucket_results())
     report_payload.update(buckets)
@@ -1371,21 +1471,7 @@ def _run_scan_phases(
 
     out = perform_reporting(session, cfg, report_payload)
     written = (out or {}).get("written", {})
-    mark("reporting", t)
-
-    # Rapor başarıyla üretildi → finally safety-net'in İKİNCİ kez raporlamasını
-    # engelle (çift "Raporlama süreci" çıktısını önler).
-    globals()["_REPORTING_DONE"] = True
-
-    if driver is not None:
-        quit_driver(driver)  # kapat + reaper kaydından düş
-    s = session
-    if s is not None:
-        getattr(s, 'close', lambda: None)()
-    print("\n[i] Tamamlandı.")
-    print(
-        # yazılan dosyalar ve webhook sonucunu içerir
-        f"[i] Üretilen dosyalar: {json.dumps(written, ensure_ascii=False)}")
+    return written
 
 
 if __name__ == "__main__":

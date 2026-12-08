@@ -39,6 +39,22 @@ class WAFBypassAdapter(HTTPAdapter):
         return getattr(s, name, default)
 
     def send(self, request: PreparedRequest, **kwargs):
+        self._rotate_proxy_if_due()
+        self._apply_identity_headers(request)
+        self._mutate_path(request)
+        self._apply_noise_headers(request)
+        self._apply_hpp(request)
+        self._apply_chunked_body(request)
+        self._apply_json_escape(request)
+        self._apply_overlong_path(request)
+        self._apply_param_fragmentation(request)
+        self._apply_newline_injection(request)
+        self._apply_encoding_chain(request)
+        self._apply_http2_pseudo(request)
+        return super().send(request, **kwargs)
+
+    def _rotate_proxy_if_due(self):
+        """Surekli IP rotasyonu: her _rotate_every istekte bir Tor proxy degistirir (yalniz WAFBypassSession)."""
         # 0. Continuous IP rotation — swap proxy every N requests
         sess = self._session_ref
         if sess is not None and hasattr(sess, "_req_counter"):
@@ -70,6 +86,8 @@ class WAFBypassAdapter(HTTPAdapter):
                 except Exception as exc:
                     logger.debug(f"[WAFBypass] Proxy rotation failed: {exc!r}")
 
+    def _apply_identity_headers(self, request):
+        """User-Agent rotasyonu, IP-spoofing basliklari ve X-Rewrite/X-Original-URL gecersiz kilma basliklari."""
         # 1. Rotate User-Agent
         if "User-Agent" not in request.headers or "python-requests" in request.headers["User-Agent"]:
             request.headers["User-Agent"] = get_random_user_agent()
@@ -86,6 +104,8 @@ class WAFBypassAdapter(HTTPAdapter):
         request.headers["X-Forwarded-Scheme"] = "https"
         request.headers["X-Forwarded-Proto"] = "https"
 
+    def _mutate_path(self, request):
+        """Bayrak-gudumlu yol mutasyonu (double/unicode/case, ozel oturumda yapisal taktik, PathMutator, sonek)."""
         # 3. Path Mutations — applied based on active bypass flags
         try:
             parsed = urlparse(request.url)
@@ -153,6 +173,8 @@ class WAFBypassAdapter(HTTPAdapter):
         except (ValueError, AttributeError) as exc:
             logger.debug(f"[WAFBypass] Path mutation failed: {exc!r}")
 
+    def _apply_noise_headers(self, request):
+        """Rastgele junk baslik ve tarayici gurultu basliklari (Accept-Language, DNT, Sec-Fetch-*)."""
         # 4. Header Modification (Junk)
         if random.random() < 0.3:
             junk_k, junk_v = _generate_junk_header()
@@ -175,6 +197,8 @@ class WAFBypassAdapter(HTTPAdapter):
         if "Sec-Fetch-User" not in request.headers:
             request.headers["Sec-Fetch-User"] = "?1"
 
+    def _apply_hpp(self, request):
+        """HTTP Parameter Pollution: bayrakla ya da ozel oturumda rastgele ilk parametreyi ikiler."""
         # 6. HPP — duplicate a real parameter to confuse WAF parsers. Rastgele
         # HPP de yalnız özel bypass oturumunda (bkz. 3d): genel oturumda enjekte
         # edilen parametreyi ikilemek payload'ı/yanıtı rastgele bozuyordu.
@@ -191,6 +215,8 @@ class WAFBypassAdapter(HTTPAdapter):
             except (ValueError, AttributeError) as exc:
                 logger.debug(f"[WAFBypass] HPP mutation failed: {exc!r}")
 
+    def _apply_chunked_body(self, request):
+        """_evasion_chunked: govdeyi chunked transfer-encoding ile yeniden kurar."""
         # 7. Chunked body encoding (_evasion_chunked flag)
         if self._get_flag("_evasion_chunked") and request.body:
             try:
@@ -208,6 +234,8 @@ class WAFBypassAdapter(HTTPAdapter):
             except (ImportError, AttributeError, TypeError) as exc:
                 logger.debug(f"[WAFBypass] Chunked encoding failed: {exc!r}")
 
+    def _apply_json_escape(self, request):
+        """_evasion_json_escape: JSON govdeyi unicode-escape eder."""
         # 8. JSON unicode escape (_evasion_json_escape flag)
         if self._get_flag("_evasion_json_escape") and request.body:
             try:
@@ -225,6 +253,8 @@ class WAFBypassAdapter(HTTPAdapter):
             except (ImportError, AttributeError, UnicodeDecodeError) as exc:
                 logger.debug(f"[WAFBypass] JSON unicode escape failed: {exc!r}")
 
+    def _apply_overlong_path(self, request):
+        """_evasion_overlong: yolu kismi overlong UTF-8 ile kodlar."""
         # 9. Overlong UTF-8 path encoding (_evasion_overlong flag)
         if self._get_flag("_evasion_overlong"):
             try:
@@ -236,6 +266,8 @@ class WAFBypassAdapter(HTTPAdapter):
             except (ImportError, AttributeError, ValueError) as exc:
                 logger.debug(f"[WAFBypass] Overlong UTF-8 encoding failed: {exc!r}")
 
+    def _apply_param_fragmentation(self, request):
+        """_evasion_param_frag: uzun sorgu degerlerini parcalar."""
         # 10. Parameter fragmentation (_evasion_param_frag flag)
         if self._get_flag("_evasion_param_frag"):
             try:
@@ -255,6 +287,8 @@ class WAFBypassAdapter(HTTPAdapter):
             except (ImportError, AttributeError, ValueError) as exc:
                 logger.debug(f"[WAFBypass] Param fragmentation failed: {exc!r}")
 
+    def _apply_newline_injection(self, request):
+        """_evasion_newline: ilk sorgu degerine CRLF dizisi ekler."""
         # 11. CRLF / newline injection in query string (_evasion_newline flag)
         if self._get_flag("_evasion_newline"):
             try:
@@ -271,6 +305,8 @@ class WAFBypassAdapter(HTTPAdapter):
             except (ImportError, AttributeError, ValueError) as exc:
                 logger.debug(f"[WAFBypass] CRLF injection failed: {exc!r}")
 
+    def _apply_encoding_chain(self, request):
+        """_evasion_encoding_chain: govdeye cok katmanli kodlama uygular."""
         # 12. EncodingChain — multi-layer payload encoding (_evasion_encoding_chain flag)
         if self._get_flag("_evasion_encoding_chain") and request.body:
             try:
@@ -286,6 +322,8 @@ class WAFBypassAdapter(HTTPAdapter):
             except (ImportError, AttributeError, UnicodeDecodeError) as exc:
                 logger.debug(f"[WAFBypass] EncodingChain failed: {exc!r}")
 
+    def _apply_http2_pseudo(self, request):
+        """_evasion_http2_pseudo: HTTP/2 pseudo-baslik sirasini oturuma yazar, pseudo olmayanlari ekler."""
         # 13. HTTP/2 pseudo-header reordering (_evasion_http2_pseudo flag)
         if self._get_flag("_evasion_http2_pseudo"):
             try:
@@ -309,8 +347,6 @@ class WAFBypassAdapter(HTTPAdapter):
                             request.headers[k] = v
             except (ImportError, AttributeError, ValueError) as exc:
                 logger.debug(f"[WAFBypass] HTTP2EvasionHelper failed: {exc!r}")
-
-        return super().send(request, **kwargs)
 
 class WAFBypassSession(requests.Session):
     """
