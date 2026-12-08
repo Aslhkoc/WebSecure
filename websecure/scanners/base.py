@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 import logging
@@ -176,6 +177,8 @@ class BaseScanner:
             return False
         if st in (404, 410) or st == 0:
             return False
+        if self._is_auth_wall(resp):
+            return False
         try:
             from websecure.core.fp_reducer import SoftNotFoundBaseline
             url = getattr(resp, "url", "") or ""
@@ -184,6 +187,29 @@ class BaseScanner:
         except Exception as exc:  # any failure → legacy behaviour, never over-suppress
             self.logger.debug(f"[{self.name}] path_exists fallback: {exc!r}")
             return True
+
+    _PASSWORD_INPUT_RE = re.compile(r"<input\b[^>]*\btype\s*=\s*[\"']?password", re.I)
+    _LOGIN_PATH_RE = re.compile(r"(?i)(?:log|sign)[-_]?in|auth|giris|oturum")
+
+    @classmethod
+    def _is_auth_wall(cls, resp: Any) -> bool:
+        """İstenen yol bir GİRİŞ SAYFASINA yönlendirildi mi? (kaynağa erişilmedi)
+
+        Korumalı her adres giriş formuna 302'ler; takip edilen 200 giriş sayfası
+        "yol var / erişilebilir" sanılıyordu (kimlikli e2e: 7 sahte Workflow Skip).
+        Yönlendirme + farklı son yol + parola alanı + istenen yol giriş yolu değil.
+        """
+        try:
+            history = getattr(resp, "history", None) or []
+            if not history:
+                return False
+            asked = urlparse(str(getattr(history[0], "url", "") or "")).path
+            final = urlparse(str(getattr(resp, "url", "") or "")).path
+            if not final or final == asked or cls._LOGIN_PATH_RE.search(asked or ""):
+                return False
+            return bool(cls._PASSWORD_INPUT_RE.search((getattr(resp, "text", "") or "")[:20000]))
+        except Exception:
+            return False
 
     def run(self, target: str, **kwargs) -> Any:
         raise NotImplementedError("Scanners must implement run()")

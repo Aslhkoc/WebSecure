@@ -107,10 +107,13 @@ def _smart_request(self, method, url, **kwargs):
                 _param_hint   = ""
                 if _kw_params:
                     _param_hint   = list(_kw_params.keys())[0] if isinstance(_kw_params, dict) else ""
+                # Canlı ekrana yazmadan önce maskele: giriş isteğinde parola/token
+                # düz metin basılıyordu (konsol + kayıtlı günlükler).
+                from websecure.core.redaction import redact_sensitive as _redact
                 if _kw_data:
-                    _payload_hint = str(_kw_data)[:60]
+                    _payload_hint = str(_redact(_kw_data))[:60]
                 elif _kw_json:
-                    _payload_hint = str(_kw_json)[:60]
+                    _payload_hint = str(_redact(_kw_json))[:60]
                 # Also extract from URL query string
                 if not _param_hint:
                     _qs = _up.parse_qs(_up.urlparse(url).query)

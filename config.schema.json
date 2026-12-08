@@ -517,6 +517,34 @@
               "type": "string"
             }
           }
+        },
+        "auth_check_url": {
+          "type": "string",
+          "description": "Oturum canlılık kontrol adresi (kimlikli sayfa). Verilmezse giriş sonrası sayfa kullanılır."
+        },
+        "logged_out_marker": {
+          "type": "string",
+          "description": "Yanıt gövdesinde görünürse oturum düşmüş sayılır (düz metin)."
+        },
+        "max_relogins": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 100,
+          "description": "Tarama başına yeniden giriş üst sınırı (oturum düşmesi)."
+        },
+        "logout_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ek çıkış adresleri; bu isteklerden sonra yeniden giriş yapılır ama istek tekrarlanmaz."
+        },
+        "login_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ek giriş sayfası yolları (bunlara yönlendirme = oturum düştü)."
         }
       }
     },

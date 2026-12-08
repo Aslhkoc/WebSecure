@@ -1,5 +1,5 @@
 from __future__ import annotations
-from websecure.core.http import hardened_session
+from websecure.core.http import auth_phase, hardened_session
 from websecure.core.auth.providers import create_twofactor_provider, read_2fa_config
 import logging
 import re
@@ -586,19 +586,195 @@ def _refresh_token(session: requests.Session, cfg: Dict[str, Any]) -> bool:
         _apply_bearer(session, token)
     return bool(token)
 
-def install_auth_retry_adapter(session: requests.Session, cfg: Dict[str, Any]) -> None:
-    orig = getattr(session, "request", None)
-    if not callable(orig) or getattr(session, "_auth_retry_installed", False):
-        return
+def _path_of(u: str) -> str:
+    try:
+        return (urlparse(str(u)).path or "/").rstrip("/") or "/"
+    except Exception:
+        return ""
 
-    def wrapped(method, url, **kwargs):
-        resp = orig(method, url, **kwargs)
-        if resp is not None and getattr(resp, "status_code", 0) == 401 and _refresh_token(session, cfg):
-            resp = orig(method, url, **kwargs)
+
+_LOGOUT_PATH_RX = re.compile(r"(?i)/(?:log|sign)[-_]?(?:out|off)(?:[/._?]|$)|/(?:cikis|exit)(?:[/._?]|$)")
+
+
+def _login_paths(cfg: Dict[str, Any]) -> Tuple[str, ...]:
+    """Yapılandırmadaki giriş sayfası yolları (iki şema: auth.login_url | auth.login.url)."""
+    auth = (cfg or {}).get("auth") or {}
+    raw = [auth.get("login_url"), (auth.get("login") or {}).get("url")]
+    raw += list(auth.get("login_paths") or [])
+    return tuple(p for p in {_path_of(r) for r in raw if r} if p)
+
+
+class SessionReauthGuard:
+    """Kimlikli taramada oturum düşmesini yakalayıp yeniden giriş yapan istek sarmalayıcı.
+
+    Oturum süresi dolunca ya da tarayıcı ``/logout``'a dokununca sonraki her istek
+    giriş sayfasına yönlenir; korumasız taramada giriş arkasındaki tüm açıklar
+    SESSİZCE kaçar. Koruyucu her yanıtta "oturum düştü" işaretlerine bakar:
+
+      * giriş sayfasına yönlendirme (takip edilmiş ``history`` ya da ``Location``),
+      * ``401``,
+      * yapılandırılmış ``auth.logged_out_marker`` (regex) gövdede.
+
+    İşaret görülünce (yanlış tetiği önlemek için) ``auth_check_url`` ile oturumun
+    GERÇEKTEN düştüğü doğrulanır, sonra yeniden giriş yapılıp istek BİR KEZ
+    tekrarlanır. Thread-güvenli (nesil sayacı: aynı düşüşe tek giriş), üst sınırlı
+    (``auth.max_relogins``), giriş isteklerinin kendisi ve isteğe özel
+    ``Authorization``/``Cookie`` başlığı taşıyan (bilerek kurcalayan) istekler muaf.
+    """
+
+    _CHECK_TTL = 2.0
+
+    def __init__(self, session: requests.Session, cfg: Dict[str, Any], orig: Callable[..., Any]):
+        import threading
+        auth = (cfg or {}).get("auth") or {}
+        self._session = session
+        self._cfg = cfg
+        self._orig = orig
+        self._lock = threading.Lock()
+        self._local = threading.local()
+        self.relogin: Optional[Callable[[], bool]] = None
+        self.check_url: Optional[str] = auth.get("auth_check_url") or None
+        self.login_paths = _login_paths(cfg)
+        self.logout_paths = tuple(_path_of(p) for p in (auth.get("logout_paths") or []) if p)
+        marker = auth.get("logged_out_marker")
+        self._marker = _safe_compile_marker(str(marker)) if marker else None
+        self._max = int(auth.get("max_relogins", 100) or 0)
+        self._generation = 0
+        self._checked_at = 0.0
+        self._checked_ok = False
+        self.stats: Dict[str, Any] = {"relogins": 0, "relogin_failures": 0,
+                                      "drops_detected": 0, "exhausted": False}
+
+    # -- tespit ---------------------------------------------------------------
+    def _is_login_path(self, u: str) -> bool:
+        return bool(self.login_paths) and _path_of(u) in self.login_paths
+
+    def _is_logout_request(self, u: str) -> bool:
+        path = _path_of(u)
+        return bool(_LOGOUT_PATH_RX.search(path + "/")) or path in self.logout_paths
+
+    def _signals_logout(self, url: str, kwargs: Dict[str, Any], resp: Any) -> bool:
+        if resp is None or self._is_login_path(url):
+            return False
+        if self._is_logout_request(url):
+            # Çıkış isteğini TEKRARLAMAK oturumu yeniden öldürür. Oturum öldü; bir
+            # sonraki istek düşüşü görüp yeniden girişi kendisi tetikler.
+            return False
+        hdrs = {str(k).lower() for k in (kwargs.get("headers") or {})}
+        if hdrs & {"authorization", "cookie"}:
+            return False  # tarayıcı kimliği bilerek kurcalıyor (JWT/oturum testleri)
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if status == 401:
+            return True
+        if any(self._is_login_path(getattr(h, "url", "")) for h in (getattr(resp, "history", None) or [])) \
+                or self._is_login_path(str(getattr(resp, "url", "") or "")):
+            return True
+        if 300 <= status < 400 and self._is_login_path(str(resp.headers.get("Location", "") or "")):
+            return True
+        if self._marker is not None:
+            try:
+                return bool(self._marker.search(resp.text or ""))
+            except Exception:
+                return False
+        return False
+
+    def _session_alive(self) -> bool:
+        """auth_check_url hâlâ kimlikli görünüyor mu? (kısa süre önbellekli)"""
+        if not self.check_url:
+            return False  # doğrulama imkânı yok → işarete güven
+        now = time.monotonic()
+        if now - self._checked_at < self._CHECK_TTL:
+            return self._checked_ok
+        try:
+            r = self._orig("GET", self.check_url, allow_redirects=True, timeout=15)
+            ok = (200 <= int(r.status_code) < 300 and not self._is_login_path(str(r.url))
+                  and not any(self._is_login_path(getattr(h, "url", "")) for h in r.history))
+        except Exception:
+            ok = False
+        self._checked_at, self._checked_ok = now, ok
+        return ok
+
+    # -- kurtarma -------------------------------------------------------------
+    def _recover(self, gen_seen: int) -> bool:
+        """Oturumu geri getir; True = isteği tekrarlamaya değer."""
+        with self._lock:
+            if self._generation != gen_seen:
+                return True  # başka thread az önce yeniden giriş yaptı
+            self.stats["drops_detected"] += 1
+            self._local.busy = True  # yenileme isteği koruyucuya geri girmesin (kilit yeniden-girişsiz)
+            try:
+                with auth_phase():
+                    refreshed = _refresh_token(self._session, self._cfg)
+            except Exception:
+                refreshed = False
+            finally:
+                self._local.busy = False
+            if refreshed:
+                self._generation += 1
+                return True
+            if self.relogin is None:
+                return False
+            if self._session_alive():
+                return False  # oturum yaşıyor: 401/yönlendirme yetkilendirme kaynaklı
+            if self.stats["relogins"] >= self._max:
+                if not self.stats["exhausted"]:
+                    self.stats["exhausted"] = True
+                    logging.getLogger(__name__).warning(
+                        "[Auth] Oturum %d kez düştü — yeniden giriş üst sınırı doldu; "
+                        "kalan istekler kimliksiz gidebilir (auth.max_relogins).", self._max)
+                return False
+            self._local.busy = True
+            try:
+                with auth_phase():
+                    ok = bool(self.relogin())
+            except Exception as exc:
+                logging.getLogger(__name__).warning("[Auth] Yeniden giriş hatası: %r", exc)
+                ok = False
+            finally:
+                self._local.busy = False
+            self._checked_at = 0.0
+            if ok:
+                self._generation += 1
+                self.stats["relogins"] += 1
+                logging.getLogger(__name__).info("[Auth] Oturum düştü → yeniden giriş yapıldı (#%d)",
+                                                 self.stats["relogins"])
+            else:
+                self.stats["relogin_failures"] += 1
+            return ok
+
+    def __call__(self, method, url, **kwargs):
+        if getattr(self._local, "busy", False):
+            return self._orig(method, url, **kwargs)  # yeniden girişin kendi istekleri
+        gen = self._generation
+        resp = self._orig(method, url, **kwargs)
+        if self._signals_logout(url, kwargs, resp) and self._recover(gen):
+            resp = self._orig(method, url, **kwargs)
         return resp
 
-    session.request = wrapped  # type: ignore[assignment]
-    session._auth_retry_installed = True  # type: ignore[attr-defined]
+
+def _run_in_auth_phase(fn: Callable[[], bool]) -> bool:
+    with auth_phase():
+        return bool(fn())
+
+
+def install_auth_retry_adapter(session: requests.Session, cfg: Dict[str, Any],
+                               relogin: Optional[Callable[[], bool]] = None,
+                               check_url: Optional[str] = None) -> Optional[SessionReauthGuard]:
+    """Oturuma SessionReauthGuard tak (idempotent). Sonradan çağrı yalnız
+    yeniden-giriş fonksiyonunu / doğrulama URL'sini günceller."""
+    guard = getattr(session, "_auth_guard", None)
+    if guard is None:
+        orig = getattr(session, "request", None)
+        if not callable(orig):
+            return None
+        guard = SessionReauthGuard(session, cfg, orig)
+        session.request = guard  # type: ignore[assignment]
+        session._auth_guard = guard  # type: ignore[attr-defined]
+    if relogin is not None:
+        guard.relogin = relogin
+    if check_url and not guard.check_url:
+        guard.check_url = check_url
+    return guard
 
 # -----------------------------------------------------------------------------
 # İki adımlı doğrulama (2FA): auth.two_factor | settings.security.two_factor
@@ -920,11 +1096,18 @@ def run_auth_flow(
     hints = _compile_success_hints(cfg)
 
     reqs = RequestsLoginStrategy(session, cfg, base_url, hints, event_cb=event_cb)
-    if reqs.run():
+    with auth_phase():
+        reqs_ok = reqs.run()
+    if reqs_ok:
         authenticated = True
+        # Oturum tarama sırasında düşerse (süre dolumu / /logout) aynı stratejiyle
+        # sessizce yeniden giriş — giriş arkası kapsam kaybolmasın.
+        install_auth_retry_adapter(
+            session, cfg,
+            relogin=lambda: RequestsLoginStrategy(session, cfg, base_url, hints).run())
 
     wds = WebDriverLoginStrategy(session, cfg, driver, base_url, hints, event_cb=event_cb)
-    if not authenticated and wds.run():
+    if not authenticated and _run_in_auth_phase(wds.run):
         authenticated = True
 
     add_result = _import_attr("websecure.core.reporting", "add_result")
@@ -1047,7 +1230,8 @@ def smart_login(session: requests.Session,
         ok = False
     roles = ((cfg.get("auth") or {}).get("roles") or [])
     if roles:
-        role_sessions = build_role_sessions(session, cfg, debug=debug)
+        with auth_phase():
+            role_sessions = build_role_sessions(session, cfg, debug=debug)
         # Oturuma iliştir: faz runner'ları (IDOR / AuthMatrix) _role_sessions_of(ctx)
         # ile buradan okur. Eskiden session._role_sessions yazılıp ctx.role_sessions
         # okunuyordu → rol oturumları kurulup (her rol için login) hiç kullanılmıyordu.

@@ -3,6 +3,7 @@
 websecure.core.http paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import random
 import threading
@@ -221,6 +222,25 @@ def set_active_phase(name: str) -> None:
     prof = _HTTP_POLICY["phase_profiles"].get(name, {})
     initial = _to_float(prof.get("initial_rps"), None)
     _CURRENT_RPS.set(max(0.1, initial) if initial else None)
+
+AUTH_PHASE = "authentication"
+
+
+@contextlib.contextmanager
+def auth_phase():
+    """Kimlik doğrulama isteklerini kendi faz bağlamında çalıştır.
+
+    Faz dışı (ACTIVE_PHASE varsayılanı "discovery") ya da keşif fazındaki bir
+    thread'den yapılan giriş POST'u idempotent-first politikasıyla ENGELLENİYORDU
+    → yapılandırılmış form girişi sessizce başarısız, oturum düşünce yeniden giriş
+    imkânsız. Giriş kullanıcının açıkça verdiği bir adımdır; keşif isteği değildir.
+    Önceki faz çıkışta geri yüklenir (ContextVar token)."""
+    token = ACTIVE_PHASE.set(AUTH_PHASE)
+    try:
+        yield
+    finally:
+        ACTIVE_PHASE.reset(token)
+
 
 def install_http_phase_policies(cfg: dict) -> None:
     http_cfg = cfg.get("http", {}) if isinstance(cfg, dict) else {}

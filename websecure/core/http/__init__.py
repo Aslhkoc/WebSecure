@@ -60,6 +60,7 @@ from websecure.core.http._metrics import (
 from websecure.core.http._policy import (
     configure_request_rate,
     set_active_phase,
+    auth_phase,
     install_http_phase_policies,
     _respect_idempotent_first,
 )
@@ -127,6 +128,7 @@ __all__ = [
     'note_http_response',
     'configure_request_rate',
     'set_active_phase',
+    'auth_phase',
     'install_http_phase_policies',
     '_respect_idempotent_first',
     'SmartSession',

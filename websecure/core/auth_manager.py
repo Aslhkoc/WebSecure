@@ -14,7 +14,12 @@ Config (config.json → "auth" key):
         "cookie": {"name": "value"},       # for type=cookie
         "api_key_header": "X-API-Key",     # for type=api_key (default X-API-Key)
         "jwt_refresh_url": "...",          # optional JWT refresh endpoint
+        "auth_check_url": "...",           # oturum canlı mı? (yoksa giriş sonrası sayfa)
+        "logged_out_marker": "...",        # gövdede görünürse oturum düşmüş say (düz metin)
+        "max_relogins": 100,               # tarama başına yeniden giriş üst sınırı
     }
+Form girişinde oturum düşerse (süre dolumu, /logout) SessionReauthGuard yeniden
+giriş yapıp isteği tekrarlar; sayaçlar ctx.results["auth_meta"]["reauth"].
 
 Usage in phases/__init__.py:
     from websecure.core.auth_manager import AuthManager
@@ -25,12 +30,14 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any, Dict, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from requests import Session
 
 from websecure.core.auth_flow import _looks_authenticated as _flow_looks_authenticated
 from websecure.core.auth_flow import extract_csrf as _extract_csrf
+from websecure.core.auth_flow import install_auth_retry_adapter as _install_reauth
+from websecure.core.http import auth_phase as _auth_phase
 from websecure.core.http import hardened_session as _hardened_session
 
 _logger = logging.getLogger(__name__)
@@ -57,6 +64,18 @@ def _detect_form_fields(html: str) -> Dict[str, str]:
     return fields
 
 
+_FORM_RE = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.I | re.S)
+
+
+def _login_form(html: str):
+    """(form iç HTML'i, action) — parola alanı taşıyan ilk form; yoksa tüm sayfa."""
+    for m in _FORM_RE.finditer(html or ""):
+        if re.search(r'type=["\']?password', m.group(2), re.I):
+            am = re.search(r'action=["\']([^"\']*)["\']', m.group(1), re.I)
+            return m.group(2), (am.group(1).strip() if am else "")
+    return html or "", ""
+
+
 def _looks_authenticated(text: str, indicator: Optional[str] = None) -> bool:
     """Kullanıcı tanımlı başarı göstergesi varsa önce o; yoksa tek kaynak
     auth_flow._looks_authenticated (ortak başarı ipuçları)."""
@@ -77,6 +96,7 @@ class AuthManager:
         self._session = session
         self._base_url = base_url.rstrip("/")
         self._auth_type = (cfg.get("type") or "none").lower().strip()
+        self._landing_url: Optional[str] = None  # giriş sonrası kimlikli sayfa
 
     # ------------------------------------------------------------------
     # Public API
@@ -102,7 +122,8 @@ class AuthManager:
 
         base_url = getattr(ctx, "url", "") or ""
         mgr = cls(auth_cfg, session, base_url)
-        ok = mgr._run()
+        with _auth_phase():  # giriş POST'u keşif politikasına takılmasın
+            ok = mgr._run()
 
         if not hasattr(ctx, "results") or ctx.results is None:
             ctx.results = {}
@@ -110,6 +131,12 @@ class AuthManager:
         ctx.results["auth_meta"]["type"] = mgr._auth_type
         ctx.results["auth_meta"]["success"] = ok
         ctx.results["auth_meta"]["authenticated"] = ok
+
+        if ok and mgr._auth_type in ("form", "form_login"):
+            guard = _install_reauth(session, {"auth": auth_cfg}, relogin=mgr._run,
+                                    check_url=mgr._landing_url)
+            if guard is not None:
+                ctx.results["auth_meta"]["reauth"] = guard.stats  # canlı sayaçlar
 
         if ok:
             _logger.info(f"[AuthManager] Authentication succeeded (type={mgr._auth_type})")
@@ -167,8 +194,11 @@ class AuthManager:
             _logger.warning(f"[AuthManager] GET {login_url} failed: {e}")
             return False
 
-        fields = _detect_form_fields(html)
+        form_html, action = _login_form(html)
+        fields = _detect_form_fields(form_html)
         csrf_token = _extract_csrf(html)
+        # Form başka bir adrese gönderiyorsa (sayfa ≠ action) oraya POST et.
+        post_url = urljoin(str(getattr(resp, "url", "") or login_url), action) if action else login_url
 
         # Fill credentials into detected fields
         user_key = self._detect_field_key(fields, ("username", "user", "email", "login", "name"))
@@ -191,7 +221,7 @@ class AuthManager:
         # Step 2: POST login
         try:
             post_resp = self._session.post(
-                login_url, data=fields,
+                post_url, data=fields,
                 headers={"Referer": login_url},
                 timeout=15, allow_redirects=True,
             )
@@ -203,6 +233,7 @@ class AuthManager:
 
         # Step 3: Verify authentication
         if _looks_authenticated(body, indicator):
+            self._landing_url = self._landing(post_resp, login_url)
             return True
 
         # Follow redirect and check again
@@ -211,6 +242,7 @@ class AuthManager:
             try:
                 verify_resp = self._session.get(final_url, timeout=10)
                 if _looks_authenticated(verify_resp.text or "", indicator):
+                    self._landing_url = self._landing(verify_resp, login_url)
                     return True
             except Exception as _e:
                 _logger.debug(f"[AuthManager] Auth verify request failed: {_e!r}")
@@ -222,12 +254,21 @@ class AuthManager:
                     self._base_url + path, timeout=8, allow_redirects=True,
                 )
                 if vr.status_code == 200 and _looks_authenticated(vr.text or "", indicator):
+                    self._landing_url = self._landing(vr, login_url)
                     return True
             except Exception:
                 continue
 
         _logger.warning("[AuthManager] Form login: no success indicator found.")
         return False
+
+    @staticmethod
+    def _landing(resp: Any, login_url: str) -> Optional[str]:
+        """Giriş sonrası kimlikli sayfa (oturum-canlılık kontrolü için); giriş sayfasıysa yok."""
+        u = str(getattr(resp, "url", "") or "")
+        if not u or urlparse(u).path.rstrip("/") == urlparse(login_url).path.rstrip("/"):
+            return None
+        return u
 
     @staticmethod
     def _detect_field_key(fields: Dict[str, str], candidates) -> Optional[str]:

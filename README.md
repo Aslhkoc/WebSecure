@@ -161,6 +161,27 @@ kendisi üretir/alır ve gönderir (form ve tarayıcı girişinde). `config.json
 - Opsiyonel: `field` (kod alanının adı; verilmezse sayfadan bulunur), `url` (kod
   sayfası yönlendirmeyle gelmiyorsa adresi).
 
+### Oturum düşerse otomatik yeniden giriş
+
+Kimlikli taramada oturum süresi dolarsa ya da tarayıcı bir çıkış (`/logout`) adresine
+dokunursa, WebSecure bunu fark eder (giriş sayfasına yönlendirme, `401` veya
+`logged_out_marker`), oturumun gerçekten düştüğünü doğrular, yeniden giriş yapar ve
+isteği bir kez tekrarlar. Böylece giriş arkasındaki sayfalar taramanın ortasında
+kaybolmaz. Çıkış isteğinin kendisi tekrarlanmaz.
+
+```json
+"auth": {
+  "type": "form",
+  "login_url": "https://site/login",
+  "username": "alice", "password": "...",
+  "auth_check_url": "https://site/account",
+  "max_relogins": 100
+}
+```
+
+Tarama sonunda sayaçlar `auth_meta.reauth` içindedir (`relogins`, `drops_detected`,
+`exhausted`).
+
 ---
 
 ## Opsiyonel özellikler
