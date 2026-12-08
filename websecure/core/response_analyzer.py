@@ -530,7 +530,7 @@ class ResponseBehaviorAnalyzer:
                 t0 = time.time()
                 resp = self.session.get(url, timeout=timeout)
                 elapsed = time.time() - t0
-                resp.elapsed = type("E", (), {"total_seconds": lambda self: elapsed})()
+                resp.elapsed = type("E", (), {"total_seconds": lambda self, _e=elapsed: _e})()
                 cap = BaselineCapture.from_response(resp, url, param)
                 captures.append(cap)
             except Exception as exc:

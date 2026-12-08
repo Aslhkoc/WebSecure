@@ -84,11 +84,7 @@ def _runner_katana(ctx) -> None:
         # /[pagePath] gibi route-şablonlarından çöp URL üretebilir (docs.kick.com
         # taramasında görüldü). Havuza girmeden ele — yoksa Tor üzerinde boşa
         # istek harcanır ve rapor şişer.
-        try:
-            from websecure.core.utils import is_junk_url as _is_junk, is_streaming_endpoint as _is_stream
-        except Exception:
-            _is_junk = lambda _u: False  # noqa: E731 — import güvenliği
-            _is_stream = lambda _u: False  # noqa: E731
+        from websecure.core.utils import is_junk_url as _is_junk, is_streaming_endpoint as _is_stream
         # ctx.results["endpoints"] 'a katana URL'lerini ekle. socket.io/SSE/long-poll
         # uçlarını enjeksiyon havuzuna SOKMA (XSS/SQLi onlara payload atıp Tor'da
         # ~45s asılı kalıyor, yansıma imkânsız = verimsiz). ws_fuzz bunları kendi

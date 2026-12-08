@@ -100,7 +100,7 @@ class BasePlugin(ABC):
         """Plugin hazır mı? (bağımlılık kontrolü vb.)"""
         return True
 
-    def cleanup(self) -> None:
+    def cleanup(self) -> None:  # noqa: B027 — bilinçli opsiyonel kanca (no-op varsayılan), abstract değil
         """Tarama sonrası temizlik (opsiyonel)."""
 
 

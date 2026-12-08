@@ -181,7 +181,7 @@ class BashCompletionGenerator(BaseCompletionGenerator):
 
         # choice listesi (--flag -> değerler)
         choice_cases: List[str] = []
-        for cmd, spec in _CLI_TREE.items():
+        for spec in _CLI_TREE.values():
             for flag, vals in spec.get("choices", {}).items():
                 if vals:
                     vals_str = " ".join(vals)

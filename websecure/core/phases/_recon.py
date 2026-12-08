@@ -41,7 +41,7 @@ def _detect_technologies(resp) -> set:
     Detect technologies from an HTTP response object.
     Returns a set of lowercase technology identifiers.
     """
-    techs = set()
+    techs: set[str] = set()
     if resp is None:
         return techs
 
@@ -824,7 +824,7 @@ def run_discovery_extended(ctx) -> None:
              t_cookie = ""
              # Try to get HTML from crawler results if available, else fetch
              if isinstance(res, dict) and res.get("html"):
-                  t_html = res.get("html")
+                  t_html = str(res.get("html") or "")
              elif ctx.session:
                   # Quick fetch
                   try:

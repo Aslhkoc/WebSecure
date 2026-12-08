@@ -387,7 +387,7 @@ class SQLInjectionScanner(BaseScanner):
 
         true_lens: List[float] = []
         false_lens: List[float] = []
-        for tp, fp in zip(true_payloads, false_payloads):
+        for tp, fp in zip(true_payloads, false_payloads, strict=False):
             sig = _pair_signal(tp, fp)
             # Tekrar doğrulama: aynı çift ikinci kez de aynı ayrımı vermeli
             # (tek seferlik geçici yanıt sapmasını eler).

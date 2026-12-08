@@ -138,7 +138,7 @@ class SQLMapWrapper(ToolIntegration):
             ))
         return findings
 
-    def scan(self, target: str, batch: bool = True, risk: int = 3, level: int = 5, extra_args: List[str] = None, proxy: str = None, profile_cfg: dict = None, run_timeout: Optional[int] = None) -> List[Dict[str, Any]]:
+    def scan(self, target: str, batch: bool = True, risk: int = 3, level: int = 5, extra_args: Optional[List[str]] = None, proxy: Optional[str] = None, profile_cfg: Optional[dict] = None, run_timeout: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Runs sqlmap on the target.
         Note: Parsing sqlmap textual output is hard. 

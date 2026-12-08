@@ -132,7 +132,7 @@ def get_http_metrics() -> dict:
     # [Fix] Gerçek 403 sayacı "ban_403"tur; eski kod boş "403" anahtarını okuyordu
     # (her zaman 0) → 403_ratio hep 0.0 çıkıyordu. Her iki anahtarı da yokla.
     forb = int(HTTP_METRICS.get("ban_403", 0) or HTTP_METRICS.get("403", 0) or 0)
-    metrics = {
+    metrics: dict[str, float] = {
         k: (len(v) if isinstance(v, list) else int(v) if v is not None else 0)
         for k, v in HTTP_METRICS.items()
     }

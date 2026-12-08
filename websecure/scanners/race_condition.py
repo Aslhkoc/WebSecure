@@ -725,7 +725,7 @@ class RaceAuthBypassProber(BaseScanner):
             session_ids: List[str] = []
             lock = threading.Lock()
 
-            def _create():
+            def _create(url=url, lock=lock, session_ids=session_ids):
                 try:
                     
                     s = _hardened_session({})

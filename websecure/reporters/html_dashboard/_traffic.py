@@ -110,7 +110,7 @@ def _build_traffic_html(results, findings, waf_badge_color, waf_label):
             return (int(s.get("403", 0)) + int(s.get("429", 0)), sum(int(v) for k, v in s.items() if k != "last"))
         _loc_rows = ""
         for _path, _s in sorted(status_locations.items(), key=_loc_score, reverse=True)[:40]:
-            def _cell(key, color):
+            def _cell(key, color, _s=_s):
                 v = int(_s.get(key, 0))
                 return f"<span style='color:{color};font-weight:600'>{v}</span>" if v else "<span style='color:var(--text-muted)'>0</span>"
             _blocked = int(_s.get("403", 0)) + int(_s.get("429", 0))

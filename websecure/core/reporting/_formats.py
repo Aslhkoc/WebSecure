@@ -396,7 +396,7 @@ def _write_evidence_bundle(results: Dict, out_dir: str) -> Optional[str]:
     from pathlib import Path as _P
     ev_dir = _P(out_dir) / 'evidence'
     ev_dir.mkdir(parents=True, exist_ok=True)
-    manifest = {'files': []}
+    manifest: Dict[str, List[Any]] = {'files': []}
     copied = 0
     # artifacts (accept both list[str] and list[dict] and dict{'files': [...]})
     _arts = results.get('artifacts') or []

@@ -186,7 +186,7 @@ def _summarize_auth_gap(results: Dict[str, Any]) -> Dict[str, Any]:
     for it in items:
         c = str(it.get("class") or "unknown")
         by_class[c] = by_class.get(c, 0) + 1
-    top_urls = {}
+    top_urls: Dict[str, int] = {}
     for it in items:
         u = it.get("url")
         if not u: continue

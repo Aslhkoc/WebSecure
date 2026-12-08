@@ -890,8 +890,10 @@ def smart_login(session: requests.Session,
     roles = ((cfg.get("auth") or {}).get("roles") or [])
     if roles:
         role_sessions = build_role_sessions(session, cfg, debug=debug)
-        # Attach to session so scanners can access per-role sessions
-        setattr(session, "_role_sessions", role_sessions)
+        # Oturuma iliştir: faz runner'ları (IDOR / AuthMatrix) _role_sessions_of(ctx)
+        # ile buradan okur. Eskiden session._role_sessions yazılıp ctx.role_sessions
+        # okunuyordu → rol oturumları kurulup (her rol için login) hiç kullanılmıyordu.
+        session.role_sessions = role_sessions
     return bool(ok)
 
 # -----------------------------------------------------------------------------

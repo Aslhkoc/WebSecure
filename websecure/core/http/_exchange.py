@@ -19,7 +19,7 @@ from websecure.core.utils.helpers import as_float
 try:
     import httpx
 except ImportError:
-    httpx = None
+    httpx = None  # type: ignore[assignment]  # opsiyonel bağımlılık
 
 
 _logger = logging.getLogger("websecure.core.http")
@@ -50,7 +50,7 @@ ACTIVE_PHASE = contextvars.ContextVar("ACTIVE_PHASE", default="discovery")
 # it to a finding so the report can show, for each vuln: the exact payload, WHERE
 # it was injected, and the response that came back ("şu payload şu kısma uygulandı
 # şu cevap geldi"). Snapshot is intentionally small (2 KB body snippet).
-_LAST_EXCHANGE = contextvars.ContextVar("_LAST_EXCHANGE", default=None)
+_LAST_EXCHANGE: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("_LAST_EXCHANGE", default=None)
 
 
 def get_last_exchange():

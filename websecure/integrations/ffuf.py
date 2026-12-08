@@ -200,8 +200,8 @@ class FFUFWrapper(ToolIntegration):
                  match_codes: str = "200,204,301,302,307,401,403,405,500",
                  filter_size: Optional[str] = None,
                  custom_args: Optional[List[str]] = None,
-                 proxy: str = None,
-                 profile_cfg: dict = None,
+                 proxy: Optional[str] = None,
+                 profile_cfg: Optional[dict] = None,
                  maxtime: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Runs FFUF against the target URL.
@@ -690,8 +690,8 @@ class FeroxbusterWrapper(ToolIntegration):
         p = Path(__file__).resolve().parent.parent / "wordlists" / "dirs.txt"
         return str(p) if p.exists() else None
 
-    def scan(self, target: str, wordlist: str = None, threads: int = 50,
-             depth: int = 1, extra_args: List[str] = None) -> List[Dict[str, Any]]:
+    def scan(self, target: str, wordlist: Optional[str] = None, threads: int = 50,
+             depth: int = 1, extra_args: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         if not self.is_available():
             logger.warning("Feroxbuster binary not found.")
             return []

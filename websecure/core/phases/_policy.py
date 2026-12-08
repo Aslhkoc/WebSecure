@@ -419,7 +419,7 @@ def _safe(ctx, fn: Callable[[], None], phase_id: str) -> None:
     """
     err: Dict[str, str] = {}
 
-    phase_timeout = _PHASE_TIMEOUTS.get(phase_id, _DEFAULT_PHASE_TIMEOUT)
+    phase_timeout: float = _PHASE_TIMEOUTS.get(phase_id, _DEFAULT_PHASE_TIMEOUT)
 
     # Stealth profilinde harici araçlara (ffuf, feroxbuster, sqlmap) 3x zaman ver —
     # çünkü -rate 1-2 ile çalışıyorlar ve aynı iş çok daha uzun sürüyor.

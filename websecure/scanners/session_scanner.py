@@ -385,7 +385,7 @@ class JWTExpiryBypassProber(BaseScanner):
                 if m:
                     return m.group(0)
         # Check cookies
-        for k, v in r.cookies.items():
+        for v in r.cookies.values():
             m = re.search(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*', v)
             if m:
                 return m.group(0)

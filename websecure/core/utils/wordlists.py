@@ -1,6 +1,6 @@
 import os
 import pathlib
-from typing import List, Dict
+from typing import Any, Dict, List, Optional
 
 # ---------------------------------------------------------------------------
 # Common external wordlist suite paths (SecLists, PayloadAllTheThings, etc.)
@@ -104,7 +104,7 @@ _SECLISTS_CURATED: Dict[str, List[str]] = {
 }
 
 
-def collect_all_wordlists(base_dirs: List[str] = None) -> Dict[str, object]:
+def collect_all_wordlists(base_dirs: Optional[List[str]] = None) -> Dict[str, Any]:
     """
     Finds all wordlist files from:
       1. Project-local websecure/wordlists/ and websecure/wordlists_custom/
@@ -189,7 +189,7 @@ def collect_all_wordlists(base_dirs: List[str] = None) -> Dict[str, object]:
     # PayloadAllTheThings fuzzing payloads — files already in found_files from first pass;
     # walk again only to build the curated fuzzing index
     if patt_root:
-        for root, dirs, files in os.walk(patt_root):
+        for root, _dirs, files in os.walk(patt_root):
             for fname in files:
                 if fname.lower().endswith(".txt"):
                     curated.setdefault("fuzzing", []).append(os.path.join(root, fname))

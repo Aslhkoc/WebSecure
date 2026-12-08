@@ -1263,7 +1263,7 @@ class TwoFABypassProber(BaseScanner):
             {"X-Forwarded-For": f"1.2.3.{i}"} for i in range(len(invalid_codes))
         ]
         success_count = 0
-        for code, headers in zip(invalid_codes, headers_to_try):
+        for code, headers in zip(invalid_codes, headers_to_try, strict=False):
             try:
                 r = self.session.post(
                     two_fa_url,

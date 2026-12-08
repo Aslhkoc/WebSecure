@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import signal
 import threading
+from typing import Optional
 from websecure.core.phases._common import (
     _logger,
 )
@@ -35,7 +36,7 @@ def _current_phase_tag() -> str:
         return ""
 
 
-def register_child_proc(proc, phase: str = None) -> None:
+def register_child_proc(proc, phase: Optional[str] = None) -> None:
     """Subprocess'i registry'e kaydet. phase verilmezse aktif fazdan alınır →
     faz terk edilince yalnız o fazın çocukları hedeflenebilsin."""
     tag = phase if phase is not None else _current_phase_tag()

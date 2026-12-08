@@ -488,7 +488,7 @@ class SSTIScanner(BaseScanner):
             parsed = urlparse(url)
             params = dict(parse_qsl(parsed.query))
 
-            def inject_fn(u: str, p: str, pl: str) -> str:
+            def inject_fn(u: str, p: str, pl: str, params=params, parsed=parsed) -> str:
                 params[p] = pl
                 return urlunparse(parsed._replace(query=urlencode(params)))
 

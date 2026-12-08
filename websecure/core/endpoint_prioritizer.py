@@ -73,7 +73,7 @@ _HIGH_VALUE_PARAMS = frozenset({
     "return", "returnto", "return_to", "goto", "target", "dest",
     "destination", "ref", "referrer", "referer",
     # File inclusion
-    "file", "path", "dir", "page", "template", "include",
+    "file", "path", "dir", "template", "include",
     "module", "view", "document", "doc", "src",
     # SSTI
     "name", "title", "subject", "message", "body", "content",

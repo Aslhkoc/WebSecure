@@ -1187,7 +1187,7 @@ class ContentTypeSwitchingProber(BaseScanner):
         url_params = _extract_params(target)
         post_params = list(kwargs.get("post_params", url_params or [("id", "1"), ("q", "test")]))
 
-        for name, orig_value in post_params:
+        for name, _orig_value in post_params:
             canary = _canary()
             form_result = self._send_form(target, name, canary)
             json_result = self._send_json(target, name, canary)

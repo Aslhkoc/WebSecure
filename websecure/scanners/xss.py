@@ -1029,7 +1029,7 @@ class XSSScanner(BaseScanner):
             )
 
 
-def run(url, session=None, results=None, debug=False, oast_domain: str = None, **kwargs):
+def run(url, session=None, results=None, debug=False, oast_domain: Optional[str] = None, **kwargs):
     scanner = XSSScanner(session, results, debug, oast_domain=oast_domain)
     scanner.run(url, results=results, **kwargs)
 

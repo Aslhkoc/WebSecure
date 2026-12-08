@@ -24,13 +24,13 @@ from websecure.core.http._lifecycle import (
 )
 
 
-_IDENTITY_POOLS = {
+_IDENTITY_POOLS: Dict[str, list[str]] = {
     "user_agents": [],
     "accept_language": [],
     "accept": []
 }
 
-_HTTP_POLICY = {
+_HTTP_POLICY: Dict[str, Any] = {
     "phase_profiles": {},
     "rate_limit": {
         "recover_step": 1,
@@ -56,7 +56,7 @@ _HTTP_POLICY = {
 # (http.phase_profiles.<faz>.initial_rps/max_rps) override'ını taşır.
 _DEFAULT_BASE_RPS: float = 10.0
 _BASE_RPS: float = _DEFAULT_BASE_RPS
-_CURRENT_RPS = contextvars.ContextVar("CURRENT_RPS", default=None)
+_CURRENT_RPS: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar("CURRENT_RPS", default=None)
 
 
 def configure_request_rate(cfg: Mapping[str, Any] | None) -> float:
@@ -85,7 +85,7 @@ def _current_rps() -> float:
     override = _CURRENT_RPS.get()
     return float(override) if override else _BASE_RPS
 
-_LAST_IDENTITY = contextvars.ContextVar("LAST_IDENTITY", default=None)
+_LAST_IDENTITY: contextvars.ContextVar[Optional[Dict[str, str]]] = contextvars.ContextVar("LAST_IDENTITY", default=None)
 _LAST_CANARY_TS = 0.0
 _LAST_CANARY_TS_LOCK = threading.Lock()
 

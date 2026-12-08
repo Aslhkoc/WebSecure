@@ -475,7 +475,7 @@ class CmdiScanner(BaseScanner):
         """Inject CMDI payloads into JSON body (REST API surface)."""
         base = {k: v for k, v in params}
         for key in list(base.keys()):
-            for payload, technique in _CMDI_PAYLOADS_CORE[:6]:  # top payloads only
+            for payload, _technique in _CMDI_PAYLOADS_CORE[:6]:  # top payloads only
                 data = dict(base)
                 data[key] = data[key] + payload
                 try:
@@ -502,7 +502,7 @@ class CmdiScanner(BaseScanner):
     ) -> None:
         """Inject CMDI payloads into HTTP headers (X-Forwarded-For, Referer, User-Agent…)."""
         for header in self._CMDI_HEADERS:
-            for payload, technique in _CMDI_PAYLOADS_CORE[:8]:
+            for payload, _technique in _CMDI_PAYLOADS_CORE[:8]:
                 try:
                     resp = self.session.get(
                         url, headers={header: "127.0.0.1" + payload},
@@ -644,7 +644,7 @@ class CMDiOOBDNSProber(BaseScanner):
                 (f"& ping -n 1 {probe_host}",         "windows_ping_amp"),
             ]
 
-            for payload, technique in oob_payloads:
+            for payload, _technique in oob_payloads:
                 encoded_payload = urllib.parse.quote(payload, safe="")
                 new_qs = [(p, v + payload if p == param_name else v) for p, v in params]
                 t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))

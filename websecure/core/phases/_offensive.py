@@ -130,7 +130,7 @@ def _runner_oast_active(ctx) -> None:
                                 "status": f"budget_exceeded:{int(_budget)}s",
                                 "targets_scanned": _done})
             break
-        disc = {"query": [], "body": [], "json": [], "headers": [], "cookies": []}
+        disc: Dict[str, List[Any]] = {"query": [], "body": [], "json": [], "headers": [], "cookies": []}
         try:
             findings = run_oast_on_target(
                 session, target={"url": u, "method": "GET"}, oast_client=client,
@@ -204,7 +204,7 @@ def _runner_open_redirect(ctx) -> None:
 def _runner_scanners_ssrf_xxe(ctx) -> None:
     """scanners.ssrf_xxe.scan(...) çağrısı için imza-uyumlu sargı."""
     mod = _opt_import("websecure.scanners.ssrf_xxe")
-    if not mod or not hasattr(mod, "scan") or not callable(getattr(mod, "scan")):
+    if not mod or not hasattr(mod, "scan") or not callable(mod.scan):
         add_result("offensive", {
             "type": "SSRF/XXE",
             "severity": "Informational",
@@ -223,7 +223,7 @@ def _runner_scanners_ssrf_xxe(ctx) -> None:
     # OAST taraması başlamadan interactsh'e kayıt ol -> subdomain al
     oast_domain = _setup_oast_domain(ctx)
 
-    scan = getattr(mod, "scan")
+    scan = mod.scan
     cfg = getattr(ctx, "config", {}) or {}
     oast_cfg = dict(cfg.get("oast", {}) or {})
 
@@ -513,7 +513,7 @@ def _runner_graphql(ctx) -> None:
         base = (getattr(ctx, "url", "") or "").rstrip("/")
         gql_url = base + "/graphql"
 
-    if rpc_mod and hasattr(rpc_mod, "GraphQLClient") and callable(getattr(rpc_mod, "GraphQLClient")):
+    if rpc_mod and hasattr(rpc_mod, "GraphQLClient") and callable(rpc_mod.GraphQLClient):
         client = rpc_mod.GraphQLClient(getattr(ctx, "session", None),
                                        timeout=float(_get(getattr(ctx, "config", {}) or {}, "timeouts.graphql", 20.0)),
                                        verify_tls=True)
@@ -547,12 +547,12 @@ def _runner_graphql(ctx) -> None:
         return
 
     probes: List[Tuple[str, Callable]] = []
-    if hasattr(att_mod, "probe_persisted_query_bypass") and callable(getattr(att_mod, "probe_persisted_query_bypass")):
-        probes.append(("PersistedQuery", getattr(att_mod, "probe_persisted_query_bypass")))
-    if hasattr(att_mod, "probe_batch_alias_storm") and callable(getattr(att_mod, "probe_batch_alias_storm")):
-        probes.append(("AliasStorm", getattr(att_mod, "probe_batch_alias_storm")))
-    if hasattr(att_mod, "probe_introspection_bypass") and callable(getattr(att_mod, "probe_introspection_bypass")):
-        probes.append(("IntrospectionBypass", getattr(att_mod, "probe_introspection_bypass")))
+    if hasattr(att_mod, "probe_persisted_query_bypass") and callable(att_mod.probe_persisted_query_bypass):
+        probes.append(("PersistedQuery", att_mod.probe_persisted_query_bypass))
+    if hasattr(att_mod, "probe_batch_alias_storm") and callable(att_mod.probe_batch_alias_storm):
+        probes.append(("AliasStorm", att_mod.probe_batch_alias_storm))
+    if hasattr(att_mod, "probe_introspection_bypass") and callable(att_mod.probe_introspection_bypass):
+        probes.append(("IntrospectionBypass", att_mod.probe_introspection_bypass))
 
     # Hata yakalama her probe thread'inin İÇİNDE yapılır; process-global
     # threading.excepthook KULLANILMAZ (bu fonksiyonun kendisi de offensive
@@ -598,8 +598,8 @@ def _runner_graphql(ctx) -> None:
         t.start()
         ts.append(t)
 
-    for t in ts:
-        t.join()
+    for th in ts:
+        th.join()
 
     for it in findings_acc:
         add_result("offensive", it)
@@ -627,7 +627,7 @@ def _runner_passive_recon(ctx) -> None:
     # yeni eklenen bulguları merkezî rapora köprüle (ctx.results tek başına rapora
     # düşmeyebilir — subdomain/httpx ile aynı sınıf). Rapor dedup'ı (type,url,param)
     # olası çift kaydı eler.
-    if hasattr(mod, "run") and callable(getattr(mod, "run")):
+    if hasattr(mod, "run") and callable(mod.run):
         _before = len(results.get("passive", []) or [])
         try:
             mod.run(base_url, session=sess, results=results)
@@ -790,6 +790,14 @@ def _runner_ssti(ctx) -> None:
             _report_phase_error("ssti", "phases._runner_ssti", e)
 
 
+def _role_sessions_of(ctx) -> dict:
+    """Rol oturumları (cfg.auth.roles): ctx üzerinde ya da smart_login'in
+    oturuma iliştirdiği ``session.role_sessions``. Tek okuma noktası."""
+    found = getattr(ctx, "role_sessions", None) or getattr(
+        getattr(ctx, "session", None), "role_sessions", None)
+    return found if isinstance(found, dict) else {}
+
+
 def _runner_idor(ctx) -> None:
     mod = _opt_import("websecure.scanners.idor")
     if not mod:
@@ -799,7 +807,7 @@ def _runner_idor(ctx) -> None:
     sess = getattr(ctx, "session", None)
     results = _ensure_results_bucket(ctx)
     endpoints = results.get("endpoints", [url]) if results else [url]
-    role_sessions = getattr(ctx, "role_sessions", {}) or {}
+    role_sessions = _role_sessions_of(ctx)
     try:
         scanner_cls = getattr(mod, "IDORScanner", None)
         if scanner_cls:
@@ -820,7 +828,7 @@ def _runner_auth_matrix(ctx) -> None:
     sess = getattr(ctx, "session", None)
     results = _ensure_results_bucket(ctx)
     endpoints = results.get("endpoints", [url]) if results else [url]
-    role_sessions = getattr(ctx, "role_sessions", {}) or {}
+    role_sessions = _role_sessions_of(ctx)
 
     try:
         # Multi-role auth matrix (sadece role_sessions varsa)
@@ -1320,7 +1328,7 @@ def _runner_human_adapter(ctx) -> None:
         # ctx'e human_adapter nesnesini ekle; diğer fazlar isteğe bağlı kullanabilir
         if hasattr(ctx, "__dict__") or hasattr(ctx, "__slots__"):
             try:
-                setattr(ctx, "human_adapter", human_sess)
+                ctx.human_adapter = human_sess
             except (AttributeError, TypeError) as _fix_e:
                 _logger.debug(f"[core.phases.__init__] {type(_fix_e).__name__}: {_fix_e!r}")
         add_result("meta", {"stage": "human_adapter", "status": "active", "profile": _scan_profile})

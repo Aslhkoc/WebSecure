@@ -595,7 +595,7 @@ class JWTKeyConfusionExploiter(BaseScanner):
         try:
             r = self.session.get(url, timeout=8)
             # Check cookies
-            for name, value in r.cookies.items():
+            for value in r.cookies.values():
                 if self._looks_like_jwt(value):
                     return value
             # Check Authorization header echo (some APIs return it)

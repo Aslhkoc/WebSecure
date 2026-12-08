@@ -1,13 +1,24 @@
 """
 WebSecure Preflight Check
-Programın başlangıcında tüm araçların gerçekten bulunup çalıştırılabilir
-olduğunu doğrular. Entegrasyon sınıflarının is_available() metodlarını
-kullanır — PATH'e değil, base._resolve_binary() mantığına dayanır.
+
+İki mod:
+  * (varsayılan) ortam: tüm araçların gerçekten bulunup çalıştırılabilir olduğunu
+    doğrular. Entegrasyon sınıflarının is_available() metodlarını kullanır —
+    PATH'e değil, base._resolve_binary() mantığına dayanır.
+  * ``--lint`` statik kapılar (geliştirici): ruff (F, E9, B, C901≤50) + pyflakes +
+    vulture (kök vulture_whitelist.py ile) + mypy (çekirdek modüller). Hepsi 0
+    bulgu vermeli; biri bile kırmızıysa çıkış kodu 1. Araçlar requirements.txt'te
+    DEĞİL (son kullanıcıya gerekmez): ``pip install ruff pyflakes vulture mypy
+    types-requests types-PyYAML``.
 """
+import argparse
 import os
 import sys
 import socket
 import logging
+import subprocess
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
@@ -69,10 +80,91 @@ def _check_wordlists():
     return all_ok
 
 
-def main():
+# ---------------------------------------------------------------------------
+# Statik kapılar (--lint)
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+# mypy'nin temiz tutulduğu çekirdek. Genişletirken önce hedefi temizle, sonra ekle.
+MYPY_CORE_TARGETS: Tuple[str, ...] = (
+    "websecure/scanners/base.py",
+    "websecure/core/http",
+    "websecure/core/reporting",
+    "websecure/core/phases",
+)
+
+# Karmaşıklık tavanı: O3 sonrası en yüksek C901 = 48. Tavanı aşan fonksiyon kapıyı kırar.
+MAX_COMPLEXITY = 50
+
+# (etiket, pip paketi, `python -m` argümanları)
+STATIC_GATES: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("ruff", "ruff", ("ruff", "check", "websecure", "--select", "F,E9,B,C901",
+                      "--config", f"lint.mccabe.max-complexity={MAX_COMPLEXITY}",
+                      "--output-format", "concise", "--no-cache", "--quiet")),
+    ("pyflakes", "pyflakes", ("pyflakes", "websecure")),
+    ("vulture", "vulture", ("vulture", "websecure", "vulture_whitelist.py")),
+    ("mypy", "mypy", ("mypy", "--ignore-missing-imports", "--follow-imports=silent",
+                      "--no-error-summary", *MYPY_CORE_TARGETS)),
+)
+
+
+def _run_gate(label: str, package: str, argv: Sequence[str], timeout: int = 900) -> bool:
+    """Bir statik aracı `python -m` ile depo kökünde koşar; çıktısız + 0 çıkış = geçti."""
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", *argv], cwd=_REPO_ROOT, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        log.error(f"[FAIL] {label:10s} -> {timeout}s içinde bitmedi")
+        return False
+    out = (proc.stdout + proc.stderr).strip()
+    if proc.returncode != 0 and f"No module named {package}" in out:
+        log.error(f"[FAIL] {label:10s} -> kurulu değil (pip install {package})")
+        return False
+    findings: List[str] = [ln for ln in out.splitlines() if ln.strip()]
+    if proc.returncode == 0 and not findings:
+        log.info(f"[OK] {label:10s} -> 0 bulgu")
+        return True
+    log.error(f"[FAIL] {label:10s} -> {len(findings)} satır bulgu (rc={proc.returncode})")
+    for ln in findings[:40]:
+        print(f"         {ln}")
+    if len(findings) > 40:
+        print(f"         ... +{len(findings) - 40} satır")
+    return False
+
+
+def run_static_gates() -> bool:
+    print("\n=== WebSecure Statik Kapılar ===\n", flush=True)
+    results = {label: _run_gate(label, pkg, argv) for label, pkg, argv in STATIC_GATES}
+    return _print_summary(results)
+
+
+def _print_summary(results: Dict[str, bool]) -> bool:
+    print("\n=== OZET ===")
+    ok_count = sum(1 for v in results.values() if v)
+    fail_count = len(results) - ok_count
+    for name, ok in results.items():
+        status = "OK  " if ok else "FAIL"
+        print(f"  [{status}] {name}")
+    print(f"\n{ok_count}/{len(results)} hazir", end="")
+    if fail_count:
+        print(f", {fail_count} eksik/calismiyor")
+    else:
+        print(" -- tumü hazir!")
+    print()
+    return fail_count == 0
+
+
+# ---------------------------------------------------------------------------
+# Ortam kontrolü (varsayılan)
+# ---------------------------------------------------------------------------
+
+def check_environment() -> bool:
     print("\n=== WebSecure Preflight Check ===\n")
 
-    results = {}
+    results: Dict[str, bool] = {}
 
     # Harici araclar (entegrasyon siniflari uzerinden)
     print("[+] Harici Araclar:")
@@ -115,20 +207,15 @@ def main():
     print("\n[+] Wordlistler:")
     results['wordlists'] = _check_wordlists()
 
-    # Ozet
-    print("\n=== OZET ===")
-    ok_count  = sum(1 for v in results.values() if v)
-    fail_count = len(results) - ok_count
-    for name, ok in results.items():
-        status = "OK  " if ok else "FAIL"
-        print(f"  [{status}] {name}")
-    print(f"\n{ok_count}/{len(results)} hazir", end="")
-    if fail_count:
-        print(f", {fail_count} eksik/calismiyor")
-    else:
-        print(" -- tumü hazir!")
-    print()
-    return fail_count == 0
+    return _print_summary(results)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> bool:
+    parser = argparse.ArgumentParser(description="WebSecure ön-kontrol")
+    parser.add_argument("--lint", action="store_true",
+                        help="ortam yerine statik kapıları koş (ruff/pyflakes/vulture/mypy)")
+    args = parser.parse_args(argv)
+    return run_static_gates() if args.lint else check_environment()
 
 
 if __name__ == "__main__":

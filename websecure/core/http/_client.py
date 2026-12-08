@@ -26,7 +26,7 @@ from websecure.core.utils import current_identity
 try:
     import httpx
 except ImportError:
-    httpx = None
+    httpx = None  # type: ignore[assignment]  # opsiyonel bağımlılık
 from websecure.core.http._exchange import (
     ACTIVE_PHASE,
     TRANSIENT_RETRY_STATUSES,
@@ -118,8 +118,7 @@ class ProxyPool:
             self.rotate = str(p.get("rotate", "per_target"))
         else:
             self.rotate = "per_target"
-        seen = set()
-        self.pool = [x for x in pool_list if not (x in seen or seen.add(x))]
+        self.pool = list(dict.fromkeys(pool_list))  # sırayı koruyarak tekilleştir
         self.enabled = bool(self.pool)
         self._idx = 0
 
@@ -155,7 +154,8 @@ class _RequestsDriver:
         
         from websecure.core.waf_bypass import WAFBypassAdapter
             
-        if use_waf_bypass and WAFBypassAdapter:
+        adapter: HTTPAdapter
+        if use_waf_bypass:
              adapter = WAFBypassAdapter(max_retries=0, pool_connections=pool_conns, pool_maxsize=pool_max)
         else:
              adapter = HTTPAdapter(max_retries=0, pool_connections=pool_conns, pool_maxsize=pool_max)
@@ -435,6 +435,7 @@ class HttpClient:
             driver = "requests"
 
         self.driver_name = driver
+        self._driver: Any
 
         if self.driver_name == "curl_cffi":
             try:
@@ -443,7 +444,7 @@ class HttpClient:
                 _proxy = self._proxy_pool.next() if self._proxy_pool.enabled else None
                 _cffi = make_cffi_driver(
                     profile=str(_imp.get("profile", "chrome_124")),
-                    proxy_url=_proxy.url if _proxy else None,
+                    proxy_url=_proxy,
                     verify=self.verify,
                     timeout_connect=self._timeout_pair[0],
                     timeout_read=self._timeout_pair[1],
@@ -616,7 +617,7 @@ class HttpClient:
                 class _Synthetic:
                     def __init__(self) -> None:
                         self.status_code = 0
-                        self.headers = {}
+                        self.headers: dict[str, str] = {}
                         self.text = "skipped (idempotent_only)"
                         self.content = b""
                         self.url = url

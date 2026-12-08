@@ -211,7 +211,7 @@ def hpm_record_status(status_code: int) -> None:
 def hpm_current_policy() -> Dict[str, Any]:
     mgr = hpm()
     pol = None
-    if hasattr(mgr, "policy") and callable(getattr(mgr, "policy")):
+    if hasattr(mgr, "policy") and callable(mgr.policy):
         pol = mgr.policy()
 
     def _get(obj, name: str, default):

@@ -62,8 +62,10 @@ class _Base2FA(TwoFactorProvider):
         if callable(setter):
             setter(code)
             return True
-        setattr(ctx, "twofa_code", code)
-        return True
+        # Bağlamın kodu iletecek bir yolu yok → kod hedefe ULAŞMADI. Eskiden
+        # ctx.twofa_code yazılıp (kimse okumuyordu) True dönülüyordu: sahte başarı.
+        logger.warning("[2FA] Bağlam submit_2fa/set_twofa_code sağlamıyor — kod gönderilemedi")
+        return False
 
 class Totp2FA(_Base2FA):
     def __init__(self, secret: str):

@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 from websecure.core.alerts import AlertManager
 from websecure.core.live_monitor import console_alert as _console_alert_new
 from websecure.core.live_monitor import get_live_monitor
@@ -32,7 +33,7 @@ from websecure.core.reporting._findings import (
 )
 
 
-def add_session(user: str, cookies: dict, headers: dict = None, origin_url: str = None) -> None:
+def add_session(user: str, cookies: dict, headers: Optional[dict] = None, origin_url: Optional[str] = None) -> None:
     """
     Adds a captured session to the report.
     Performs a quick liveness check (Liveness Check).
@@ -65,8 +66,8 @@ def add_session(user: str, cookies: dict, headers: dict = None, origin_url: str 
     add_result("sessions", entry)
 
 
-_PAYLOAD_METRICS = defaultdict(int)
-_PAYLOAD_EXAMPLES = {}
+_PAYLOAD_METRICS: Dict[str, int] = defaultdict(int)
+_PAYLOAD_EXAMPLES: Dict[str, Any] = {}
 
 
 def note_payload_usage(category: str, count: int, example: str = "") -> None:

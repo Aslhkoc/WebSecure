@@ -289,7 +289,7 @@ def run_sqlmap_scan(ctx) -> None:
             from websecure.scanners.sqli import SQLiExploiter as _SQLiExploiter
         except Exception as _ie:
             _logger.debug(f"[SQLMap] SQLiExploiter import edilemedi: {_ie!r}")
-            _SQLiExploiter = None
+            _SQLiExploiter = None  # type: ignore[assignment,misc]  # tembel opsiyonel import
         if _SQLiExploiter is not None:
             _seen_pp: set = set()
             for f in findings:
@@ -304,7 +304,8 @@ def run_sqlmap_scan(ctx) -> None:
                     continue
                 _seen_pp.add(_key)
                 _db_hint = "mysql"
-                _ev = f.get("evidence") if isinstance(f.get("evidence"), dict) else {}
+                _ev_raw = f.get("evidence")
+                _ev = _ev_raw if isinstance(_ev_raw, dict) else {}
                 if _ev.get("dbms"):
                     _db_hint = str(_ev["dbms"]).split()[0].lower()
                 try:
@@ -668,7 +669,7 @@ def run_ffuf_scan(ctx) -> None:
                      # in-memory fallback'ine (admin/123456/password/admin123) bırak.
                      _logger.warning("[Login-Audit] passwords_top1000.txt bulunamadı (%s) — yerleşik fallback kullanılacak.", wl_path)
 
-                auditor = LoginAuditor(getattr(ctx, "session"), url, wl_path)
+                auditor = LoginAuditor(ctx.session, url, wl_path)
                 
                 # Re-feed forms into auditor (since auditor heuristic runs on HTML, 
                 # but we already have form meta, we might need to adapt or just let auditor re-check URLs)
@@ -679,7 +680,7 @@ def run_ffuf_scan(ctx) -> None:
                 # Fetch content again to parse inputs accurately
                 for l_url in login_urls:
                     try:
-                        resp = getattr(ctx, "session").get(l_url, timeout=10)
+                        resp = ctx.session.get(l_url, timeout=10)
                         auditor.discover_forms(resp.text, l_url)
                     except Exception as exc:
                         _logger.debug(f"[Login-Audit] Form discovery failed for {l_url}: {exc!r}")
@@ -706,7 +707,7 @@ def run_ffuf_scan(ctx) -> None:
             add_result("ffuf", {"status": "skipped", "reason": "Binary not found"})
             return
 
-        custom_args = []
+        custom_args: list[str] = []
         # [Check 5] Proxy
         proxy = _resolve_proxy(ctx)
         if proxy:

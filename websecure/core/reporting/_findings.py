@@ -59,7 +59,7 @@ def _normalize_item(item: Any) -> Dict[str, Any]:
         return {name: getattr(item, name, None) for name in flds.keys()}
 
     # Genel Python nesnesi (__dict__ varsa)
-    if hasattr(item, "__dict__") and isinstance(getattr(item, "__dict__"), dict):
+    if hasattr(item, "__dict__") and isinstance(item.__dict__, dict):
         return dict(vars(item))
 
     # Bytes -> metin (hatasız, ignore)
@@ -273,7 +273,7 @@ _CVSS_DEFAULTS = {
     "critical": 9.0, "high": 7.5, "medium": 5.0, "low": 3.1
 }
 
-def _norm_sev_en(s: str) -> str:
+def _norm_sev_en(s: Optional[str]) -> str:
     s = (s or "").strip().lower()
     if s in ("critical", "crit", "severe", "kritik"):
         return "critical"
@@ -289,7 +289,8 @@ def _cvss_for_item(it: Dict[str, Any], cfg: Dict[str, Any] | None) -> dict:
     # Allow explicit override on item
     cvss = it.get("cvss")
     if isinstance(cvss, dict) and "score" in cvss:
-        try_score = float(cvss.get("score")) if isinstance(cvss.get("score"), (int, float, str)) else None
+        _raw_score = cvss.get("score")
+        try_score = float(_raw_score) if isinstance(_raw_score, (int, float, str)) else None
         if try_score is not None:
             return {"score": try_score, "version": "3.1", "vector": cvss.get("vector") or ""}
     # Heuristic based on severity and rule-type
@@ -396,7 +397,7 @@ def summarize_by_severity(results: Dict) -> Dict[str, int]:
     if isinstance(results, dict) and "final" in results and isinstance(results["final"], list):
         items = list(results["final"])
     else:
-        for bucket, arr in (results or {}).items():
+        for arr in (results or {}).values():
             if not isinstance(arr, list):
                 continue
             for it in arr:

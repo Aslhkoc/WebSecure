@@ -3,6 +3,7 @@
 websecure.core.phases paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
 
+from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
@@ -128,8 +129,7 @@ def _setup_oast_domain(ctx) -> Optional[str]:
         # interactsh yanıtı: {"correlation-id": "...", "domain": "abc123.oast.pro"}
         domain = data.get("domain") or data.get("correlation-id", "")
         if domain:
-            setattr(ctx, "oast_domain", domain)
-            setattr(ctx, "oast_correlation_id", data.get("correlation-id", ""))
+            ctx.oast_domain = domain
             # Payload yükleyiciye canlı OOB domain'ini bildir → wordlist'lerdeki
             # {{OOB}} token'ı (xss/sqli/graphql/lfi/nosqli/ssti…) bu domain'le
             # çözülür; statik attacker.com imzası kalkar + OOB callback doğrulanabilir.
@@ -184,7 +184,7 @@ def run_oast_verification(ctx) -> None:
 
     # wait_seconds süresince poll et
     deadline = _time.time() + wait_seconds
-    all_events = []
+    all_events: List[Any] = []
     _logger.info(f"[OAST] {wait_seconds}s boyunca callback bekleniyor (her {poll_interval}s)...")
     while _time.time() < deadline:
         try:

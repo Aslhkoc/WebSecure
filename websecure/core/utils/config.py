@@ -1,7 +1,7 @@
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Mapping, Optional
 
 # ========================== Config Loading ==========================
 _SUPPORTED_SCHEMA_VERSION = (1, 0)
@@ -243,7 +243,7 @@ def ensure_wordlists(cfg: Dict[str, Any]) -> Dict[str, Any]:
         
     return cfg
 
-def get_logging_prefs(cfg: Dict[str, Any]) -> Dict[str, Any]:
+def get_logging_prefs(cfg: Mapping[str, Any]) -> Dict[str, Any]:
     return cfg.get("logging", {})
 
 def apply_active_profile(cfg: Dict[str, Any]) -> Dict[str, Any]:

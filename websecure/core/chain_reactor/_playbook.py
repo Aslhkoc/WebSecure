@@ -86,7 +86,7 @@ class PlaybookChainRule(ChainRule):
             f"**Adım {i + 1} — {step.get('label', step.get('type', ''))}**\n"
             f"  URL: `{node.url}`\n"
             f"  {step.get('description', '')}"
-            for i, (step, node) in enumerate(zip(steps, selected_nodes))
+            for i, (step, node) in enumerate(zip(steps, selected_nodes, strict=False))
         ]
 
         description = (

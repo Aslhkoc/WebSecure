@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result
 from websecure.core.reporting import log_warn
@@ -136,7 +137,7 @@ def _offensive_phases(ctx) -> List[Phase]:
     # [Smart Tactics] "Avcı" Modu ve Derinlemesine Analiz
     detected_techs = getattr(ctx, "technologies", []) or []
     
-    def _flag(key: str, default: bool = False, tech_trigger: str = None) -> bool:
+    def _flag(key: str, default: bool = False, tech_trigger: Optional[str] = None) -> bool:
         """
         Phase etkinleştirme mantığı:
         1. Config'de AÇIK ise -> True
@@ -638,7 +639,7 @@ def build_plan(ctx) -> List[Dict[str, Any]]:
     return out
 
 
-def run_plan_if_needed(ctx: dict):
+def run_plan_if_needed(ctx: Any):
     """
     Executes the unified scan plan if not already executed.
     Orchestrates discovery, portscan, tls, offensive phases based on config.
@@ -713,7 +714,7 @@ def run_plan_if_needed(ctx: dict):
                 _logger.debug("Skipping phase %s (enabled=%s)", pid, enabled)
             return
         if item.get("visible", True):
-            phase_title = item.get("title", pid)
+            phase_title = str(item.get("title", pid))
             print(f"[•] Faz: {phase_title}")
             try:
                 from websecure.core.reporting import get_live_monitor
@@ -735,7 +736,7 @@ def run_plan_if_needed(ctx: dict):
     # Build lookup: phase_id -> plan item
     # ------------------------------------------------------------------
     _phase_map: Dict[str, Dict[str, Any]] = {
-        item.get("id"): item for item in plan if item.get("id")
+        str(item["id"]): item for item in plan if item.get("id")
     }
     _executed: set = set()  # tracks ids already dispatched
 

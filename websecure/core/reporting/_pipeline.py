@@ -481,7 +481,7 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
     delta_cfg = rep_cfg.get("delta") or {}
     if delta_cfg.get("enabled"):
         baseline = delta_cfg.get("baseline")
-        base = {}
+        base: Dict = {}
         if isinstance(baseline, str) and baseline and Path(baseline).exists():
             try_text = Path(baseline).read_text(encoding="utf-8")
             base = json.loads(try_text) if try_text else {}
@@ -577,7 +577,8 @@ def _send_integrations(cfg: Dict, results: Dict, out_dir: str) -> None:
     if u.scheme not in ("http", "https") or not u.netloc:
         return
 
-    headers = wh.get("headers") if isinstance(wh.get("headers"), dict) else {}
+    _wh_headers = wh.get("headers")
+    headers: Dict = dict(_wh_headers) if isinstance(_wh_headers, dict) else {}
     # Content-Type yoksa ekle
     if not any(k.lower() == "content-type" for k in headers.keys()):
         headers["Content-Type"] = "application/json"

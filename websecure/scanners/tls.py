@@ -504,7 +504,7 @@ class TLSROBOTProber(BaseScanner):
             pass
         import statistics as _stats
         times = []
-        for i in range(9):
+        for _ in range(9):
             t0 = time.time()
             try:
                 ctx = ssl.create_default_context()

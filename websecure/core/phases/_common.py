@@ -106,7 +106,7 @@ def _filter_kwargs(fn: Callable, kwargs: Dict[str, Any]) -> Dict[str, Any]:
 def _ensure_results_bucket(ctx: Any) -> Dict[str, Any]:
     bucket = getattr(ctx, "results", None)
     if not isinstance(bucket, dict):
-        setattr(ctx, "results", {})
+        ctx.results = {}
         bucket = ctx.results
     return bucket
 

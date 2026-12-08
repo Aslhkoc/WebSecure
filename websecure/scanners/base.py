@@ -69,7 +69,7 @@ class BaseScanner:
     # tarayıcılar bu değeri sınıf düzeyinde artırabilir (0 = sınırsız).
     max_findings_per_slot: int = 1
 
-    def __init__(self, session=None, results: Dict = None, debug: bool = False):
+    def __init__(self, session=None, results: Optional[Dict] = None, debug: bool = False):
         self.session = session or hardened_session()
         self.results: Dict = results if results is not None else {}
         self.debug = debug
@@ -144,9 +144,9 @@ class BaseScanner:
         self.results[f"{bucket}_summary"] = {"vulnerabilities": count}
 
     def create_finding(self, type: str, url: str, severity: str = "Info",
-                       details: str = "", evidence: dict = None, **kwargs) -> dict:
+                       details: str = "", evidence: Optional[dict] = None, **kwargs) -> dict:
         """Create a standardised finding dict."""
-        finding = {
+        finding: Dict[str, Any] = {
             "type": type,
             "url": url,
             "severity": severity,
@@ -824,7 +824,8 @@ class BaseScanner:
             except _requests.exceptions.RequestException as exc:
                 self.logger.debug(f"[{self.name}] form GET failed for {action}: {exc!r}")
             return out
-        for strat, kw in (("form", {"data": data}), ("json", {"json": data})):
+        _bodies: Tuple[Tuple[str, Dict[str, Any]], ...] = (("form", {"data": data}), ("json", {"json": data}))
+        for strat, kw in _bodies:
             try:
                 out.append((strat, self.session.request(m, action, timeout=timeout, **kw)))
             except _requests.exceptions.RequestException as exc:

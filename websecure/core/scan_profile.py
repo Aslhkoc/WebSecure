@@ -349,7 +349,7 @@ def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
     while True:
         print("\n[?] Tarama Profili:")
         print("-" * 60)
-        for num, pid, label, desc in MENU_ENTRIES:
+        for num, _pid, label, desc in MENU_ENTRIES:
             print(f"    {num}) {label:<22} - {desc}")
 
         if extra_profiles:

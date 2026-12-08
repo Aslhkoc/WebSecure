@@ -42,7 +42,7 @@ def phase_chain_reactor(ctx: Dict[str, Any]) -> None:
 
     # Collect all findings that look like real vulnerability reports
     all_findings: List[Dict[str, Any]] = []
-    for key, val in results.items():
+    for val in results.values():
         if isinstance(val, list):
             for item in val:
                 if isinstance(item, dict) and item.get("type") and item.get("severity"):

@@ -389,7 +389,7 @@ class ScoreTracker:
         xs = list(range(n))
         x_mean = sum(xs) / n
         y_mean = sum(scores) / n
-        num = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, scores))
+        num = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, scores, strict=False))
         den = sum((x - x_mean) ** 2 for x in xs)
         if den == 0:
             return "stable"

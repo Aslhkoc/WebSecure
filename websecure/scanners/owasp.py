@@ -460,7 +460,7 @@ def check_insecure_deserialization(url: str, results: Dict, session, debug: bool
         "__VIEWSTATE=/wEPDwUKMTY3OTEwOTc0Ng9kFgICAw8WAh4EVGV4dAUFSGVsbG94ZGQCBg8WAh4EVGV4dAUFV29ybGR4ZGRkZGQTK==",
     ]
 
-    for param, orig_val in params[:3]:
+    for param, _orig_val in params[:3]:
         # Java payload
         injected = urlunparse(parsed._replace(query=urlencode(
             [(k, java_payload_b64 if k == param else v) for k, v in params]
