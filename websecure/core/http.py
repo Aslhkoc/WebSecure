@@ -27,8 +27,7 @@ def _emit_egress_degraded(feature: str, reason: str, details: dict | None = None
     rec = {'feature': str(feature), 'reason': str(reason)}
     if isinstance(details, dict):
         rec.update({k: v for k, v in details.items() if isinstance(k, str)})
-    if callable(globals().get('add_result')):
-        add_result('egress_degraded', rec)
+    add_result('egress_degraded', rec)
 
 
 
