@@ -13,6 +13,7 @@ import requests as _requests
 from ..core.http import hardened_session
 from ..core.reporting import add_result, redact_sensitive
 from ..core.payloads import get_payloads
+from ..core import evidence_policy as _evidence_policy
 from websecure.core.concurrency import ContextThreadPoolExecutor
 from websecure.core.utils.net import injection_point
 
@@ -274,6 +275,9 @@ class BaseScanner:
         # injection point, reconstructed) and WHAT came back (captured response).
         # Centralised here so every scanner gets it without per-scanner changes.
         self._attach_exchange_evidence(entry, resolved_type, url, param, payload)
+        # Kanıt standardı (O6a): confidence tek merkezden; kanıtsız High/Critical
+        # bir kademe düşer + manuel doğrulama işareti (bulgu asla silinmez).
+        _evidence_policy.apply(entry)
 
         self.add("offensive", entry)
         self.logger.warning(

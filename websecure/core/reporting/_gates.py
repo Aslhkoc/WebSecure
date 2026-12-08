@@ -131,6 +131,14 @@ def verify_and_score(findings: List[Dict], oast_events: List[Dict],
                 f["verified"] = True
                 f["confidence"] = "high"
                 f["verification_method"] = "oast_callback"
+                # Kanıt standardı bulguyu kanıtsız diye düşürdüyse OOB callback artık
+                # kesin kanıttır → asıl şiddete dön, manuel doğrulama işaretini kaldır.
+                _orig_sev = f.pop("original_severity", None)
+                if _orig_sev is not None:
+                    f["severity"] = _orig_sev
+                    f.pop("severity_locked", None)
+                    f.pop("needs_manual_verification", None)
+                    f.pop("verification_note", None)
                 f["oast_event"] = str(oast_index[tok])[:200]
                 matched = True
                 break

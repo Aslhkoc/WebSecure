@@ -258,7 +258,12 @@ class NoSQLiScanner(BaseScanner):
                         "param": field_name,
                         "payload": json.dumps(op_payload) if not isinstance(op_payload, str) else op_payload,
                         "severity": "High",
-                        "evidence": f"Status: {base_resp.status_code}->{resp.status_code}",
+                        "evidence": (
+                            f"Status: {base_resp.status_code}->{resp.status_code}"
+                            + ("; boolean differential (false twin farklı)" if twin is not None else "")
+                        ),
+                        # Yanlış-ikiz karşılaştırması = diferansiyel kanıt (O6a: medium).
+                        **({"confidence": "medium"} if twin is not None else {}),
                         "extra": {"payload_type": pay_type, "method": method},
                     }
             except Exception as exc:
@@ -399,7 +404,8 @@ class NoSQLiScanner(BaseScanner):
                         "param": f"{param}{op}",
                         "payload": op,
                         "severity": "High",
-                        "evidence": f"Status: {base_resp.status_code}->{resp.status_code}",
+                        "evidence": f"Status: {base_resp.status_code}->{resp.status_code}; boolean differential ([$eq] no-match twin farklı)",
+                        "confidence": "medium",
                         "extra": {"payload_type": label},
                     }
             except _requests.exceptions.Timeout as exc:

@@ -290,6 +290,8 @@ class CmdiScanner(BaseScanner):
                             "param": param_name,
                             "payload": payload,
                             "evidence": f"{description} (technique: {technique})",
+                            # _proves_execution diferansiyel yürütme kanıtını geçti (O6a).
+                            "confidence": "high",
                         }
 
             if "time" in technique and elapsed > time_threshold:
@@ -883,6 +885,8 @@ class CMDiFilterBypassProber(BaseScanner):
                                 f"Filter bypass confirmed via technique={technique}. "
                                 f"Pattern matched: {pattern}"
                             ),
+                            # _proves_execution geçti: komut çıktısı kesin, shell hatası güçlü işaret.
+                            confidence="high" if sev == "Critical" else "medium",
                         )
                         # Yalnız komut ÇIKTISI (Critical) parametreyi kapatır; Medium
                         # (shell hata sızıntısı) sonrası daha güçlü kanıt aranmaya devam.

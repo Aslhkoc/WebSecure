@@ -18,6 +18,7 @@ from websecure.reporters.html_dashboard._recon import (
 )
 from websecure.reporters.html_dashboard._remediation import (
     _build_charts_html,
+    _build_manual_verification_html,
     _build_priority_matrix,
     _build_remediation_html,
 )
@@ -57,7 +58,7 @@ def render_html_dashboard(results: dict) -> str:
         _matrix_items,
         priority_rows,
         type_map,
-    )
+    ) + _build_manual_verification_html(findings)
     _data_size_kb, findings_json = _serialize_findings(findings)
     nmap_data, ports_html = _build_ports_html(results, findings)
     waf_badge_color, waf_label = _build_waf_badge(results)

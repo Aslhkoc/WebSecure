@@ -4,6 +4,7 @@ websecure.reporters.html_dashboard paketinin parçası (O3 bölme; çıktı HTML
 from __future__ import annotations
 
 import json
+from websecure.core.evidence_policy import needs_manual_verification
 from websecure.reporters import severity_rank
 from websecure.reporters.html_dashboard._common import (
     _escape,
@@ -52,19 +53,23 @@ def _build_priority_matrix(findings):
     type_map = {}
     for f in findings:
         raw_type = f["type"].split(" (")[0] if " (" in f["type"] else f["type"]
-        entry = type_map.setdefault(raw_type, {"count": 0, "max_sev": 0, "sev_label": "Info", "examples": []})
+        entry = type_map.setdefault(raw_type, {"count": 0, "max_sev": 0, "sev_label": "Info",
+                                               "examples": [], "confirmed": 0})
         entry["count"] += 1
-        sev_rank = severity_rank(f["severity"])
-        if sev_rank > entry["max_sev"]:
-            entry["max_sev"] = sev_rank
-            entry["sev_label"] = f["severity"]
-        if len(entry["examples"]) < 8:
-            entry["examples"].append({
-                "url": f.get("url") or "-",
-                "param": f.get("param") or "-",
-                "severity": f.get("severity") or "Info",
-                "method": f.get("method") or "GET",
-            })
+        # Kanıt standardı (O6a): kanıtsız bulgu matrise girmez → "Manuel doğrulama" bölümü.
+        if not needs_manual_verification(f.get("detail") if isinstance(f.get("detail"), dict) else {}):
+            entry["confirmed"] += 1
+            sev_rank = severity_rank(f["severity"])
+            if sev_rank > entry["max_sev"]:
+                entry["max_sev"] = sev_rank
+                entry["sev_label"] = f["severity"]
+            if len(entry["examples"]) < 8:
+                entry["examples"].append({
+                    "url": f.get("url") or "-",
+                    "param": f.get("param") or "-",
+                    "severity": f.get("severity") or "Info",
+                    "method": f.get("method") or "GET",
+                })
         # Lookup advice
         if "advice" not in entry:
             key_lower = raw_type.lower()
@@ -103,7 +108,7 @@ def _build_priority_matrix(findings):
         return False
 
     _matrix_items = [(t, i) for t, i in type_map.items()
-                     if not _matrix_excluded(t, i.get("sev_label", "Info"))]
+                     if i.get("confirmed") and not _matrix_excluded(t, i.get("sev_label", "Info"))]
     priority_rows = sorted(_matrix_items, key=lambda x: (-x[1]["max_sev"], -x[1]["count"]))
     return _EFFORT_COLOR, _matrix_items, priority_rows, type_map
 
@@ -313,3 +318,50 @@ def _build_remediation_html(_EFFORT_COLOR, _matrix_items, priority_rows, type_ma
         </div>
         """
     return remediation_html
+
+
+def _build_manual_verification_html(findings):
+    """Kanıt standardını karşılamayan bulgular — "Manuel doğrulama gerekli" bölümü (O6a).
+
+    Bu bulgular silinmez (tam tabloda da durur) ama Düzeltme Matrisi'ne girmez;
+    şiddeti kanıtsız olduğu için bir kademe düşürülmüştür (asıl değer gösterilir).
+    """
+    rows = []
+    for f in findings:
+        detail = f.get("detail") if isinstance(f.get("detail"), dict) else {}
+        if not needs_manual_verification(detail):
+            continue
+        sev = f.get("severity") or "Info"
+        orig = detail.get("original_severity")
+        sev_cell = f"<span class='tag {_escape(sev)}'>{_escape(sev)}</span>"
+        if orig and orig != sev:
+            sev_cell += f" <span style='color:var(--text-muted)'>(asıl: {_escape(orig)})</span>"
+        rows.append(
+            "<tr>"
+            f"<td>{_escape(f['type'].rsplit(' (', 1)[0])}</td>"
+            f"<td style='word-break:break-all'>{_escape(f.get('url') or '-')}</td>"
+            f"<td>{_escape(f.get('param') or '-')}</td>"
+            f"<td>{sev_cell}</td>"
+            f"<td style='font-size:0.85rem; color:var(--text-muted)'>"
+            f"{_escape(detail.get('verification_note') or 'Kesin kanıt yok.')}</td>"
+            "</tr>"
+        )
+    if not rows:
+        return ""
+    return f"""
+        <div class="card" style="background:var(--bg-card); border:1px solid var(--border); border-radius:6px; padding:1.5rem; margin-bottom:2rem;">
+            <h3 style="margin-top:0;">[?] Manuel Doğrulama Gerekli ({len(rows)})</h3>
+            <p style="color:var(--text-muted); font-size:0.88rem; margin:0 0 1rem;">
+                Bu bulgular için tarayıcı <strong style="color:var(--text-main);">kesin kanıt</strong>
+                (OOB callback, dosya imzası, komut çıktısı, DB hatası, yürütme) toplayamadı.
+                Şiddetleri bir kademe düşürüldü ve Düzeltme Matrisi'ne alınmadı — elle doğrulayın.
+            </p>
+            <div class="table-container">
+                <table>
+                    <thead><tr><th>Zafiyet Türü</th><th>URL</th><th width="120">Parametre</th>
+                    <th width="170">Severity</th><th>Not</th></tr></thead>
+                    <tbody>{''.join(rows)}</tbody>
+                </table>
+            </div>
+        </div>
+        """
