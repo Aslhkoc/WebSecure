@@ -410,6 +410,14 @@ def _seed_parameterized_endpoints(ctx) -> None:
         except Exception as exc:
             _logger.debug(f"[seed] control probe failed for {_ctl_url}: {exc!r}")
 
+    # YOL VARLIĞI (O7b, 2026-12-09): durum kodu tek başına kanıt DEĞİL. SPA her yola
+    # kabuk sayfayı (200), Juice Shop /api/* ve /rest/* altına 500 "Unexpected path"
+    # döner → eskiden tahmini /login, /signin, /download, /api/orders… "var" sayılıp
+    # binlerce benzersiz yükle bombalanıyordu (boşa istek + hedefin belleği tükendi).
+    # Projenin zorunlu varlık kapısı SoftNotFoundBaseline (dizin farkında) burada da.
+    from websecure.core.fp_reducer import SoftNotFoundBaseline as _SNF
+    _baseline = _SNF.for_target(sess, origin + "/")
+
     def _probe(template: str):
         """(full_url, unconfirmed) ya da None. unconfirmed=True → yanıt, rastgele
         parametreli kontrol isteğiyle aynı (catch-all; parametre kanıtı yok)."""
@@ -419,12 +427,12 @@ def _seed_parameterized_endpoints(ctx) -> None:
         full_url = origin + path
         ctl = _controls.get(_tpl_path(template) or "")
         try:
-            if ctl is not None:
+            if ctl is not None or _baseline.may_mask(full_url):
                 # Karşılaştırma gövde ister → doğrudan GET.
                 r = sess.get(full_url, timeout=4, allow_redirects=True)
-                if r.status_code in _SKIP_CODES:
+                if r.status_code in _SKIP_CODES or not _baseline.is_genuine_hit(r):
                     return None
-                return full_url, _fingerprint(r) == ctl
+                return full_url, (ctl is not None and _fingerprint(r) == ctl)
             # HEAD first (faster), fallback to GET
             try:
                 r = sess.head(full_url, timeout=4, allow_redirects=True)

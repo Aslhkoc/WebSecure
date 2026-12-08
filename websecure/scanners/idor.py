@@ -52,6 +52,16 @@ def _contains_sensitive(body: str) -> Optional[str]:
     return None
 
 
+
+# Sayısal olsa da NESNE KİMLİĞİ olmayan parametreler. Arama terimi "1" → "2" farklı
+# sonuç listesi döndürür; bu sahiplik ihlali değildir (O7b: juice-shop
+# /rest/products/search?q=2 sahte "IDOR" çıkıyordu).
+_NON_OBJECT_PARAM_RX = re.compile(
+    r"(?i)^(?:q|s|query|search|keyword|keywords|term|text|filter|sort|order_?by|dir|"
+    r"page|per_?page|page_?size|limit|offset|size|count|start|lang|locale|v|ver|version|"
+    r"t|ts|timestamp|_)$"
+)
+
 class IDORScanner(BaseScanner):
     """
     IDOR scanner with two detection modes:
@@ -135,6 +145,8 @@ class IDORScanner(BaseScanner):
         for param_name, param_value in params:
             if not re.match(r"^\d+$", param_value):
                 continue
+            if _NON_OBJECT_PARAM_RX.match(param_name):
+                continue  # arama/sayfalama değeri nesne kimliği değil
             base_id = int(param_value)
             valid_test_ids = [
                 tid for tid in set([base_id - 2, base_id - 1, base_id + 1, base_id + 2])

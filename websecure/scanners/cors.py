@@ -276,21 +276,29 @@ class CORSPreflightBypassProber(BaseScanner):
                 acam = opts.headers.get("Access-Control-Allow-Methods", "")
                 acah = opts.headers.get("Access-Control-Allow-Headers", "")
                 acao = opts.headers.get("Access-Control-Allow-Origin", "")
-                if _EVIL_ORIGIN in acao or acao == "*":
-                    if "authorization" in acah.lower() or "*" in acah:
-                        results.append({
-                            "vuln_type": "CORS Preflight Allows Credentialed Headers",
-                            "url": url, "severity": "High",
-                            "description": (
-                                "OPTIONS preflight allows Authorization header from evil origin. "
-                                "Authenticated cross-origin requests may be permitted."
-                            ),
-                            "evidence": {
-                                "ACAO": acao, "ACAM": acam, "ACAH": acah,
-                                "status": opts.status_code,
-                            },
-                        })
-                        self.report_finding(**results[-1])
+                acac = opts.headers.get("Access-Control-Allow-Credentials", "")
+                # Joker '*' kimlik bilgili isteğe izin VERMEZ (tarayıcı çerez göndermez,
+                # saldırgan kurbanın Authorization token'ını bilemez) → ayrı "CORS Wildcard
+                # Origin" bulgusu yeterli. Yansıyan evil origin: ACAC=true ise High.
+                # Yol gerçekten var olmalı (juice-shop'ta var olmayan /api/me'de 3 sahte
+                # High çıkıyordu — O7b).
+                if _EVIL_ORIGIN in acao and ("authorization" in acah.lower() or "*" in acah):
+                    if not self.path_exists(self.session.get(url, timeout=8)):
+                        continue
+                    _creds = acac.strip().lower() == "true"
+                    results.append({
+                        "vuln_type": "CORS Preflight Allows Credentialed Headers",
+                        "url": url, "severity": "High" if _creds else "Low",
+                        "description": (
+                            "OPTIONS preflight allows Authorization header from evil origin. "
+                            "Authenticated cross-origin requests may be permitted."
+                        ),
+                        "evidence": {
+                            "ACAO": acao, "ACAM": acam, "ACAH": acah, "ACAC": acac,
+                            "status": opts.status_code,
+                        },
+                    })
+                    self.report_finding(**results[-1])
             except Exception as exc:
                 logger.debug("[CORSPreflight] %s: %s", url, exc)
         return results

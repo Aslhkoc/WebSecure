@@ -87,6 +87,23 @@ _RE_FETCH_URLS = re.compile(
     re.IGNORECASE,
 )
 
+# Template-literal API calls in bundled SPAs (Angular/React/Vue):
+#   `${this.hostServer}/rest/products/search?q=${t}`
+# The leading ${…} is the API host, so the string never starts with "/" and the
+# patterns above miss it — Juice Shop's whole /rest API was invisible (O7b).
+# Query values that are ${…} expressions are captured and become a canary.
+_RE_TEMPLATE_API = re.compile(
+    r"""`\$\{[^}`]{1,80}\}(/[A-Za-z0-9_\-/\.]{2,}(?:\?[A-Za-z0-9_\-]+=(?:\$\{[^}`]{1,60}\}|[A-Za-z0-9_\-\.]*)(?:&[A-Za-z0-9_\-]+=(?:\$\{[^}`]{1,60}\}|[A-Za-z0-9_\-\.]*))*)?)"""
+)
+_RE_TEMPLATE_EXPR = re.compile(r"\$\{[^}`]{1,60}\}")
+
+# Endpoint strings that are never server-side attack surface.
+_STATIC_SUFFIXES = (
+    ".js", ".mjs", ".map", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
+    ".webp", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".webm", ".mp3", ".pdf",
+)
+_MAX_SURFACE_URLS = 150
+
 # Source map reference inside JS files
 _RE_SOURCEMAP = re.compile(r"//[#@]\s*sourceMappingURL=([^\s]+)", re.IGNORECASE)
 
@@ -212,6 +229,42 @@ class JSAnalyzer:
         findings.extend(self._check_dependency_confusion(url))
 
         return findings
+
+    @staticmethod
+    def attack_surface_urls(findings: List[Dict[str, Any]], base_url: str) -> List[str]:
+        """JS'ten çıkarılan uç noktalardan saldırı tarayıcılarına verilecek mutlak,
+        aynı-site URL'ler (statik dosya, şablon kalıntısı ve dış site hariç).
+
+        Eskiden bu uçlar yalnız rapora "JS Endpoint Discovered" (Info) olarak
+        yazılıyordu; hiçbir tarayıcıya ulaşmıyordu → SPA'nın gerçek API'si
+        (juice-shop /rest/products/search?q=, /rest/user/login …) hiç denenmiyordu.
+        Sıra: parametreli olanlar önce; deterministik; _MAX_SURFACE_URLS ile sınırlı.
+        """
+        from websecure.core.utils import is_junk_url, same_site
+        seen: Set[str] = set()
+        out: List[str] = []
+        for f in findings:
+            if not isinstance(f, dict) or f.get("type") != "JS Endpoint Discovered":
+                continue
+            ep = str(f.get("parameter") or "").strip()
+            if not ep or ep.startswith("//") or "#" in ep:
+                continue
+            if not (ep.startswith("/") or ep.lower().startswith(("http://", "https://"))):
+                continue
+            url = urljoin(base_url, ep)
+            path = urlparse(url).path.lower()
+            if path.endswith(_STATIC_SUFFIXES) or path in ("", "/"):
+                continue
+            try:
+                if not same_site(url, base_url) or is_junk_url(url):
+                    continue
+            except Exception:
+                continue
+            if url not in seen:
+                seen.add(url)
+                out.append(url)
+        out.sort(key=lambda u: (0 if "?" in u else 1, u))
+        return out[:_MAX_SURFACE_URLS]
 
     def _check_sri_missing(self, url: str) -> List[Dict[str, Any]]:
         """
@@ -451,6 +504,9 @@ class JSAnalyzer:
             ep = m.group(1).strip()
             if ep and len(ep) > 3:
                 endpoints.add(ep)
+        # 4. `${host}/rest/…?q=${x}` şablon dizgileri (SPA paketleri)
+        for m in _RE_TEMPLATE_API.finditer(content):
+            endpoints.add(_RE_TEMPLATE_EXPR.sub("1", m.group(1)))
 
         for ep in endpoints:
             findings.append({

@@ -162,6 +162,27 @@ def _dedupe_findings(items: List[Dict]) -> List[Dict]:
     return list(bykey.values())
 
 
+def _unique_in_order(values) -> List[Any]:
+    """Sırayı koruyarak tekilleştir; dict/list gibi hashlenemeyen değerleri de kabul
+    eder. JSON gövdeli saldırılar ``payload``'ı dict olarak verir; eskiden
+    ``dict.fromkeys`` burada TypeError atıp tüm rapor + skorlamayı çökertiyordu
+    (O7b, juice-shop taraması: rapor hiç yazılmadı, çıkış kodu 1)."""
+    import json as _json
+    seen: set = set()
+    out: List[Any] = []
+    for v in values:
+        try:
+            key: Any = ("h", v) if isinstance(v, (str, int, float, bool, type(None), tuple)) else (
+                "j", _json.dumps(v, sort_keys=True, default=str))
+            hash(key)
+        except TypeError:
+            key = ("r", repr(v))
+        if key not in seen:
+            seen.add(key)
+            out.append(v)
+    return out
+
+
 def _merge_finding_into(cur: Dict, it: Dict) -> None:
     """``it``'in tamamlayıcı bilgisini temsilci ``cur``'a birleştir (cur severity'si ≥ it)."""
     # teknik adları: aynı noktada farklı türle gelen bulgular kaybolmasın
@@ -172,7 +193,7 @@ def _merge_finding_into(cur: Dict, it: Dict) -> None:
     if it.get("verified"):
         cur["verified"] = True
     if it.get("payload") and it.get("payload") != cur.get("payload"):
-        cur["payloads"] = list(dict.fromkeys(list(cur.get("payloads") or []) + [it.get("payload")]))
+        cur["payloads"] = _unique_in_order(list(cur.get("payloads") or []) + [it.get("payload")])
 
     # score: maksimum
     cur_score = cur.get("score") or 0
@@ -187,7 +208,7 @@ def _merge_finding_into(cur: Dict, it: Dict) -> None:
     # payloads / similar_params: sırayı koruyarak tekilleştir
     for fld in ("payloads", "similar_params"):
         if it.get(fld):
-            cur[fld] = list(dict.fromkeys(list(cur.get(fld) or []) + list(it.get(fld) or [])))
+            cur[fld] = _unique_in_order(list(cur.get(fld) or []) + list(it.get(fld) or []))
 
     # evidence: temsilcinin kanıtı korunur; yalnız eksik anahtarlar tamamlanır
     ev_new = it.get("evidence")

@@ -31,6 +31,20 @@ try:
 except ImportError:
     pass
 
+def _is_graphql_response(text: str) -> bool:
+    """Gövde GraphQL yanıtı mı: JSON nesnesi + "data" anahtarı ya da "errors" listesi
+    (toplu sorguda bunların dizisi). Eskiden `"data" in r.text` ham metinde aranıyordu;
+    her HTML sayfasında geçen data-* öznitelikleri SPA kabuğunu GraphQL yaptı (O7b,
+    juice-shop: var olmayan /gql'de 7 sahte "Weak Validation")."""
+    try:
+        doc = json.loads(text or "")
+    except (ValueError, TypeError):
+        return False
+    if isinstance(doc, list) and doc:
+        doc = doc[0]
+    return isinstance(doc, dict) and ("data" in doc or isinstance(doc.get("errors"), list))
+
+
 # --- Client ---
 class GraphQLClient:
     def __init__(self, session, timeout: int = 20, verify_tls: bool = True, **_kwargs):
@@ -106,7 +120,11 @@ class WeakValidationProbe:
         out = []
         for q in FUZZ_QUERIES:
             code, j, txt, dt = client.post(url, q)
-            no_errors = "errors" not in (j or {})
+            # Yalnız GraphQL biçimli yanıt değerlendirilir: HTML/boş gövde j={} olur
+            # ve eskiden "errors yok" = zayıf doğrulama sayılıyordu (SPA kabuğu FP).
+            if not (isinstance(j, dict) and "data" in j):
+                continue
+            no_errors = "errors" not in j
             nonsensical_ok = bool(j.get("data")) and "nonExistingField" in q["query"]
             if code == 200 and (no_errors or nonsensical_ok):
                 out.append(Finding(url, "Weak Validation", "Medium", q, code, dt))
@@ -915,15 +933,13 @@ class GraphQLScanner(BaseScanner):
             # vardı → hedefte GraphQL OLMASA bile 16 prober base URL'ye salınıyor, her 200
             # yanıt sahte "vuln" sayılıyordu (gerçek-hat kapısında tek başına ~180 FP).
             # Artık YALNIZ URL açıkça bir GraphQL endpoint'iyse devam et; aksi halde HİÇ
-            # bulgu yok (GraphQL yoksa GraphQL bulgusu da olmaz).
-            low = (url or "").lower()
-            if "graphql" in low or "gql" in low:
-                endpoints = [url]
-            else:
-                self.results[bucket] = []
-                self.set_summary(bucket, 0)
-                logger.debug("[GraphQL] Endpoint bulunamadı, GraphQL taraması atlandı: %s", url)
-                return self.results
+            # bulgu yok (GraphQL yoksa GraphQL bulgusu da olmaz). Adında graphql/gql geçen
+            # URL'yi de _discover_endpoints yalnız GraphQL yanıtı verirse döndürür; adına
+            # bakıp yeniden eklemek o doğrulamayı atlatıyordu (O7b: SPA kabuğu /gql).
+            self.results[bucket] = []
+            self.set_summary(bucket, 0)
+            logger.debug("[GraphQL] Endpoint bulunamadı, GraphQL taraması atlandı: %s", url)
+            return self.results
 
         self.results[bucket] = []
         
@@ -948,6 +964,9 @@ class GraphQLScanner(BaseScanner):
             for p in probes:
                 for f in p.run(client, ep):
                     self.add(bucket, {
+                        # "type" rapor/dedup/kanıt politikasının ortak anahtarı; yoksa
+                        # bulgu raporda "None" başlıkla çıkıyordu (O7b).
+                        "type": f"GraphQL {f.issue}" if not f.issue.startswith("GraphQL") else f.issue,
                         "url": f.endpoint,
                         "endpoint": f.endpoint,
                         "issue": f.issue,
@@ -978,8 +997,8 @@ class GraphQLScanner(BaseScanner):
     def _discover_endpoints(self, base: str) -> List[str]:
         found = []
         if "graphql" in base or "gql" in base:
-            return [base]
-        
+            return [base] if self._speaks_graphql_at(base) else []
+
         # [WS3] Enhanced Probing: GET & POST
         common_paths = [
             "/graphql", "/api/graphql", "/v1/graphql", "/graphql/console", "/graphiql",
@@ -991,21 +1010,29 @@ class GraphQLScanner(BaseScanner):
             try:
                 # 1. GET with introspection query
                 r = self.session.get(target, params={"query": "{__typename}"}, timeout=5)
-                if r.status_code == 200 and ("data" in r.text or "errors" in r.text):
+                if r.status_code == 200 and _is_graphql_response(r.text):
                     found.append(target)
                     continue
-                
+
                 # 2. POST with empty query or typename
                 r_post = self.session.post(target, json={"query": "{__typename}"}, timeout=5)
-                # BUG FIX: was checking r.text (GET response) instead of r_post.text
-                if r_post.status_code == 200 and ("data" in r_post.text or "errors" in r_post.text):
-                    found.append(target)
-                elif r_post.status_code == 400 and "graphql" in r_post.text.lower():
-                    # If it says "Bad Request: GraphQL query missing", it's an endpoint!
+                if r_post.status_code in (200, 400) and _is_graphql_response(r_post.text):
                     found.append(target)
             except Exception as exc:
                 logger.debug(f"[GraphQL] Endpoint discovery request failed for {target}: {exc!r}")
         return list(set(found))
+
+    def _speaks_graphql_at(self, url: str) -> bool:
+        """Adında graphql/gql geçen URL de GraphQL yanıtı vermeli (SPA kabuğu değil)."""
+        try:
+            r = self.session.post(url, json={"query": "{__typename}"}, timeout=5)
+            if r.status_code in (200, 400) and _is_graphql_response(r.text):
+                return True
+            g = self.session.get(url, params={"query": "{__typename}"}, timeout=5)
+            return g.status_code == 200 and _is_graphql_response(g.text)
+        except Exception as exc:
+            logger.debug(f"[GraphQL] endpoint check failed for {url}: {exc!r}")
+            return False
 
 
 def run(target: str, session=None, results: dict = None, debug: bool = False, **kwargs):

@@ -786,22 +786,36 @@ class CMDiTimeBasedProber(BaseScanner):
         payload: str,
         time_threshold: float,
     ) -> bool:
+        """Her turda payload'lı istek YAVAŞ, aynı uzunlukta zararsız kontrol isteği HIZLI
+        olmalı. Kontrolsüz tekrar, yük altındaki yavaş hedefte (juice-shop: GC baskısı,
+        tüm istekler ~7sn) üç kez de "gecikme" görüp sahte Critical CMDi üretiyordu (O7b)."""
+        new_qs = [(p, v + payload if p == param_name else v) for p, v in params]
+        t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
+        ctl_qs = [(p, v + "x" * min(len(payload), 64) if p == param_name else v) for p, v in params]
+        ctl_url = urlunparse(parsed._replace(query=urlencode(ctl_qs)))
         hits = 0
         for _ in range(self._VERIFY_N):
-            new_qs = [(p, v + payload if p == param_name else v) for p, v in params]
-            t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
-            t_start = time.time()
-            try:
-                self.session.get(t_url, timeout=time_threshold + 8)
-                if time.time() - t_start > time_threshold:
-                    hits += 1
-            except _requests.exceptions.Timeout:
+            slow = self._elapsed(t_url, time_threshold + 8)
+            if slow is None or slow <= time_threshold:
+                continue
+            fast = self._elapsed(ctl_url, time_threshold + 8)
+            if fast is not None and fast < time_threshold - self._THRESHOLD_EXTRA / 2:
                 hits += 1
-            except _requests.exceptions.RequestException as _fix_e:
-                logger.debug(f"[scanners.cmdi] {type(_fix_e).__name__}: {_fix_e!r}")
             if hits >= self._VERIFY_MIN_HITS:
                 return True
         return False
+
+    def _elapsed(self, url: str, timeout: float) -> Optional[float]:
+        """İsteğin süresi; zaman aşımı → timeout; diğer ağ hatası → None."""
+        t_start = time.time()
+        try:
+            self.session.get(url, timeout=timeout)
+        except _requests.exceptions.Timeout:
+            return timeout
+        except _requests.exceptions.RequestException as _fix_e:
+            logger.debug(f"[scanners.cmdi] {type(_fix_e).__name__}: {_fix_e!r}")
+            return None
+        return time.time() - t_start
 
 
 class CMDiFilterBypassProber(BaseScanner):
@@ -843,7 +857,11 @@ class CMDiFilterBypassProber(BaseScanner):
         (r"uid=\d+\(",                "Critical"),
         (r"(?i)(gid=\d+)",            "Critical"),
         (r"(?i)command not found",    "Medium"),   # reveals command structure
-        (r"(?i)syntax error",         "Medium"),   # reveals shell error
+        # KABUĞA ÖZGÜ sözdizimi hatası. Düz "syntax error" SQL motorlarının da
+        # mesajıdır (SQLite "near ...: syntax error") → juice-shop'ta SQLi'li arama
+        # parametresi sahte "OS Command Injection (Filter Bypass)" çıkıyordu (O7b).
+        (r"(?i)syntax error near unexpected token|\b(?:ba|da|z)?sh: (?:-c: )?(?:line )?\d+: syntax error",
+                                      "Medium"),   # reveals shell error
         (r"(?i)sh: \d+:",             "Medium"),   # shell line error
     ]
 

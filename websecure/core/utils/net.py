@@ -198,6 +198,10 @@ def normalize_url(url: str) -> str:
 # path — Next.js/React Router dynamic segments: /[pagePath]/, /[id]/, /[...slug]/,
 # Angular/Express :param style /:id/. These are never fetchable endpoints.
 _TEMPLATE_SEG_RE = _re.compile(r'/(?:\[[^/\]]*\]|:[A-Za-z_][\w-]*)(?=/|$)')
+# Yolda kalmış istemci şablon ifadesi: Angular/Vue {{href}}, JS `${x}` (ham ya da
+# %-kodlu). Gerçek bir sunucu yolu bunları içermez; juice-shop'ta /{{href}} bir uç
+# nokta sanılıp taranıyordu (O7b).
+_TEMPLATE_EXPR_RE = _re.compile(r'\{\{|\}\}|\$\{|%7b%7b|%7d%7d|%24%7b', _re.I)
 
 
 def is_junk_url(url: str) -> bool:
@@ -226,7 +230,7 @@ def is_junk_url(url: str) -> bool:
         path = urlparse(url).path or ""
     except Exception:
         return True
-    if _TEMPLATE_SEG_RE.search(path):
+    if _TEMPLATE_SEG_RE.search(path) or _TEMPLATE_EXPR_RE.search(path):
         return True
     segs = [s for s in path.split("/") if s]
     if len(segs) > 25:

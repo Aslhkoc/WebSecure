@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from websecure.scanners.base import BaseScanner
 from websecure.core.http import hardened_session
+from websecure.core.utils.helpers import strip_reflections
 from websecure.core.payloads import load_external_payloads as _load_pp_payloads
 
 logger = logging.getLogger(__name__)
@@ -322,7 +323,28 @@ class PPGadgetScanner(BaseScanner):
         ),
     ]
 
+    @staticmethod
+    def _leaf_value(payload: Any) -> str:
+        """Gadget payload'ının en içteki dizgisi ({{7*7}}, javascript:alert(1)…)."""
+        while isinstance(payload, dict) and payload:
+            payload = next(iter(payload.values()))
+        return payload if isinstance(payload, str) else ""
+
+    def _baseline_text(self, method: str, target: str) -> str:
+        try:
+            r = self.session.request(method, target, json={"wsbaseline": "1"},
+                                     headers={"Content-Type": "application/json"},
+                                     timeout=10, allow_redirects=True)
+            return r.text or ""
+        except Exception as exc:
+            logger.debug("[PPGadgetScanner] baseline %s error: %s", method, exc)
+            return ""
+
     def run(self, target: str, **kwargs) -> None:
+        # Kanıt, payload'sız (zararsız JSON) yanıtta OLMAMALI ve payload'ın kendisinin
+        # yansıması sayılmaz. Eskiden "49" SPA kabuğunda zaten geçtiği için juice-shop
+        # "/" POST'u 3 sahte Critical "PP → SSTI Chain" çıkıyordu (O7b).
+        baselines: Dict[str, str] = {}
         for payload, library, check_pat, description in self._GADGET_PAYLOADS:
             for method in ("POST", "PUT", "PATCH"):
                 try:
@@ -334,8 +356,11 @@ class PPGadgetScanner(BaseScanner):
                         timeout=10,
                         allow_redirects=True,
                     )
-                    text = resp.text or ""
-                    if re.search(check_pat, text, re.I | re.S):
+                    text = strip_reflections(resp.text or "", self._leaf_value(payload))
+                    if method not in baselines:
+                        baselines[method] = self._baseline_text(method, target)
+                    if (re.search(check_pat, text, re.I | re.S)
+                            and not re.search(check_pat, baselines[method], re.I | re.S)):
                         is_ssti = "49" in check_pat or "7\\*7" in check_pat
                         vuln_label = (
                             "Prototype Pollution → SSTI Chain (Critical)"

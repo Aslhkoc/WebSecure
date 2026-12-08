@@ -666,6 +666,30 @@ class LogPoisoningProber(_LFIProberBase):
         return results
 
 
+# Ortam dosyası YAPISI: bilinen değişken adları KEY=değer biçiminde (NUL ya da satırla
+# ayrılmış). Eski kontrol "API_KEY" / "SECRET" / "PATH=" kelimesinin SAYFADA geçmesini
+# kanıt sayıyordu → juice-shop /api/Challenges JSON'u (açıklamalarda "API_KEY" geçer)
+# sahte Critical "/proc/self/environ" LFI çıkıyordu (O7b).
+_ENVIRON_PAIR_RX = re.compile(
+    r"(?:^|[\x00\n])((?:PATH|HOME|USER|PWD|HOSTNAME|SHELL|LANG|TERM|HTTP_HOST|SERVER_ADDR|"
+    r"SERVER_SOFTWARE|DOCUMENT_ROOT|REMOTE_ADDR|GATEWAY_INTERFACE|"
+    r"[A-Z][A-Z0-9_]{2,40}_(?:KEY|SECRET|PASSWORD|TOKEN))=[^\x00\r\n]{1,300})"
+)
+_PHP_OPEN_RX = re.compile(r"<\?php")
+
+
+def _proc_self_evidence(body: str, baseline: str) -> Optional[re.Match]:
+    """/proc/self/* okumasının kanıtı: en az 2 farklı ortam değişkeni çifti ya da PHP
+    kaynağı — ve HİÇBİRİ payload'sız yanıtta (baseline) yok."""
+    pairs = [m for m in _ENVIRON_PAIR_RX.finditer(body or "") if m.group(1) not in (baseline or "")]
+    if len({m.group(1).split("=", 1)[0] for m in pairs}) >= 2:
+        return pairs[0]
+    php = _PHP_OPEN_RX.search(body or "")
+    if php and not _PHP_OPEN_RX.search(baseline or ""):
+        return php
+    return None
+
+
 # ===========================================================================
 # 7. PHPWrapperProber
 # ===========================================================================
@@ -728,15 +752,14 @@ class PHPWrapperProber(_LFIProberBase):
                     logger.debug("[PHPWrapperProber] filter %s: %s", wrapper_val, exc)
 
         # --- /proc/self/environ env variable exfiltration ---
+        _base = self.fetch_baseline(target, timeout=8)
+        baseline_body = (getattr(_base, "text", "") or "")[:20000] if _base is not None else ""
         for proc_file in _PROC_SELF_FILES[:4]:
             for test_url in _inject_lfi(target, proc_file)[:2]:
                 try:
                     resp = self.session.get(test_url, timeout=8)
                     body = getattr(resp, "text", "")[:3000]
-                    env_hit = re.search(
-                        r"(HTTP_HOST|PATH=|HOME=|USER=|SERVER_ADDR|DB_PASSWORD|SECRET|API_KEY)",
-                        body, re.I
-                    )
+                    env_hit = _proc_self_evidence(body, baseline_body)
                     if env_hit:
                         finding = {
                             "vuln_type": f"LFI — /proc/self/ Exfiltration ({proc_file})",

@@ -53,6 +53,15 @@ class SoftNotFoundBaseline:
       * Any probing failure leaves ``samples`` empty → not catch-all → no-op.
 
     Cached per origin (thread-safe) and cleared per scan session via ``reset()``.
+
+    DIRECTORY-AWARE (O7b, 2026-12-09): a server's "not found" answer often depends
+    on the first path segment — Juice Shop serves the SPA shell (200) for ``/x`` but
+    a 500 "Unexpected path" page for ``/api/x`` and ``/rest/x``. Root probes alone
+    let every guessed ``/api/*`` path look real (thousands of phantom targets that
+    also exhausted the target's memory). For a response under ``/<seg>/…`` one random
+    sibling ``/<seg>/ws-nonexistent-…`` is probed lazily (once per segment, cached)
+    and its sample joins the comparison. Same safety contract: a normal 404 sibling
+    adds nothing.
     """
 
     _MIN_BODY = 50
@@ -66,42 +75,95 @@ class SoftNotFoundBaseline:
                  timeout: int = 5, _probe: bool = True) -> None:
         self.origin = origin
         self.samples: List[_NotFoundSample] = []
+        # Lazily-probed per-first-segment samples (see class docstring).
+        self._session = session if _probe else None
+        self._timeout = timeout
+        self._seg_samples: Dict[str, List[_NotFoundSample]] = {}
+        self._seg_lock = threading.Lock()
         if _probe and session is not None and origin:
             self._probe(session, timeout)
 
     def _probe(self, session: Any, timeout: int) -> None:
         for ext in self._PROBE_EXTS:
-            rnd = "ws-nonexistent-" + os.urandom(8).hex() + ext
-            try:
-                r = session.get(urljoin(self.origin + "/", rnd),
-                                timeout=timeout, allow_redirects=False)
-            except Exception as exc:  # network error → just skip this probe
-                _logger.debug("[SoftNotFound] probe failed (%s): %r", rnd, exc)
-                continue
-            try:
-                st = int(getattr(r, "status_code", 0) or 0)
-            except Exception:
-                continue
-            if st in (0, 404, 410):
-                continue
-            body = getattr(r, "text", "") or ""
+            sample = self._probe_one(session, "ws-nonexistent-" + os.urandom(8).hex() + ext, timeout)
+            if sample is not None:
+                self.samples.append(sample)
+
+    def _probe_one(self, session: Any, rel_path: str, timeout: int):
+        """GET one impossible path; its sample, or None (404/410/network error)."""
+        try:
+            r = session.get(urljoin(self.origin + "/", rel_path),
+                            timeout=timeout, allow_redirects=False)
+        except Exception as exc:  # network error → just skip this probe
+            _logger.debug("[SoftNotFound] probe failed (%s): %r", rel_path, exc)
+            return None
+        try:
+            st = int(getattr(r, "status_code", 0) or 0)
+        except Exception:
+            return None
+        if st in (0, 404, 410):
+            return None
+        body = getattr(r, "text", "") or ""
+        loc = ""
+        try:
+            loc = (getattr(r, "headers", {}) or {}).get("Location", "") or ""
+        except Exception:
             loc = ""
-            try:
-                loc = (getattr(r, "headers", {}) or {}).get("Location", "") or ""
-            except Exception:
-                loc = ""
-            self.samples.append(_NotFoundSample(st, len(body), body[:512], loc))
+        return _NotFoundSample(st, len(body), body[:512], loc)
+
+    @staticmethod
+    def _first_segment(url: str) -> str:
+        """First path segment when the path is UNDER it (``/api/x`` → ``api``), else ''."""
+        try:
+            segs = [s for s in (urlparse(url or "").path or "").split("/") if s]
+        except Exception:
+            return ""
+        return segs[0] if len(segs) >= 2 else ""
+
+    def _segment_samples(self, url: str) -> List[_NotFoundSample]:
+        seg = self._first_segment(url)
+        if not seg or self._session is None or not self.origin:
+            return []
+        with self._seg_lock:
+            cached = self._seg_samples.get(seg)
+            if cached is not None:
+                return cached
+            sample = self._probe_one(
+                self._session, f"{seg}/ws-nonexistent-{os.urandom(8).hex()}", self._timeout)
+            got = [sample] if sample is not None else []
+            self._seg_samples[seg] = got
+            return got
+
+    @classmethod
+    def _catch_all(cls, samples: List[_NotFoundSample]) -> bool:
+        return any(
+            (s.length >= cls._MIN_BODY) or (300 <= s.status < 400 and bool(s.location))
+            for s in samples
+        )
 
     @property
     def is_catch_all(self) -> bool:
-        return any(
-            (s.length >= self._MIN_BODY) or (300 <= s.status < 400 and bool(s.location))
-            for s in self.samples
-        )
+        return self._catch_all(self.samples)
+
+    def may_mask(self, url: str) -> bool:
+        """True if a catch-all answer exists for ``url``'s root or directory — a
+        bodyless check (HEAD / status only) cannot tell a real hit there; GET it and
+        ask ``is_genuine_hit``."""
+        return self.is_catch_all or self._catch_all(self._segment_samples(url))
+
+    def _baseline_samples(self, resp: Any) -> List[_NotFoundSample]:
+        """Root samples + the lazily-probed sibling sample of ``resp``'s directory,
+        keeping only those that describe a catch-all answer."""
+        out = list(self.samples) if self.is_catch_all else []
+        seg = self._segment_samples(str(getattr(resp, "url", "") or ""))
+        if self._catch_all(seg):
+            out.extend(seg)
+        return out
 
     def matches_baseline(self, resp: Any) -> bool:
         """True if ``resp`` is (near-)identical to the catch-all not-found page."""
-        if not self.is_catch_all:
+        samples = self._baseline_samples(resp)
+        if not samples:
             return False
         try:
             st = int(getattr(resp, "status_code", 0) or 0)
@@ -115,7 +177,7 @@ class SoftNotFoundBaseline:
             loc = (getattr(resp, "headers", {}) or {}).get("Location", "") or ""
         except Exception:
             loc = ""
-        for s in self.samples:
+        for s in samples:
             if st != s.status:
                 continue
             if 300 <= st < 400:
@@ -137,8 +199,8 @@ class SoftNotFoundBaseline:
             return False
         if st in (0, 404, 410):
             return False
-        if not self.is_catch_all:
-            return True  # normal server → legacy behaviour (any non-404 = exists)
+        # normal server (root AND the response's directory 404 cleanly) → legacy
+        # behaviour (any non-404 = exists); matches_baseline returns False there.
         return not self.matches_baseline(resp)
 
     @staticmethod

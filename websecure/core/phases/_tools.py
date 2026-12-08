@@ -1363,4 +1363,12 @@ def run_js_analysis(ctx) -> None:
         if f.get("severity") in ("High", "Critical"):
             add_result("offensive", f)
 
+    # JS'ten çıkan gerçek API uçları saldırı listesine (O7b): eskiden yalnız rapora
+    # yazılıyordu → SPA'nın /rest API'si hiç taranmıyordu (juice-shop SQLi kaçtı).
+    surface = JSAnalyzer.attack_surface_urls(findings, url)
+    if surface:
+        _n = _merge_endpoints(_results_dict(ctx), surface)
+        add_result("meta", {"stage": "js_analysis", "attack_surface": len(surface), "added": _n})
+        _logger.info("[JSAnalyzer] %d JS endpoint(s) → saldırı listesi (%d yeni)", len(surface), _n)
+
     _logger.info(f"[JSAnalyzer] Done. {len(findings)} finding(s) recorded.")

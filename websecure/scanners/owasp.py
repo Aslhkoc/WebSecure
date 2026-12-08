@@ -3,6 +3,7 @@ from importlib.util import find_spec as _find_spec
 from websecure.core.reporting import add_result
 import logging
 import random
+import re
 import time
 from typing import Dict, Any, Optional, List, Tuple
 from urllib.parse import urlparse
@@ -344,22 +345,48 @@ BACKUP_GLOBS = [
     "/dump.sql", "/database.sql", "/db.sql", "/backup.sql",
 ]
 
-def _looks_leak(path: str, status: int, headers: Dict[str,str], body_sample: str) -> Tuple[Optional[str], str]:
+def _looks_leak(path: str, status: int, headers: Dict[str,str], body_sample: str,
+               body_head: bytes = b"") -> Tuple[Optional[str], str]:
     p = path.lower()
     ct = (headers.get("Content-Type") or "").lower()
-    cl = headers.get("Content-Length") or ""
     # .git/config içerik imzası
     if p.endswith("/.git/config") and status == 200 and ("[core]" in body_sample or "repositoryformatversion" in body_sample.lower()):
         return "High", "Git repo yapılandırma sızıntısı"
     if p.endswith("/.git/head") and status == 200 and "ref: refs/heads/" in body_sample:
         return "High", ".git/HEAD sızıntısı"
-    if p.endswith(".env") and status == 200 and any(k in body_sample.lower() for k in ("db_", "aws_", "secret", "key=")):
+    if p.endswith(".env") and status == 200 and "html" not in ct and any(k in body_sample.lower() for k in ("db_", "aws_", "secret", "key=")):
         return "High", ".env içeriği erişilebilir"
-    if any(p.endswith(ext) for ext in (".zip",".tar",".gz",".tgz")) and status == 200 and (("application/zip" in ct) or ("application/x-" in ct) or cl.isdigit() and int(cl) > 0):
+    # Arşiv/dump: içerik İMZASI şart. Eskiden 200 + Content-Length>0 yetiyordu → her
+    # yola kabuk sayfasıyla 200 dönen SPA'da /backup.zip, /site.zip sahte Medium (O7b).
+    if any(p.endswith(ext) for ext in (".zip",".tar",".gz",".tgz")) and status == 200 and _archive_magic(body_head):
         return "Medium", "Arşiv/dump erişilebilir (içerik kontrol edilmeli)"
-    if any(p.endswith(ext) for ext in (".bak",".swp","~",".save",".old")) and status == 200 and len(body_sample) > 0:
+    if p.endswith(".sql") and status == 200 and "html" not in ct and re.search(r"(?i)\b(?:CREATE TABLE|INSERT INTO)\b", body_sample):
+        return "High", "Veritabanı dökümü erişilebilir"
+    if any(p.endswith(ext) for ext in (".bak",".swp","~",".save",".old")) and status == 200 and len(body_sample) > 0 and "html" not in ct:
         return "Low", "Editör/backup dosyası erişilebilir"
     return None, ""
+
+
+def _archive_magic(head: bytes) -> bool:
+    """zip (PK\\x03\\x04), gzip (\\x1f\\x8b) ya da tar (257. baytta 'ustar')."""
+    head = head or b""
+    return head.startswith(b"PK\x03\x04") or head.startswith(b"\x1f\x8b") or head[257:262] == b"ustar"
+
+def _read_head(resp, limit: int) -> bytes:
+    """Akış yanıtından en fazla ``limit`` bayt; büyük arşivi belleğe çekmez."""
+    chunk = b""
+    try:
+        chunk = next(iter(resp.iter_content(chunk_size=limit)), b"")
+    except Exception as exc:
+        _logger.debug("[owasp.backup] iter_content: %s", exc)
+    if not isinstance(chunk, bytes) or not chunk:
+        raw = getattr(resp, "content", b"")
+        chunk = raw if isinstance(raw, bytes) else str(getattr(resp, "text", "") or "").encode("utf-8", "replace")
+    try:
+        resp.close()
+    except Exception:
+        pass
+    return chunk[:limit]
 
 def check_backup_files(url: str, results: Dict[str, Any], session, debug: bool = False):
     """
@@ -372,14 +399,21 @@ def check_backup_files(url: str, results: Dict[str, Any], session, debug: bool =
     base = url.rstrip("/")
     for path in BACKUP_GLOBS:
         u = base + path
-        r = _try_get(session, u, timeout=7, allow_redirects=False)
-        if r is None:
+        # GET (stream) + yalnız ilk baytlar: içerik imzası gövde ister. Eskiden HEAD
+        # atılıyordu → gövde hep boştu, .git/.env imzaları hiç tutmuyor, arşivde ise
+        # yalnız "200 + Content-Length" kalıyordu (SPA'da sahte Medium, O7b).
+        try:
+            r = session.get(u, timeout=7, allow_redirects=False, stream=True,
+                            verify=getattr(session, "verify", True))
+        except Exception as exc:
+            _logger.debug("[owasp.backup] %s: %s", u, exc)
             continue
-        status = int(getattr(r, "status_code", 0))
-        body = (getattr(r, "text", "") or "")[:800]
-        sev, why = _looks_leak(path, status, r.headers or {}, body)
+        status = int(getattr(r, "status_code", 0) or 0)
+        head = _read_head(r, 4096)
+        body = head.decode("utf-8", "replace")[:800]
+        sev, why = _looks_leak(path, status, r.headers or {}, body, head)
         if sev:
-            items.append({"issue": "Backup/Gizli dosya", "path": path, "status": status, "severity": sev, "reason": why})
+            items.append({"type": "Backup/Sensitive File Exposed", "issue": "Backup/Gizli dosya", "path": path, "status": status, "severity": sev, "reason": why})
             vulns += 1
         elif debug and status < 400:
             items.append({"issue": "kontrol", "path": path, "status": status, "severity": "Yok"})
