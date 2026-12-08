@@ -135,6 +135,12 @@ class QueryStringHPPProber(BaseScanner):
                 # For large param sets, focus on sensitive names
                 continue
 
+            if self._param_echoes(target, name):
+                # Parametre zaten olduğu gibi yansıtılıyor → kirletilmiş istekte kanaryanın
+                # görünmesi yalnız ayrıştırma SIRASINI gösterir (q=canary&q=x → "canary"),
+                # açık değil. Her arama/echo sayfasında sahte High üretiyordu.
+                logger.debug("[QueryHPP] %s düz yansıtılıyor — HPP kanıtı üretilemez, atlandı", name)
+                continue
             canary = _canary()
             for technique, polluted_url in self._build_variants(
                 target, name, orig_value, canary
@@ -186,6 +192,19 @@ class QueryStringHPPProber(BaseScanner):
                     break  # One confirmed HPP per parameter is enough
 
         return findings
+
+    def _param_echoes(self, url: str, name: str) -> bool:
+        """KONTROL: parametre TEK başına kanaryayla gönderilince yanıtta görünüyor mu?"""
+        probe = _canary()
+        parsed = urlparse(url)
+        rest = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != name]
+        control_url = urlunparse(parsed._replace(query=urlencode(rest + [(name, probe)])))
+        try:
+            resp = self.session.get(control_url, timeout=7, verify=False, allow_redirects=True)
+        except Exception as exc:
+            logger.debug("[QueryHPP] control probe failed for %s: %r", name, exc)
+            return False
+        return _has_canary(_safe_text(resp), probe)
 
     def _build_variants(
         self,
@@ -712,8 +731,9 @@ class ServerParseProfiler(BaseScanner):
         except Exception as exc:
             logger.debug("[ServerProfile] Array probe failed: %r", exc)
 
-        exploitable = behavior in ("first_wins", "last_wins", "merged")
-        severity = "Medium" if exploitable else "Informational"
+        # Ayrıştırma davranışı bir PARMAK İZİDİR (her sunucu ilk/son değeri seçer) —
+        # tek başına açık değil; sömürü ön uç/arka uç farkı ya da etki kanıtı ister.
+        severity = "Informational"
 
         finding = {
             "vuln_type": f"Server Parameter Parse Behavior: {behavior}",

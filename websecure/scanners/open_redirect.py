@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 import requests as _requests
 
 from websecure.scanners.base import BaseScanner
+from websecure.core.utils.helpers import strip_reflections
 from websecure.core.payloads import load_external_payloads
 from websecure.core.concurrency import ContextThreadPoolExecutor
 
@@ -163,6 +164,15 @@ _PROBE_PAYLOADS = _PAYLOADS[:20]         # ilk 20 (tüm temel bypass varyantlar�
 # Yardımcı fonksiyonlar
 # ---------------------------------------------------------------------------
 
+_BODY_REDIRECT_PATTERNS = (
+    rf'location\s*=\s*["\']?[^"\']*{re.escape(_CANARY)}',
+    rf'location\.href\s*=\s*["\'][^"\']*{re.escape(_CANARY)}',
+    rf'window\.location\s*=\s*["\'][^"\']*{re.escape(_CANARY)}',
+    rf'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+{re.escape(_CANARY)}',
+    rf'url\s*=\s*["\'][^"\']*{re.escape(_CANARY)}',
+)
+
+
 def _is_open_redirect(response, payload: str) -> bool:
     location = response.headers.get("Location", "") or response.headers.get("location", "")
     if location and _CANARY in location:
@@ -178,19 +188,16 @@ def _is_open_redirect(response, payload: str) -> bool:
         logger.debug(f"[OpenRedirect] Body decode failed: {exc!r}")
         return False
 
-    if _CANARY in body:
-        patterns = [
-            rf'location\s*=\s*["\']?[^"\']*{re.escape(_CANARY)}',
-            rf'location\.href\s*=\s*["\'][^"\']*{re.escape(_CANARY)}',
-            rf'window\.location\s*=\s*["\'][^"\']*{re.escape(_CANARY)}',
-            rf'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+{re.escape(_CANARY)}',
-            rf'url\s*=\s*["\'][^"\']*{re.escape(_CANARY)}',
-        ]
-        for pat in patterns:
-            if re.search(pat, body, re.IGNORECASE):
-                return True
-
-    return False
+    if _CANARY not in body:
+        return False
+    # Payload'ın KENDİSİ yönlendirme ifadesi içeriyorsa (javascript:window.location=
+    # '…canary'), gövdedeki eşleşme yalnız onun yansıması olabilir → yansımayı çıkarıp
+    # öyle bak. Sabit Location'lı sayfa payload'ı <p> içine yansıtınca sahte High
+    # üretiyordu. Payload düz URL ise (https://canary) sunucunun onu kendi
+    # window.location = "…" ifadesine yazması GERÇEK kanıttır → ham gövdeye bakılır.
+    if any(re.search(p, payload or "", re.IGNORECASE) for p in _BODY_REDIRECT_PATTERNS):
+        body = strip_reflections(body, payload)
+    return any(re.search(p, body, re.IGNORECASE) for p in _BODY_REDIRECT_PATTERNS)
 
 
 def _find_redirect_params(url: str) -> List[str]:

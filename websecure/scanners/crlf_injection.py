@@ -13,6 +13,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from websecure.scanners.base import BaseScanner
 from websecure.core.http import hardened_session as _hardened_session
 from websecure.core.reporting import add_result as _add_result
+from websecure.core.utils.helpers import strip_reflections
+
+
+def _unechoed_body(text: str, payload: str) -> str:
+    """Gövdeden payload'ın yansımasını (URL-kodlu ve sunucunun çözdüğü hâliyle) çıkar.
+
+    CRLF'nin gerçekten yorumlandığının kanıtı, enjekte edilen satırların yanıt
+    BAŞLIĞINA/ayrı gövdeye düşmesidir; girdiyi olduğu gibi geri yansıtan sayfada
+    tüm payload (``…%0d%0a<script>…``) gövdede görünür ve bu CRLF kanıtı değildir.
+    """
+    text = strip_reflections(text or "", payload)
+    decoded = urllib.parse.unquote(payload or "")
+    return strip_reflections(text, decoded) if decoded != payload else text
 
 logger = logging.getLogger(__name__)
 
@@ -401,8 +414,11 @@ class LogPoisoningChain:
                 lfi_url = urllib.parse.urlunparse(parsed._replace(query=f"{param}={encoded}"))
                 try:
                     resp = session.get(lfi_url, timeout=timeout, allow_redirects=False)
-                    body = getattr(resp, "text", "")[:2000]
-                    if re.search(r"<\?php|uid=\d+|root:.*:0:0:|Apache|nginx", body):
+                    body = strip_reflections(getattr(resp, "text", "")[:2000], log_path)
+                    # Kanıt: log içeriği (enjekte ettiğimiz webshell / komut çıktısı).
+                    # "Apache|nginx" ÇOK GENİŞTİ — istenen log YOLUNUN kendisi
+                    # (/var/log/nginx/...) yansıyınca sahte Critical üretiyordu.
+                    if re.search(r"<\?php\s+system|uid=\d+\(|root:[^:\n]*:0:0:", body):
                         return {"lfi_url": lfi_url, "log_path": log_path, "body_snippet": body[:300]}
                 except Exception as _fix_e:
                     logger.debug(f"[scanners.crlf_injection] {type(_fix_e).__name__}: {_fix_e!r}")
@@ -494,7 +510,7 @@ class CRLFResponseSplittingProber(BaseScanner):
             logger.debug("[CRLFResponseSplittingProber] %s", exc)
             return None
 
-        body    = getattr(resp, "text", "")[:4000]
+        body    = _unechoed_body(getattr(resp, "text", "")[:4000], payload)
         raw_hdr = str(getattr(resp, "headers", {}))
 
         xss_markers = ["<script>alert(1)</script>", "<img src=x onerror=alert(1)>"]
@@ -694,7 +710,7 @@ class CRLFXSSProber(BaseScanner):
             logger.debug("[CRLFXSSProber] %s", exc)
             return None
 
-        body = getattr(resp, "text", "")[:4000]
+        body = _unechoed_body(getattr(resp, "text", "")[:4000], payload)
         for marker in self._XSS_MARKERS:
             if marker in body:
                 return {
@@ -757,7 +773,9 @@ class SMTPHeaderInjectionProber(BaseScanner):
                     except Exception:
                         continue
 
-                text = resp.text or ""
+                # Girdinin kendisinin yansıması kanıt DEĞİL (ayrı satıra ayrıştırılmış
+                # "Bcc:" başlığı ancak payload metninin dışında görünürse kanıttır).
+                text = _unechoed_body(resp.text or "", payload)
                 # FP FIX: Kör (blind) BCC enjeksiyonu SADECE status koduna bakılarak
                 # DOĞRULANAMAZ. Eskiden 200/302 dönen + "error" içermeyen HER yanıt
                 # (hatta e-posta ile İLGİSİZ parametreler — params[:3] fallback'i)
@@ -794,7 +812,7 @@ class SMTPHeaderInjectionProber(BaseScanner):
                     resp2 = self.session.get(injected2, timeout=8)
                 except Exception:
                     continue
-                if resp2.status_code in (200, 201, 302, 303) and "injected" in (resp2.text or "").lower():
+                if resp2.status_code in (200, 201, 302, 303) and                         "injected" in _unechoed_body(resp2.text or "", subject_payload).lower():
                     results.append({
                         "vuln_type": "SMTP Header Injection (Subject)",
                         "url": url,

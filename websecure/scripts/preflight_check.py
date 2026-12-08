@@ -1,15 +1,19 @@
 """
 WebSecure Preflight Check
 
-İki mod:
+Modlar:
   * (varsayılan) ortam: tüm araçların gerçekten bulunup çalıştırılabilir olduğunu
     doğrular. Entegrasyon sınıflarının is_available() metodlarını kullanır —
     PATH'e değil, base._resolve_binary() mantığına dayanır.
-  * ``--lint`` statik kapılar (geliştirici): ruff (F, E9, B, C901≤50) + pyflakes +
-    vulture (kök vulture_whitelist.py ile) + mypy (çekirdek modüller). Hepsi 0
-    bulgu vermeli; biri bile kırmızıysa çıkış kodu 1. Araçlar requirements.txt'te
-    DEĞİL (son kullanıcıya gerekmez): ``pip install ruff pyflakes vulture mypy
-    types-requests types-PyYAML``.
+  * ``--lint`` statik kapılar (geliştirici; GitHub CI'da da koşar): ruff (F, E9, B,
+    C901≤50) + pyflakes + vulture (kök vulture_whitelist.py ile) + mypy (çekirdek
+    modüller). Hepsi 0 bulgu vermeli; biri bile kırmızıysa çıkış kodu 1.
+  * ``--gate`` regresyon kilidi: statik kapılar + pytest + benchmark (FP=0/FN=0).
+    tests/ yalnız yereldir (herkese açık depoda yok) → yoksa o kapılar ATLANIR.
+  * ``--install-hook`` ``.git/hooks/pre-push``'a ``--gate`` kilidini kurar:
+    kırmızı kapı push'u durdurur.
+Geliştirici araçları requirements.txt'te DEĞİL (son kullanıcıya gerekmez):
+``pip install ruff pyflakes vulture mypy types-requests types-PyYAML pytest``.
 """
 import argparse
 import os
@@ -17,6 +21,7 @@ import sys
 import socket
 import logging
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -81,7 +86,7 @@ def _check_wordlists():
 
 
 # ---------------------------------------------------------------------------
-# Statik kapılar (--lint)
+# Kapılar: statik (--lint) + regresyon (--gate) + yerel pre-push kilidi
 # ---------------------------------------------------------------------------
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -97,58 +102,135 @@ MYPY_CORE_TARGETS: Tuple[str, ...] = (
 # Karmaşıklık tavanı: O3 sonrası en yüksek C901 = 48. Tavanı aşan fonksiyon kapıyı kırar.
 MAX_COMPLEXITY = 50
 
-# (etiket, pip paketi, `python -m` argümanları)
-STATIC_GATES: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
-    ("ruff", "ruff", ("ruff", "check", "websecure", "--select", "F,E9,B,C901",
-                      "--config", f"lint.mccabe.max-complexity={MAX_COMPLEXITY}",
-                      "--output-format", "concise", "--no-cache", "--quiet")),
-    ("pyflakes", "pyflakes", ("pyflakes", "websecure")),
-    ("vulture", "vulture", ("vulture", "websecure", "vulture_whitelist.py")),
-    ("mypy", "mypy", ("mypy", "--ignore-missing-imports", "--follow-imports=silent",
-                      "--no-error-summary", *MYPY_CORE_TARGETS)),
+
+@dataclass(frozen=True)
+class Gate:
+    """Tek bir kapı: depo kökünde `python <argv>` koşar.
+
+    silent_ok=True  → geçmek için 0 çıkış + HİÇ çıktı (lint araçları).
+    silent_ok=False → geçmek için yalnız 0 çıkış (pytest, benchmark).
+    needs           → bu yol yoksa kapı ATLANIR (tests/ herkese açık klonda yok).
+    """
+    label: str
+    argv: Tuple[str, ...]
+    package: str = ""
+    silent_ok: bool = True
+    needs: str = ""
+    timeout: int = 900
+
+
+STATIC_GATES: Tuple[Gate, ...] = (
+    Gate("ruff", ("-m", "ruff", "check", "websecure", "--select", "F,E9,B,C901",
+                  "--config", f"lint.mccabe.max-complexity={MAX_COMPLEXITY}",
+                  "--output-format", "concise", "--no-cache", "--quiet"), "ruff"),
+    Gate("pyflakes", ("-m", "pyflakes", "websecure"), "pyflakes"),
+    Gate("vulture", ("-m", "vulture", "websecure", "vulture_whitelist.py"), "vulture"),
+    Gate("mypy", ("-m", "mypy", "--ignore-missing-imports", "--follow-imports=silent",
+                  "--no-error-summary", *MYPY_CORE_TARGETS), "mypy"),
+)
+
+# Testler yalnız yerelde (tests/ .gitignore'da — herkese açık depo). e2e_gate (~35 dk)
+# bilinçli olarak dışarıda: tarayıcı/runner değişikliğinde elle koşulur.
+REGRESSION_GATES: Tuple[Gate, ...] = (
+    Gate("pytest", ("-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore"),
+         "pytest", silent_ok=False, needs="tests"),
+    Gate("benchmark", ("tests/benchmark/run_benchmark.py",),
+         silent_ok=False, needs="tests/benchmark/run_benchmark.py"),
 )
 
 
-def _run_gate(label: str, package: str, argv: Sequence[str], timeout: int = 900) -> bool:
-    """Bir statik aracı `python -m` ile depo kökünde koşar; çıktısız + 0 çıkış = geçti."""
+def _run_gate(gate: Gate) -> Optional[bool]:
+    """Kapıyı koş → True geçti / False kaldı / None atlandı."""
+    label = gate.label
+    if gate.needs and not (_REPO_ROOT / gate.needs).exists():
+        log.warning(f"[SKIP] {label:10s} -> {gate.needs} yok (yerel test paketi bu klonda değil)")
+        return None
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", *argv], cwd=_REPO_ROOT, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=timeout,
+            [sys.executable, *gate.argv], cwd=_REPO_ROOT, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=gate.timeout,
         )
     except subprocess.TimeoutExpired:
-        log.error(f"[FAIL] {label:10s} -> {timeout}s içinde bitmedi")
+        log.error(f"[FAIL] {label:10s} -> {gate.timeout}s içinde bitmedi")
         return False
     out = (proc.stdout + proc.stderr).strip()
-    if proc.returncode != 0 and f"No module named {package}" in out:
-        log.error(f"[FAIL] {label:10s} -> kurulu değil (pip install {package})")
+    if proc.returncode != 0 and gate.package and f"No module named {gate.package}" in out:
+        log.error(f"[FAIL] {label:10s} -> kurulu değil (pip install {gate.package})")
         return False
-    findings: List[str] = [ln for ln in out.splitlines() if ln.strip()]
-    if proc.returncode == 0 and not findings:
-        log.info(f"[OK] {label:10s} -> 0 bulgu")
+    lines: List[str] = [ln for ln in out.splitlines() if ln.strip()]
+    if proc.returncode == 0 and (not gate.silent_ok or not lines):
+        log.info(f"[OK] {label:10s} -> geçti")
         return True
-    log.error(f"[FAIL] {label:10s} -> {len(findings)} satır bulgu (rc={proc.returncode})")
-    for ln in findings[:40]:
+    log.error(f"[FAIL] {label:10s} -> rc={proc.returncode}, {len(lines)} satır çıktı")
+    shown = lines[:40] if gate.silent_ok else lines[-40:]  # test çıktısında özet sondadır
+    if len(lines) > len(shown):
+        print(f"         ... ({len(lines) - len(shown)} satır gizlendi)")
+    for ln in shown:
         print(f"         {ln}")
-    if len(findings) > 40:
-        print(f"         ... +{len(findings) - 40} satır")
     return False
 
 
-def run_static_gates() -> bool:
-    print("\n=== WebSecure Statik Kapılar ===\n", flush=True)
-    results = {label: _run_gate(label, pkg, argv) for label, pkg, argv in STATIC_GATES}
+def _run_gates(title: str, gates: Sequence[Gate]) -> bool:
+    print(f"\n=== WebSecure {title} ===\n", flush=True)
+    # Kapılar kısa devre YAPMAZ: tek koşuda tüm kırmızılar görünsün.
+    results: Dict[str, Optional[bool]] = {gate.label: _run_gate(gate) for gate in gates}
     return _print_summary(results)
 
 
-def _print_summary(results: Dict[str, bool]) -> bool:
+def run_static_gates() -> bool:
+    return _run_gates("Statik Kapılar", STATIC_GATES)
+
+
+def run_regression_gate() -> bool:
+    """Push öncesi kilit: statik kapılar + pytest + benchmark (FP=0/FN=0)."""
+    return _run_gates("Regresyon Kilidi", (*STATIC_GATES, *REGRESSION_GATES))
+
+
+_HOOK_MARKER = "# websecure-regression-lock"
+
+
+def install_pre_push_hook() -> bool:
+    """`.git/hooks/pre-push` → her push'ta run_regression_gate; kırmızıysa push durur.
+
+    Başkasına ait (işaretsiz) bir pre-push hook varsa ÜZERİNE YAZILMAZ.
+    """
+    git_dir = _REPO_ROOT / ".git"
+    if not git_dir.is_dir():
+        log.error("[FAIL] .git dizini yok — hook yalnız git klonunda kurulur")
+        return False
+    hook = git_dir / "hooks" / "pre-push"
+    if hook.exists() and _HOOK_MARKER not in hook.read_text(encoding="utf-8", errors="replace"):
+        log.error(f"[FAIL] {hook} başka bir hook içeriyor — elle birleştirin")
+        return False
+    py = Path(sys.executable).as_posix()
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(
+        "#!/bin/sh\n"
+        f"{_HOOK_MARKER}\n"
+        "# preflight_check.py --install-hook tarafından yazıldı. Kırmızı kapı push'u durdurur.\n"
+        f'exec "{py}" websecure/scripts/preflight_check.py --gate\n',
+        encoding="utf-8", newline="\n",
+    )
+    try:
+        hook.chmod(0o755)
+    except OSError:
+        pass  # Windows: Git for Windows sh hook'u izinsiz de çalıştırır
+    log.info(f"[OK] pre-push kilidi kuruldu -> {hook}")
+    return True
+
+
+def _print_summary(results: Dict[str, Optional[bool]]) -> bool:
+    """True/False = geçti/kaldı, None = atlandı (atlanan kapı kırmızı sayılmaz)."""
     print("\n=== OZET ===")
-    ok_count = sum(1 for v in results.values() if v)
-    fail_count = len(results) - ok_count
+    ok_count = sum(1 for v in results.values() if v is True)
+    fail_count = sum(1 for v in results.values() if v is False)
+    skip_count = len(results) - ok_count - fail_count
     for name, ok in results.items():
-        status = "OK  " if ok else "FAIL"
+        status = "SKIP" if ok is None else ("OK  " if ok else "FAIL")
         print(f"  [{status}] {name}")
     print(f"\n{ok_count}/{len(results)} hazir", end="")
+    if skip_count:
+        print(f", {skip_count} atlandi", end="")
     if fail_count:
         print(f", {fail_count} eksik/calismiyor")
     else:
@@ -212,11 +294,19 @@ def check_environment() -> bool:
 
 def main(argv: Optional[Sequence[str]] = None) -> bool:
     parser = argparse.ArgumentParser(description="WebSecure ön-kontrol")
-    parser.add_argument("--lint", action="store_true",
-                        help="ortam yerine statik kapıları koş (ruff/pyflakes/vulture/mypy)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--lint", action="store_true",
+                      help="statik kapılar (ruff/pyflakes/vulture/mypy)")
+    mode.add_argument("--gate", action="store_true",
+                      help="regresyon kilidi: statik kapılar + pytest + benchmark")
+    mode.add_argument("--install-hook", action="store_true",
+                      help="--gate'i .git/hooks/pre-push kilidi olarak kur")
     args = parser.parse_args(argv)
+    if args.install_hook:
+        return install_pre_push_hook()
+    if args.gate:
+        return run_regression_gate()
     return run_static_gates() if args.lint else check_environment()
-
 
 if __name__ == "__main__":
     ok = main()

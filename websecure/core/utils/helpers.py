@@ -3,6 +3,7 @@ websecure.core.utils.helpers
 -----------------------------
 Auth helpers, callable inspection utilities, and URL helpers.
 """
+import html
 import json
 import logging
 import inspect
@@ -15,7 +16,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Set
-from urllib.parse import urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 _logger = logging.getLogger(__name__)
 
@@ -169,3 +170,21 @@ def guess_host_from_url(url: str) -> str:
         return urlparse(url).hostname or ""
     except (ValueError, AttributeError):
         return ""
+
+
+# ========================== Response Evidence Helpers ==========================
+
+def strip_reflections(text: str, payload: str) -> str:
+    """Yanıttan payload'ın YANSIMASINI (ham / HTML-escape'li / URL-kodlu) çıkar.
+
+    Girdiyi geri yansıtan her uçta payload kendi imzasıyla eşleşir (cmdi'de
+    ``echo CMDI_$(id)``, open redirect'te ``window.location='…canary'``) → sahte
+    bulgu. Kanıt yalnız payload metninin DIŞINDA kalan yanıtta aranmalı.
+    """
+    if not text or not payload:
+        return text or ""
+    for form in {payload, html.escape(payload), html.escape(payload, quote=False),
+                 quote(payload), quote_plus(payload)}:
+        if form:
+            text = text.replace(form, " ")
+    return text

@@ -274,6 +274,21 @@ def _context_payloads(context: str) -> List[str]:
     return list(_CTX_PAYLOADS.get(context, _CTX_PAYLOADS["html"]))
 
 
+# İşaretleme olarak işlenen içerik türleri. application/json, text/plain, JS/CSS
+# yanıtlarına yansıyan HTML tarayıcıda YÜRÜTÜLMEZ (JSON API'leri sorguyu ham geri
+# döndürür → 3 sahte XSS türü üretiyordu). Content-Type yoksa tarayıcı koklar → işlenir.
+_HTML_RENDERED_CT = ("html", "xml")
+
+
+def _renders_as_html(resp: Any) -> bool:
+    """Tarayıcı bu yanıtı işaretleme (HTML/XHTML/SVG) olarak mı işler?"""
+    try:
+        ct = str(resp.headers.get("Content-Type") or "").lower()
+    except Exception:
+        return True
+    return not ct or any(t in ct for t in _HTML_RENDERED_CT)
+
+
 def _is_xss_executable(payload: str, response_text: str) -> bool:
     """
     Return True only when the reflected payload retains its dangerous characters
@@ -666,6 +681,8 @@ class XSSScanner(BaseScanner):
                 if baseline_status == 404:
                     return None  # both 404 -> false positive
 
+            if not _renders_as_html(res):
+                return None  # JSON/düz metin yanıtında yansıma yürütülmez
             # Use _verify_xss_reflection for precise reflection analysis
             reflection = self._verify_xss_reflection(res.text, actual, context)
 
@@ -983,7 +1000,7 @@ class XSSScanner(BaseScanner):
             # JSON-only auth/registration/payment endpoints are actually reached and
             # the field (name/email/password/card) receives the payload in the body.
             for _strat, res in self.submit_form_variants(action, form_data, method):
-                if res is None:
+                if res is None or not _renders_as_html(res):
                     continue
                 try:
                     _rtext = res.text
@@ -1182,7 +1199,7 @@ class MutationXSSProber:
                 injected = inject_fn(url, param, payload)
                 resp = session.get(injected, timeout=timeout)
                 body = resp.text or ""
-                if not any(sig in body for sig in _exec_sigs):
+                if not _renders_as_html(resp) or not any(sig in body for sig in _exec_sigs):
                     continue
                 # FALSE-POSITIVE GUARD. The execution signature ("onerror=alert"
                 # …) is part of the payload text and html.escape() does NOT touch
@@ -1229,7 +1246,7 @@ class DOMClobberingProber:
             try:
                 injected = inject_fn(url, param, payload)
                 resp = session.get(injected, timeout=timeout)
-                if payload in resp.text:
+                if payload in resp.text and _renders_as_html(resp):
                     findings.append({
                         "vuln_type": "DOM Clobbering",
                         "url": url,
@@ -1311,7 +1328,7 @@ class TrustedTypesBypassProber:
             try:
                 injected = inject_fn(url, param, payload)
                 resp = session.get(injected, timeout=timeout)
-                if payload in resp.text:
+                if payload in resp.text and _renders_as_html(resp):
                     findings.append({
                         "vuln_type": "Trusted Types Bypass",
                         "url": url,

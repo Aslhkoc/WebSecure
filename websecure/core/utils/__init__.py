@@ -30,6 +30,7 @@ from .helpers import (
     sig_params,
     kw_filter,
     guess_host_from_url,
+    strip_reflections,
 )
 
 # redact_sensitive — canonical implementation lives in core.redaction
@@ -78,7 +79,7 @@ __all__ = [
     "validate_url",
     # helpers
     "random_string", "apply_auth_context", "sig_params", "kw_filter",
-    "guess_host_from_url",
+    "guess_host_from_url", "strip_reflections",
     # redaction
     "redact_sensitive",
     # system
