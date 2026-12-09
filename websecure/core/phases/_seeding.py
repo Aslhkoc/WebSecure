@@ -507,6 +507,15 @@ def _ep_signature(u: str) -> tuple:
         return (u, (), ())
     segs = tuple("#" if s.isdigit() else s for s in (pr.path or "/").split("/"))
     names = tuple(sorted(n for n, _ in parse_qsl(pr.query, keep_blank_values=True)))
+    # Hash yönlendirmeli SPA'nın istemci rotası (#/search?q=) AYRI bir yüzeydir;
+    # sıradan çapa (#top) değildir. Eskiden fragment yok sayılıyordu → tüm /#/rotalar
+    # ana sayfa "/" ile aynı imzayı alıp ELENİYORDU (O7b: Juice /#/search DOM XSS'i
+    # tam taramada hiç denenmedi). Çapalar imzaya girmez (aynı sayfa).
+    frag = pr.fragment or ""
+    if frag.startswith("/"):
+        route, _, fq = frag.partition("?")
+        segs = segs + ("#",) + tuple("#" if s.isdigit() else s for s in route.split("/"))
+        names = names + tuple(sorted("#" + n for n, _ in parse_qsl(fq, keep_blank_values=True)))
     return (pr.netloc, segs, names)
 
 

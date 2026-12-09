@@ -1769,6 +1769,16 @@ class BOLAIDORChain(BaseScanner):
                     _logger.debug(f"[scanners.auth_scanners] {type(_fix_e).__name__}: {_fix_e!r}")
         return found or [base]
 
+    def _anonymous_session(self):
+        """Kimlik bilgisi (Authorization/çerez) TAŞIMAYAN, aynı sertleştirmeli oturum (önbellekli)."""
+        anon = getattr(self, "_anon_session", None)
+        if anon is None:
+            anon = hardened_session({})
+            anon.headers.pop("Authorization", None)
+            anon.cookies.clear()
+            self._anon_session = anon
+        return anon
+
     def _fuzz_numeric_id(self, endpoint: str, victim_hdrs: Dict, attacker_hdrs: Dict) -> List[Dict]:
         """Replace numeric IDs in path with neighbor values."""
         results = []
@@ -1810,9 +1820,12 @@ class BOLAIDORChain(BaseScanner):
                                              "similarity": round(sim, 3)},
                             })
                             break
-                # Without any auth (unauthenticated access)
+                # Without any auth (unauthenticated access) — KİMLİKSİZ oturumla.
+                # Eskiden self.session (kimlikli taramada Bearer/çerez taşıyan) kullanılıyordu:
+                # giriş yapmış kullanıcının kendi erişimi "kimliksiz erişim" (Critical)
+                # sanılıyordu (O7b kimlikli Juice: /api/users/2 anonim 401 iken FP).
                 else:
-                    r_anon = self.session.get(fuzz_url, timeout=8)
+                    r_anon = self._anonymous_session().get(fuzz_url, timeout=8)
                     if r_anon.status_code == 200 and not _is_auth_error(r_anon):
                         results.append({
                             "vuln_type": "IDOR — Unauthenticated Resource Access",

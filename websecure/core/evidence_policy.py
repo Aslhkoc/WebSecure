@@ -81,8 +81,12 @@ RULES: Tuple[EvidenceRule, ...] = (
     # SIRA ÖNEMLİ: ilk eşleşen kural kazanır (NoSQL ⊃ 'sql injection', 'SSTI RCE' ⊃ 'rce').
     EvidenceRule(
         "nosqli", _rx(r"nosql"),
+        # "unknown/Unrecognized operator: $x" = sorgu motoru girdiyi OPERATÖR olarak
+        # yorumladı (Mongo "unknown operator", MarsDB/NeDB "Unrecognized operator") —
+        # nosqli._probe_unknown_operator'ın yıkıcı olmayan kesin kanıtı.
         proof_re=_rx(r"MongoError", r"MongoServerError", r"CastError", r"\$where",
-                     r"BSON", r"CouchDB"),
+                     r"BSON", r"CouchDB",
+                     r"(?:unknown|unrecogni[sz]ed)\s+(?:top[- ]level\s+)?operator\W{0,4}\$\w+"),
         hint_re=_rx(*_DIFF_HINT, r"auth(?:entication)? bypass", r"login bypass", *_TIME_HINT),
         summary="Mongo/Couch hata imzası (high); diferansiyel / giriş atlama (medium)",
     ),

@@ -423,6 +423,25 @@ class DOMXSSScanner(BaseScanner):
             except Exception:
                 pass
 
+    @staticmethod
+    async def _leave_same_document(page, url: str) -> None:
+        """Hedef, açık sayfadan yalnız #fragment ile ayrılıyorsa önce about:blank'e git.
+
+        Aynı belgede yalnız hash değişince tarayıcı sayfayı YENİDEN YÜKLEMEZ (goto
+        same-document navigation): SPA bileşeni yeniden kurulmaz, payload hiç
+        işlenmez. Tek sekmede ardışık /#/rota?x= hedefleri bu yüzden kaçıyordu
+        (O7b kimlikli Juice: /#/search tek başına bulunuyor, listede bulunmuyordu).
+        """
+        try:
+            cur = page.url or ""
+        except Exception:
+            return
+        if "#" in url and cur.split("#")[0] == url.split("#")[0]:
+            try:
+                await page.goto("about:blank")
+            except Exception as exc:
+                _logger.debug("[DOMXSSScanner] about:blank geçişi başarısız: %r", exc)
+
     async def _navigate_and_check(self, page, url: str, canary: str, param: str) -> Optional[str]:
         """Navigate to URL and check for XSS execution. Returns evidence or None."""
         console_hits = []
@@ -434,6 +453,7 @@ class DOMXSSScanner(BaseScanner):
         page.on("console", on_console)
 
         try:
+            await self._leave_same_document(page, url)
             _resp = await page.goto(url, timeout=self.timeout_ms, wait_until="domcontentloaded")
             # Blok/hata sayfasında (403/401/5xx) tarama yapma — uygulamanın gerçek
             # DOM'u değil, WAF/hata sayfası. Aksi halde ban'lı URL'lerde sahte bulgu.

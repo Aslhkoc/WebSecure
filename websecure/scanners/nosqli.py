@@ -477,7 +477,8 @@ class NoSQLiScanner(BaseScanner):
                 # RuntimeError = faz politikası yöntemi engelledi (keşif fazı vb.)
                 logger.debug(f"[NoSQLi] unknown-operator probe {method} {url}: {exc!r}")
                 return
-            if rx.search(atk.text or "") and not rx.search(base.text or ""):
+            hit = rx.search(atk.text or "")
+            if hit and not rx.search(base.text or ""):
                 self.report_finding(
                     vuln_type="NoSQL Injection — Operator Injection (JSON Body)",
                     url=url,
@@ -485,7 +486,7 @@ class NoSQLiScanner(BaseScanner):
                     payload=json.dumps({field: {op: 1}}),
                     severity="High",
                     evidence=(f"{method} {url}: {{\"{field}\": {{\"{op}\": 1}}}} → HTTP {atk.status_code}, "
-                              f"sorgu motoru nesneyi operatör olarak yorumladı (\"operator {op}\" hatası); "
+                              f"sorgu motoru nesneyi operatör olarak yorumladı (sunucu: \"{hit.group(0)}\"); "
                               f"taban \"wsprobe_none\" → HTTP {base.status_code} hatasız. "
                               f"Gerçek operatörle ({{\"$ne\": …}}) tüm kayıtlar etkilenebilir."),
                     extra={"payload_type": "unknown_operator", "method": method},
