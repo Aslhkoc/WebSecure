@@ -68,7 +68,7 @@ http:
 # Kimlik dogrulama yapilandirmasi
 # Asagidaki degerleri kendi uygulamaniza gore doldurun:
 auth:
-  type: "form"               # none / basic / bearer / cookie / form / oauth2 / apikey
+  type: "form"               # none / basic / bearer / cookie / form / api_key / jwt
   login_url: ""              # orn: https://app.example.com/login
   username_field: "username" # form field adi
   password_field: "password" # form field adi

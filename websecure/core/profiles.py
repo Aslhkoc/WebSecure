@@ -905,7 +905,11 @@ class ProfileValidator:
     """YAML profil verilerini dogrular ve uyari listesi doner."""
 
     VALID_SEVERITIES = {"info", "low", "medium", "high", "critical"}
-    VALID_AUTH_TYPES = {"none", "basic", "bearer", "cookie", "form", "oauth2", "apikey"}
+    @staticmethod
+    def _valid_auth_types() -> frozenset:
+        """Geçerli auth türleri = AuthManager'ın gerçekten çalıştırabildikleri (tek kaynak)."""
+        from websecure.core.auth_manager import AuthManager
+        return AuthManager.SUPPORTED_TYPES
 
     @classmethod
     def validate(cls, data: Dict[str, Any]) -> List[str]:
@@ -931,10 +935,11 @@ class ProfileValidator:
             )
 
         auth = data.get("auth", {})
-        if auth.get("type") and auth["type"] not in cls.VALID_AUTH_TYPES:
+        valid_auth = cls._valid_auth_types()
+        if auth.get("type") and str(auth["type"]).lower() not in valid_auth:
             warnings.append(
                 f"auth.type gecersiz: {auth['type']}. "
-                f"Gecerli: {cls.VALID_AUTH_TYPES}"
+                f"Gecerli: {sorted(valid_auth)}"
             )
 
         return warnings

@@ -1241,6 +1241,19 @@ def _prepare_auth_context(cfg, session, ctx):
         if run_device_code_flow(session, cfg):
             print('[Auth] Device Code ile token alındı.')
 
+    # Yapılandırılmış giriş (form/jwt/bearer/cookie/api_key) — phases.run() ile AYNI
+    # tek yol. Eskiden yalnız phases.run() (e2e/API) AuthManager'ı çağırıyordu; CLI
+    # taraması auth.type=form/jwt ile bile HİÇ giriş yapmıyordu (O7b kimlikli Juice).
+    # auth_ctx aşağıda oturumun başlık/çerezlerinden kurulduğu için ÖNCE giriş yapılır.
+    _atype = str(_auth.get('type') or 'none').lower() if isinstance(_auth, dict) else 'none'
+    if _atype not in ('none', ''):
+        try:
+            from websecure.core.auth_manager import AuthManager
+            _ok = AuthManager.authenticate(ctx)
+            print(f"[Auth] Giriş ({_atype}): {'başarılı' if _ok else 'BAŞARISIZ — tarama kimliksiz sürer'}")
+        except Exception as exc:
+            _logger.warning(f"[Auth] AuthManager hatası: {exc!r}")
+
     auth_ctx = _build_auth_ctx(session, cfg)
     try:
         ctx.auth_ctx = auth_ctx

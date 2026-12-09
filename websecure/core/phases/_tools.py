@@ -1432,6 +1432,15 @@ def run_js_analysis(ctx) -> None:
     # JS'ten çıkan gerçek API uçları saldırı listesine (O7b): eskiden yalnız rapora
     # yazılıyordu → SPA'nın /rest API'si hiç taranmıyordu (juice-shop SQLi kaçtı).
     surface = JSAnalyzer.attack_surface_urls(findings, url)
+    # JS'ten okunan HTTP yöntemleri (PATCH/PUT gövdeli API'ler) → yöntem-farkında
+    # tarayıcılar (nosqli) results["api_methods"]'tan okur.
+    hints = JSAnalyzer.api_method_hints(findings, url)
+    if hints:
+        _rd = _results_dict(ctx)
+        if isinstance(_rd, dict):
+            _am = _rd.setdefault("api_methods", {})
+            for _u, _ms in hints.items():
+                _am[_u] = sorted(set(_am.get(_u, [])) | set(_ms))
     if surface:
         _n = _merge_endpoints(_results_dict(ctx), surface)
         add_result("meta", {"stage": "js_analysis", "attack_surface": len(surface), "added": _n})

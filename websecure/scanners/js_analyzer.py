@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import logging
-from typing import Any, Dict, List, Set, Optional
+from typing import Any, Dict, List, Set, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 from websecure.core.reporting import add_result
@@ -128,6 +128,45 @@ _RE_ROUTER_NAV = re.compile(
 _RE_QUERY_PARAMS = re.compile(r"""queryParams\s*:\s*\{\s*["']?([A-Za-z_$][\w$]{0,40})["']?\s*:""")
 _RE_HASH_ROUTING = re.compile(r"useHash\s*:\s*(?:!0|true)|createWebHashHistory|HashRouter|HashLocationStrategy")
 _ROUTE_PARAM_WINDOW = 300
+
+
+# Angular/servis sınıflarında API kökü bir alana yazılır, çağrılar onu birleştirir:
+#   host=this.hostServer+`/rest/products`; …
+#   this.http.patch(this.host+`/reviews`,t)  /  this.http.get(`${this.host}/${t}/reviews`)
+# Yol hiçbir dizgide bütün halde geçmez → eskiden /rest/products/reviews (Juice NoSQL
+# ucu) ve HTTP yöntemi hiç çıkarılamıyordu (O7b kimlikli Juice).
+_RE_SERVICE_BASE = re.compile(
+    r"""\b([A-Za-z_$][\w$]{0,40})\s*=\s*(?:this\.[\w$]+\s*\+\s*`(/[A-Za-z0-9_\-/\.]{1,80})`|`\$\{[^}`]{1,60}\}(/[A-Za-z0-9_\-/\.]{1,80})`)"""
+)
+_RE_SERVICE_CALL = re.compile(
+    r"""\.http\.(get|post|put|patch|delete)\(\s*(?:this\.([\w$]+)\s*\+\s*`([^`]{0,120})`|`\$\{this\.([\w$]+)\}([^`]{0,120})`|this\.([\w$]+)\s*[,)])""",
+    re.IGNORECASE,
+)
+
+
+def service_api_calls(content: str) -> Set[Tuple[str, str]]:
+    """Servis-alanı + birleştirme ile kurulan API çağrıları → {(YÖNTEM, "/yol")}.
+
+    Her çağrının alanı, kendisinden ÖNCEKİ en yakın aynı-adlı tanıma bağlanır (her
+    servis sınıfı kendi "host" alanını tanımlar). ${…} ifadeleri "1" olur.
+    """
+    text = content or ""
+    bases: Dict[str, List[Tuple[int, str]]] = {}
+    for m in _RE_SERVICE_BASE.finditer(text):
+        bases.setdefault(m.group(1), []).append((m.start(), m.group(2) or m.group(3)))
+    if not bases:
+        return set()
+    out: Set[Tuple[str, str]] = set()
+    for m in _RE_SERVICE_CALL.finditer(text):
+        field = m.group(2) or m.group(4) or m.group(6)
+        rest = m.group(3) if m.group(2) else (m.group(5) if m.group(4) else "")
+        prior = [b for pos, b in bases.get(field, ()) if pos < m.start()]
+        if not prior:
+            continue
+        path = prior[-1].rstrip("/") + _RE_TEMPLATE_EXPR.sub("1", rest or "")
+        if re.fullmatch(r"/[A-Za-z0-9_\-/\.?=&]{1,200}", path):
+            out.add((m.group(1).upper(), path))
+    return out
 
 
 def client_route_urls(content: str) -> Set[str]:
@@ -317,6 +356,21 @@ class JSAnalyzer:
                 out.append(url)
         out.sort(key=lambda u: (0 if "?" in u else 1, u))
         return out[:_MAX_SURFACE_URLS]
+
+    @staticmethod
+    def api_method_hints(findings: List[Dict[str, Any]], base_url: str) -> Dict[str, List[str]]:
+        """JS'ten okunan HTTP yöntemleri: {mutlak URL: ["PATCH", …]} (yalnız bilinenler).
+
+        Tarayıcılar uçları yalnız GET/POST ile deniyordu; PATCH/PUT gövdeli API'ler
+        (Juice /rest/products/reviews NoSQL) hiç doğru yöntemle sınanmıyordu.
+        """
+        out: Dict[str, Set[str]] = {}
+        for f in findings:
+            if not isinstance(f, dict) or f.get("type") != "JS Endpoint Discovered" or not f.get("methods"):
+                continue
+            url = urljoin(base_url, str(f.get("parameter") or ""))
+            out.setdefault(url, set()).update(str(m).upper() for m in f["methods"])
+        return {u: sorted(ms) for u, ms in out.items()}
 
     def _check_sri_missing(self, url: str) -> List[Dict[str, Any]]:
         """
@@ -564,6 +618,11 @@ class JSAnalyzer:
             endpoints.add("/" + m.group(1))
         # 6. İstemci rotası + queryParams (SPA DOM kaynakları: /#/search?q=)
         endpoints.update(client_route_urls(content))
+        # 7. Servis-alanı birleştirmeli API çağrıları (+ HTTP yöntemi)
+        methods: Dict[str, Set[str]] = {}
+        for method, path in service_api_calls(content):
+            endpoints.add(path)
+            methods.setdefault(path, set()).add(method)
 
         for ep in endpoints:
             findings.append({
@@ -577,6 +636,7 @@ class JSAnalyzer:
                 "parameter": ep,
                 "detail": f"Endpoint extracted from JS: {ep}",
                 "source": "js_analyzer",
+                **({"methods": sorted(methods[ep])} if ep in methods else {}),
             })
 
         # --- Detect hardcoded secrets ---

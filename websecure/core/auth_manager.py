@@ -14,6 +14,9 @@ Config (config.json → "auth" key):
         "cookie": {"name": "value"},       # for type=cookie
         "api_key_header": "X-API-Key",     # for type=api_key (default X-API-Key)
         "jwt_refresh_url": "...",          # optional JWT refresh endpoint
+        "username_field": "email",         # type=jwt: JSON giriş gövdesindeki kullanıcı alanı (vars. username)
+        "password_field": "password",      # type=jwt: parola alanı (vars. password)
+        "token_cookie": "token",           # type=jwt: jeton ayrıca bu adla çereze yazılır (opsiyonel)
         "auth_check_url": "...",           # oturum canlı mı? (yoksa giriş sonrası sayfa)
         "logged_out_marker": "...",        # gövdede görünürse oturum düşmüş say (düz metin)
         "max_relogins": 100,               # tarama başına yeniden giriş üst sınırı
@@ -43,6 +46,27 @@ from websecure.core.http import hardened_session as _hardened_session
 _logger = logging.getLogger(__name__)
 
 _VERIFY_PATHS = ("/dashboard", "/profile", "/account", "/me", "/home", "/panel")
+
+_TOKEN_KEYS = ("token", "access_token", "accessToken", "jwt", "id_token", "idToken")
+
+
+def _find_token(data: Any, depth: int = 0) -> Optional[str]:
+    """Giriş yanıtında JWT/erişim jetonunu arar (iç içe: {"authentication":{"token":…}}).
+
+    Önce bilinen anahtarlar bu seviyede, sonra iç sözlükler (en çok 3 seviye) —
+    eskiden yalnız kök ve "data" bakılıyordu.
+    """
+    if not isinstance(data, dict) or depth > 3:
+        return None
+    for key in _TOKEN_KEYS:
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for val in data.values():
+        found = _find_token(val, depth + 1)
+        if found:
+            return found
+    return None
 
 
 def _detect_form_fields(html: str) -> Dict[str, str]:
@@ -85,6 +109,10 @@ def _looks_authenticated(text: str, indicator: Optional[str] = None) -> bool:
 
 
 class AuthManager:
+    # Profil doğrulayıcısının TEK kaynağı (profiles.ProfileValidator). Eskiden doğrulayıcı
+    # ayrı bir liste tutuyordu: "jwt" reddediliyor, desteklenmeyen "oauth2" kabul ediliyordu.
+    SUPPORTED_TYPES = frozenset({"none", "form", "form_login", "basic", "bearer", "token",
+                                 "cookie", "api_key", "apikey", "jwt"})
     """
     Single-responsibility auth orchestrator.
     Call AuthManager.authenticate(ctx) at scan start.
@@ -159,6 +187,7 @@ class AuthManager:
             "token": self._bearer_token,
             "cookie": self._cookie_inject,
             "api_key": self._api_key,
+            "apikey": self._api_key,
             "jwt": self._jwt_auth,
         }
         handler = dispatch.get(self._auth_type)
@@ -356,23 +385,19 @@ class AuthManager:
         refresh_url = self._cfg.get("jwt_refresh_url") or ""
 
         if not token and login_url:
-            # Obtain token via login endpoint
+            # Obtain token via login endpoint. Alan adları yapılandırılabilir
+            # (username_field / password_field): SPA API'leri çoğu kez "email" ister
+            # (O7b kimlikli Juice: {"email","password"} → eskiden sabit "username").
+            user_field = self._cfg.get("username_field") or "username"
+            pass_field = self._cfg.get("password_field") or "password"
             try:
                 resp = self._session.post(
                     login_url if login_url.startswith("http") else urljoin(self._base_url + "/", login_url.lstrip("/")),
-                    json={"username": username, "password": password},
+                    json={user_field: username, pass_field: password},
                     timeout=15,
                 )
-                data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
-                for key in ("token", "access_token", "accessToken", "jwt", "id_token"):
-                    if key in data:
-                        token = data[key]
-                        break
-                if not token and "data" in data:
-                    for key in ("token", "access_token", "accessToken"):
-                        if key in data["data"]:
-                            token = data["data"][key]
-                            break
+                data = resp.json() if "json" in resp.headers.get("content-type", "") else {}
+                token = _find_token(data) or ""
             except Exception as e:
                 _logger.warning(f"[AuthManager] JWT login failed: {e}")
 
@@ -381,6 +406,13 @@ class AuthManager:
             return False
 
         self._session.headers["Authorization"] = f"Bearer {token}"
+        # SPA'lar jetonu çoğu kez çereze de yazar ve bazı uçlar yalnız çerezi okur
+        # (Juice /rest/user/whoami: req.cookies.token). token_cookie verilirse aynı
+        # jeton hedef host için çereze de konur.
+        cookie_name = self._cfg.get("token_cookie") or ""
+        if cookie_name:
+            host = urlparse(self._base_url).hostname or ""
+            self._session.cookies.set(str(cookie_name), token, domain=host or None, path="/")
 
         # Optional refresh
         if refresh_url:
@@ -405,6 +437,19 @@ class AuthManager:
     def _verify_auth(self) -> bool:
         """Verify that current session is authenticated by hitting base URL."""
         indicator = self._cfg.get("success_indicator") or ""
+        # Açık oturum-kontrol ucu verilmişse KESİN karar ondan: 2xx + (varsa) gösterge
+        # metni. Aksi halde aşağıdaki gevşek sezgi (herhangi bir 200 = giriş) sahte
+        # "kimlikli" taramaya yol açabiliyordu.
+        check_url = self._cfg.get("auth_check_url") or ""
+        if check_url:
+            url = check_url if check_url.startswith("http") else urljoin(self._base_url + "/", check_url.lstrip("/"))
+            try:
+                resp = self._session.get(url, timeout=10, allow_redirects=False)
+            except Exception as exc:
+                _logger.warning(f"[AuthManager] auth_check_url failed: {exc!r}")
+                return False
+            body = resp.text or ""
+            return 200 <= resp.status_code < 300 and (not indicator or indicator in body)
         for path in ["", "/dashboard", "/profile", "/me", "/api/me", "/api/user"]:
             try:
                 url = self._base_url + path if path else self._base_url

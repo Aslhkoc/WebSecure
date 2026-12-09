@@ -4,6 +4,7 @@ websecure.core.phases paketinin parçası (O3 bölme; davranış değişmedi).""
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time as _t
 import traceback
@@ -339,7 +340,8 @@ def _runner_nosqli(ctx) -> None:
         kw = _filter_kwargs(run, dict(url=base_url, base_url=base_url, session=sess,
                                       debug=bool(getattr(ctx, "debug", False)),
                                       timeout=timeout, endpoints=endpoints,
-                                      params=params, results=results, forms=all_forms))
+                                      params=params, results=results, forms=all_forms,
+                                      api_methods=(results or {}).get("api_methods") or {}))
         run(**kw)
 
 def _runner_scanners_file_upload(ctx) -> None:
@@ -953,6 +955,26 @@ def _is_static_asset(u: str) -> bool:
     return False
 
 
+_DOM_NON_PAGE_RX = re.compile(r"/(?:api|rest|graphql|socket\.io|ws)(?:/|$|\?)", re.I)
+
+
+def _dom_xss_order(urls: List[str]) -> List[str]:
+    """DOM XSS hedef sırası (tarayıcı ilk 20'yi alır): istemci rotası + parametre
+    (#/search?q=) önce, sonra diğer sayfalar, en sonda JSON API/taşıma yolları.
+
+    Sunucu-tarafı _prioritize_urls sırası korunur (kararlı sıralama). Eskiden /rest/admin
+    gibi JSON uçları ilk 20'yi dolduruyordu; DOM kaynağı taşıyan istemci rotası
+    listeden düşüyordu (O7b kimlikli Juice: /#/search?q DOM XSS tam taramada kaçtı).
+    """
+    def _rank(u: str) -> int:
+        frag = u.partition("#")[2]
+        if frag.startswith("/") and "?" in frag:
+            return 0
+        path = u.partition("#")[0]
+        return 2 if _DOM_NON_PAGE_RX.search(path) else 1
+    return sorted(urls, key=_rank)
+
+
 def _runner_dom_xss(ctx) -> None:
     mod = _opt_import("websecure.scanners.dom_xss")
     if not mod:
@@ -965,7 +987,9 @@ def _runner_dom_xss(ctx) -> None:
     # Statik asset'leri (JS/CSS/medya/Next.js chunk'ları) ele — DOM XSS yalnız
     # HTML sayfalarına uygulanır. Eşlenik gerçek bir HTML hedef kalmazsa ana url'e düş.
     # Tarayıcı aşamaları ilk 20 sayfayı alır → bütçe önce parametreli/ilginç sayfalara.
-    endpoints = _prioritize_urls([e for e in _raw_eps if e and not _is_static_asset(e)]) or [url]
+    endpoints = _dom_xss_order(
+        _prioritize_urls([e for e in _raw_eps if isinstance(e, str) and e and not _is_static_asset(e)])
+    ) or [url]
     _skipped = len(_raw_eps) - len(endpoints)
     if _skipped > 0:
         _logger.info(f"[dom_xss] {_skipped} statik asset (JS/CSS/medya) DOM XSS hedefinden elendi")

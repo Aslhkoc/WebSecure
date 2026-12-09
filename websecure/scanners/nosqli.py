@@ -189,6 +189,12 @@ class NoSQLiScanner(BaseScanner):
         forms: List[Dict] = kwargs.get("forms") or []
         logger.info(f"[NoSQLi] Scanning {len(endpoints)} endpoints, {len(forms)} forms")
 
+        # JS'ten yöntemi bilinen PATCH uçları: bilinmeyen-operatör (yıkıcı olmayan) sondası
+        api_methods: Dict[str, List[str]] = kwargs.get("api_methods") or {}
+        for ep, methods in sorted(api_methods.items()):
+            if "PATCH" in methods and isinstance(ep, str):
+                self._probe_unknown_operator(ep, "PATCH")
+
         for ep in endpoints:
             if not isinstance(ep, str):
                 continue
@@ -445,6 +451,47 @@ class NoSQLiScanner(BaseScanner):
     # JSON body fuzzing
     # -------------------------------------------------------------------------
 
+    _UPDATE_ID_FIELDS = ("id", "_id")
+
+    def _probe_unknown_operator(self, url: str, method: str) -> None:
+        """Gövdeli güncelleme uçlarında operatör enjeksiyonu — VERİYİ DEĞİŞTİRMEDEN.
+
+        Taban: {alan: "<olmayan-id>"} (hiçbir kayda eşleşmez). Saldırı: {alan:
+        {"$ws<rastgele>": 1}} — sorgu motoru nesneyi OPERATÖR olarak yorumluyorsa
+        "Unrecognized operator: $ws…" hatası verir ve sorgu hiç çalışmaz (güncelleme
+        olmaz). $ne/$gt gibi gerçek operatörler TÜM kayıtları güncellerdi → burada
+        bilerek kullanılmaz. Kanıt: hata metninde bizim benzersiz operatör adımız +
+        "operator" sözcüğü geçer, tabanda geçmez (yansıtan sayfa yanlış-pozitifi yok).
+        """
+        import secrets as _secrets
+        for field in self._UPDATE_ID_FIELDS:
+            op = "$ws" + _secrets.token_hex(3)
+            rx = re.compile(r"(?:unrecogni[sz]ed|unknown|invalid|unsupported|bad)\W{0,3}(?:\w+\s){0,3}operator\W{0,4}"
+                            + re.escape(op), re.I)
+            try:
+                base = self.session.request(method, url, json={field: "wsprobe_none"}, timeout=8)
+                if base.status_code in (401, 403, 404, 405):
+                    return
+                atk = self.session.request(method, url, json={field: {op: 1}}, timeout=8)
+            except (_requests.exceptions.RequestException, RuntimeError) as exc:
+                # RuntimeError = faz politikası yöntemi engelledi (keşif fazı vb.)
+                logger.debug(f"[NoSQLi] unknown-operator probe {method} {url}: {exc!r}")
+                return
+            if rx.search(atk.text or "") and not rx.search(base.text or ""):
+                self.report_finding(
+                    vuln_type="NoSQL Injection — Operator Injection (JSON Body)",
+                    url=url,
+                    param=field,
+                    payload=json.dumps({field: {op: 1}}),
+                    severity="High",
+                    evidence=(f"{method} {url}: {{\"{field}\": {{\"{op}\": 1}}}} → HTTP {atk.status_code}, "
+                              f"sorgu motoru nesneyi operatör olarak yorumladı (\"operator {op}\" hatası); "
+                              f"taban \"wsprobe_none\" → HTTP {base.status_code} hatasız. "
+                              f"Gerçek operatörle ({{\"$ne\": …}}) tüm kayıtlar etkilenebilir."),
+                    extra={"payload_type": "unknown_operator", "method": method},
+                )
+                return
+
     def _fuzz_json_body(self, url: str):
         baseline = {"username": "testuser", "password": "testpass"}
         base_resp = None
@@ -558,14 +605,15 @@ class NoSQLiScanner(BaseScanner):
 # ---------------------------------------------------------------------------
 
 def run(url: str, session=None, results: dict = None, debug: bool = False,
-        timeout: float = 10.0, endpoints=None, forms=None, **kwargs) -> None:
+        timeout: float = 10.0, endpoints=None, forms=None, api_methods=None, **kwargs) -> None:
     """Standard (url, session=, results=, forms=, ...) entry point for phase runner."""
     if results is None:
         results = {}
     _endpoints = list(endpoints) if endpoints else [url]
     _forms = list(forms) if forms else []
     scanner = NoSQLiScanner(session=session, results=results, debug=debug)
-    scanner.run(_endpoints[0] if _endpoints else url, endpoints=_endpoints, forms=_forms)
+    scanner.run(_endpoints[0] if _endpoints else url, endpoints=_endpoints, forms=_forms,
+                api_methods=api_methods or {})
 
 
 # ===========================================================================
