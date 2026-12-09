@@ -1,6 +1,7 @@
 from __future__ import annotations
 import time
 import logging
+import threading
 import re
 import requests
 from dataclasses import dataclass, field
@@ -310,14 +311,57 @@ def _detect_xxe_in_response(text: str) -> Optional[str]:
     return None
 
 
+_XML_EP_CACHE: Dict[Tuple[int, str], List[str]] = {}
+_XML_EP_LOCK = threading.Lock()
+
+
+def _path_key(url: str) -> str:
+    """Aynı XML ucunu sorgu dizesinden bağımsız tanımak için scheme+host+path."""
+    p = urlparse(url)
+    return f"{p.scheme}://{p.netloc}{p.path or '/'}"
+
+
 def _detect_xml_endpoints(base_url: str, session) -> List[str]:
     """
     Scan common XML-accepting paths and return reachable ones.
     Falls back to base_url if none are found. (Ported from xxe.py)
+
+    _XML_PATHS ORİJİNE bağlıdır (uç noktaya değil) → keşif oturum+orijin başına
+    BİR KEZ yapılır. Eskiden her uç nokta için (×3 prober) aynı 12 GET tekrar
+    atılıyordu; Juice Shop'ta ssrf_xxe fazı bu yüzden süre tavanına takılıyordu.
     """
-    found = []
     parsed = urlparse(base_url)
     base = f"{parsed.scheme}://{parsed.netloc}"
+    key = (id(session), base)
+    with _XML_EP_LOCK:
+        cached = _XML_EP_CACHE.get(key)
+    if cached is None:
+        cached = _probe_xml_paths(base, session)
+        with _XML_EP_LOCK:
+            _XML_EP_CACHE[key] = cached
+    return list(cached) or [base_url]
+
+
+def _xml_targets_for(endpoints: List[str], session, per_origin: int) -> List[str]:
+    """Uç listesinden TEKİL XML hedefleri (yol bazında; sıra korunur).
+
+    Her uç için _detect_xml_endpoints(ep)[:per_origin] alınır; aynı yol bir kez
+    döner → orijinde bulunan XML uçları N uç nokta için N kez saldırıya uğramaz.
+    """
+    seen: Set[str] = set()
+    out: List[str] = []
+    for ep in endpoints:
+        for xep in _detect_xml_endpoints(ep, session)[:per_origin]:
+            k = _path_key(xep)
+            if k not in seen:
+                seen.add(k)
+                out.append(xep)
+    return out
+
+
+def _probe_xml_paths(base: str, session) -> List[str]:
+    """Orijindeki bilinen XML yollarından gerçekten var olanları döndürür."""
+    found: List[str] = []
     # soft-404/catch-all farkındalı varlık kontrolü (modül fonksiyonu olduğundan
     # BaseScanner.path_exists yerine paylaşılan baseline doğrudan kullanılır).
     try:
@@ -335,7 +379,7 @@ def _detect_xml_endpoints(base_url: str, session) -> List[str]:
                 found.append(url)
         except Exception as _fix_e:
             logger.debug(f"[scanners.ssrf_xxe] {type(_fix_e).__name__}: {_fix_e!r}")
-    return found or [base_url]
+    return found
 
 
 def _post_xml_payload(session, url: str, xml: str, timeout: int = 10) -> Optional[requests.Response]:
@@ -946,35 +990,38 @@ class XXEScanner(BaseScanner):
         endpoints: List[str] = kwargs.get("endpoints") or [url]
         logger.info(f"[XXE] Scanning {len(endpoints)} endpoints")
 
+        # Her XML hedefi ve her SVG hedefi BİR KEZ (yol bazında) test edilir.
+        for ep in _xml_targets_for(endpoints, self.session, 4):
+            self._scan_xml_target(ep, bucket)
+        svg_seen: Set[str] = set()
         for ep in endpoints:
-            self._scan_endpoint(ep, bucket)
+            k = _path_key(ep)
+            if k not in svg_seen:
+                svg_seen.add(k)
+                self._test_svg_xxe(ep, bucket)
+        if self.config.oast.dns_domain:
+            for ep in _xml_targets_for(endpoints, self.session, 2):
+                self._test_blind_xxe_oast(ep, bucket)
+                self._test_oob_http_exfil(ep, bucket)
 
         return self.results
 
     def _scan_endpoint(self, url: str, bucket: str):
-        # Auto-discover XML-accepting endpoints at this target
-        xml_endpoints = _detect_xml_endpoints(url, self.session)
+        """Tek uç için tam XXE testi (geriye dönük uyum; run() tekilleştirilmiş yolu kullanır)."""
+        self.run(url, endpoints=[url])
 
-        for ep in xml_endpoints[:4]:
-            # Classic in-band read
-            self._test_xml_post(ep, bucket)
-            # CDATA bypass
-            self._test_cdata_bypass(ep, bucket)
-            # Error-based parameter entity
-            self._test_error_based_param_entity(ep, bucket)
-            # Billion Laughs DoS detection (safe)
-            self._test_param_entity_nested(ep, bucket)
-            # External parameter entity double-wrap
-            self._test_param_entity_external(ep, bucket)
-
-        # SVG upload on original URL
-        self._test_svg_xxe(url, bucket)
-
-        # OAST-based blind detection
-        if self.config.oast.dns_domain:
-            for ep in xml_endpoints[:2]:
-                self._test_blind_xxe_oast(ep, bucket)
-                self._test_oob_http_exfil(ep, bucket)
+    def _scan_xml_target(self, ep: str, bucket: str) -> None:
+        """XML kabul eden tek bir hedefe in-band/hata-tabanlı XXE testleri."""
+        # Classic in-band read
+        self._test_xml_post(ep, bucket)
+        # CDATA bypass
+        self._test_cdata_bypass(ep, bucket)
+        # Error-based parameter entity
+        self._test_error_based_param_entity(ep, bucket)
+        # Billion Laughs DoS detection (safe)
+        self._test_param_entity_nested(ep, bucket)
+        # External parameter entity double-wrap
+        self._test_param_entity_external(ep, bucket)
 
     # -------------------------------------------------------------------------
     # Classic in-band file read
@@ -1318,10 +1365,8 @@ class BlindXXEErrorProber(BaseScanner):
         bucket = self.name
         self.results.setdefault(bucket, [])
         endpoints: List[str] = kwargs.get("endpoints") or [url]
-        for ep in endpoints:
-            xml_endpoints = _detect_xml_endpoints(ep, self.session)
-            for xep in xml_endpoints[:4]:
-                self._probe(xep, bucket)
+        for xep in _xml_targets_for(endpoints, self.session, 4):
+            self._probe(xep, bucket)
         return self.results
 
     def _probe(self, url: str, bucket: str):
@@ -1426,11 +1471,9 @@ class DTDInjectionProber(BaseScanner):
             ]
 
         endpoints: List[str] = kwargs.get("endpoints") or [url]
-        for ep in endpoints:
-            xml_endpoints = _detect_xml_endpoints(ep, self.session)
-            for xep in xml_endpoints[:3]:
-                for dtd_url in dtd_urls:
-                    self._probe(xep, dtd_url, bucket)
+        for xep in _xml_targets_for(endpoints, self.session, 3):
+            for dtd_url in dtd_urls:
+                self._probe(xep, dtd_url, bucket)
         return self.results
 
     def _probe(self, url: str, dtd_url: str, bucket: str):
@@ -1537,14 +1580,19 @@ class SVGXXEProber(BaseScanner):
         bucket = self.name
         self.results.setdefault(bucket, [])
         endpoints: List[str] = kwargs.get("endpoints") or [url]
+        # Uç noktanın kendisi + orijinin ortak yükleme yolları; orijin yolları
+        # her uç için tekrar denenmesin diye yol bazında tekilleştirilir.
+        seen: Set[str] = set()
         for ep in endpoints:
             parsed = urlparse(ep)
             base = f"{parsed.scheme}://{parsed.netloc}"
-            # Always try the provided endpoint itself plus common upload paths
-            upload_targets = [ep]
-            for path in self._UPLOAD_PATHS:
-                upload_targets.append(urljoin(base + "/", path.lstrip("/")))
+            upload_targets = [ep] + [urljoin(base + "/", path.lstrip("/"))
+                                     for path in self._UPLOAD_PATHS]
             for target in upload_targets:
+                k = _path_key(target)
+                if k in seen:
+                    continue
+                seen.add(k)
                 self._probe(target, bucket)
         return self.results
 
@@ -1641,11 +1689,9 @@ class XXECDATABypassProber(BaseScanner):
         self.results.setdefault(bucket, [])
         oob_host = self.config.oast.dns_domain or _OOB_HOST
         endpoints: List[str] = kwargs.get("endpoints") or [url]
-        for ep in endpoints:
-            xml_endpoints = _detect_xml_endpoints(ep, self.session)
-            for xep in xml_endpoints[:4]:
-                self._probe_cdata(xep, oob_host, bucket)
-                self._probe_xinclude(xep, bucket)
+        for xep in _xml_targets_for(endpoints, self.session, 4):
+            self._probe_cdata(xep, oob_host, bucket)
+            self._probe_xinclude(xep, bucket)
         return self.results
 
     def _probe_cdata(self, url: str, oob_host: str, bucket: str):
@@ -1702,11 +1748,17 @@ class XXECDATABypassProber(BaseScanner):
 # Legacy entry points (backward-compatible with main.py / phases runner)
 # =============================================================================
 
-def run_ssrf_xxe_scan(ctx, oast_cfg: Dict = None, **kwargs):
+def run_ssrf_xxe_scan(ctx, oast_cfg: Dict = None, run_ssrf: bool = True,
+                      run_xxe: bool = True, **kwargs):
     """
     Legacy entry point using ScanContext from main.py.
     Delegates to SSRFScanner and XXEScanner.
     oast_cfg: interactsh dns_domain + OAST settings (passed from phases runner).
+
+    run_ssrf / run_xxe=False: SSRFScanner / XXEScanner'ı ATLA — dedike ``ssrf`` /
+    ``xxe`` fazları aynı taramada onları zaten koşturuyorsa runner bunları kapatır
+    (eskiden iki tarayıcı da aynı anda iki kez çalışıp ssrf_xxe fazını süre
+    tavanına itiyordu). Derin XXE prober'ları her durumda burada koşar.
     """
     session = ctx.session if hasattr(ctx, "session") else kwargs.get("session")
     results = getattr(ctx, "results", {}) or kwargs.get("results", {})
@@ -1725,9 +1777,18 @@ def run_ssrf_xxe_scan(ctx, oast_cfg: Dict = None, **kwargs):
     )
     ssrf_xxe_cfg = SSRFXXEConfig(oast=oast_config)
 
-    endpoints: Set[str] = set(results.get("endpoints", []))
-    if hasattr(ctx, "endpoints") and ctx.endpoints:
-        endpoints.update(ctx.endpoints)
+    # Uç kaydı str ya da {"url": ...} dict olabilir (kaydedilmiş/yeniden yüklenmiş
+    # sonuçlar dict tutar) — eskiden set(dict) "unhashable type" ile fazı çökertiyordu.
+    def _as_url(item) -> Optional[str]:
+        u = item.get("url") if isinstance(item, dict) else item
+        return u if isinstance(u, str) and "://" in u else None
+
+    endpoints: Set[str] = set()
+    for _src in (results.get("endpoints") or [], getattr(ctx, "endpoints", None) or []):
+        for _item in _src:
+            _u = _as_url(_item)
+            if _u:
+                endpoints.add(_u)
     discovery = results.get("discovery", {})
     if isinstance(discovery, dict):
         for u in discovery.get("query", []):
@@ -1751,11 +1812,13 @@ def run_ssrf_xxe_scan(ctx, oast_cfg: Dict = None, **kwargs):
         f"[SSRF/XXE] Scanning {len(targets)} endpoints (oast_domain={dns_domain or 'none'})"
     )
 
-    ssrf = SSRFScanner(session=session, results=results, config=ssrf_xxe_cfg)
-    ssrf.run(targets[0] if targets else "", endpoints=targets)
+    if run_ssrf:
+        ssrf = SSRFScanner(session=session, results=results, config=ssrf_xxe_cfg)
+        ssrf.run(targets[0] if targets else "", endpoints=targets)
 
-    xxe = XXEScanner(session=session, results=results, config=ssrf_xxe_cfg)
-    xxe.run(targets[0] if targets else "", endpoints=targets)
+    if run_xxe:
+        xxe = XXEScanner(session=session, results=results, config=ssrf_xxe_cfg)
+        xxe.run(targets[0] if targets else "", endpoints=targets)
 
     # Deep XXE probers — error-based, DTD injection, SVG upload, CDATA/XInclude
     blind_err = BlindXXEErrorProber(session=session, results=results, config=ssrf_xxe_cfg)

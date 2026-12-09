@@ -201,6 +201,14 @@ def _runner_open_redirect(ctx) -> None:
         _report_phase_error("open_redirect", "phases._runner_open_redirect", e)
 # ----------------------------- Runner sargıları -----------------------------
 
+def _phase_enabled(cfg, phase_id: str) -> bool:
+    """offensive.<phase_id>.enabled açıkça False değilse dedike faz koşuyor sayılır
+    (_plan._flag varsayılanı True olan fazlar için aynı karar)."""
+    off = (cfg.get("offensive") or {}) if isinstance(cfg, dict) else {}
+    node = off.get(phase_id) if isinstance(off, dict) else None
+    return not (isinstance(node, dict) and node.get("enabled") is False)
+
+
 def _runner_scanners_ssrf_xxe(ctx) -> None:
     """scanners.ssrf_xxe.scan(...) çağrısı için imza-uyumlu sargı."""
     mod = _opt_import("websecure.scanners.ssrf_xxe")
@@ -244,6 +252,11 @@ def _runner_scanners_ssrf_xxe(ctx) -> None:
         "results": results_bucket,
         "debug": bool(getattr(ctx, "debug", False)),
         "auth_ctx": auth_ctx,
+        # Tek sahip: dedike `ssrf` / `xxe` fazları (varsayılan açık) SSRFScanner /
+        # XXEScanner'ı zaten koşturuyorsa burada tekrar koşturma — yalnız derin
+        # XXE prober'ları kalır (Juice Shop'ta faz süre tavanının bir kökü).
+        "run_ssrf": not _phase_enabled(cfg, "ssrf"),
+        "run_xxe": not _phase_enabled(cfg, "xxe"),
     }
     scan(ctx, **_filter_kwargs(scan, kw_all))
 
