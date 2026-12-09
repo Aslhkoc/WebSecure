@@ -678,17 +678,13 @@ def _runner_owasp_nuclei(ctx) -> None:
     debug = bool(getattr(ctx, "debug", False))
     auth_ctx = getattr(ctx, "auth_ctx", None)
 
-    # Madde 3: nuclei'yi BURADA yalnız dedike `nuclei` fazı koşmuyorsa çalıştır.
-    # `nuclei` fazı _flag("nuclei", default=True) ile varsayılan açık → kullanıcı
-    # offensive.nuclei.enabled=False yapmadıkça bu OWASP fazı nuclei'yi ATLAR
-    # (aksi halde nuclei aynı taramada iki kez koşardı, aynı paralel grupta).
-    _off_cfg = (cfg.get("offensive") or {}) if isinstance(cfg, dict) else {}
-    _nuclei_phase_enabled = ((_off_cfg.get("nuclei") or {}).get("enabled")) is not False
-
+    # nuclei'nin TEK sahibi dedike `nuclei` fazıdır (varsayılan açık). Eskiden
+    # offensive.nuclei.enabled=False olunca bu faz nuclei'yi KENDİSİ koşturuyordu —
+    # kullanıcının "nuclei kapalı" kararını tersine çeviriyordu (O7b tur-2 lab profili).
     # Run — populates results dict with a01_, a02_, etc. OWASP buckets
     _eps = results.get("all_endpoints") or results.get("endpoints") or []
     run_func(url, results, session, config=cfg, debug=debug, auth_ctx=auth_ctx,
-             run_nuclei=not _nuclei_phase_enabled,
+             run_nuclei=False,
              endpoints=[e for e in _eps if isinstance(e, str)])
 
     # Flush OWASP bucket findings into the global reporting system.

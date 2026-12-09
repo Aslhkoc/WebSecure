@@ -952,6 +952,38 @@ def _chrome_proxy_for_browser(proxy: Optional[str]) -> tuple[Optional[str], List
     return norm, anti_leak
 
 
+def _install_sync_scope_guard(page, start_url: str) -> None:
+    """Senkron Playwright sayfası için kapsam kalkanı (core.browser_crawler.
+    _install_scope_guard'ın sync eşi): ana çerçeve site dışına gezinemez; 302
+    hedefini route görmediği için kapsam içi gezinme yönlendirme izlenmeden çekilir,
+    Location site dışıysa 204 ile kesilir → dış siteye istek gitmez."""
+    def _guard(route, request):
+        try:
+            if request.is_navigation_request() and request.frame == page.main_frame:
+                if not _same_host(request.url, start_url):
+                    route.abort("blockedbyclient")
+                    return
+                resp = route.fetch(max_redirects=0)
+                loc = (resp.headers or {}).get("location", "")
+                if 300 <= resp.status < 400 and loc and not _same_host(urljoin(request.url, loc), start_url):
+                    logger.info("[Playwright] Kapsam dışı yönlendirme kesildi: %s", request.url[:140])
+                    route.fulfill(status=204, body="")
+                    return
+                route.fulfill(response=resp)
+                return
+        except Exception as exc:
+            logger.debug("[Playwright] scope guard: %r", exc)
+        try:
+            route.continue_()
+        except Exception as exc:
+            logger.debug("[Playwright] scope guard continue: %r", exc)
+
+    try:
+        page.route("**/*", _guard)
+    except Exception as exc:
+        logger.debug("[Playwright] scope guard kurulamadı: %r", exc)
+
+
 class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
     def discover(self, start_url, headless, timeout_ms, max_pages, record_dir=None, return_artifacts=False, proxy=None):
         endpoints = []
@@ -1006,7 +1038,8 @@ class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
                     if allow(u):
                         endpoints.append({"url": u, "method": req.method, "src": "xhr"})
                 page.on("request", on_request)
-                
+                _install_sync_scope_guard(page, start_url)
+
                 _enqueue(start_url)
 
                 while queue and len(visited) < max_pages:
@@ -1022,7 +1055,10 @@ class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
                         except Exception:
                             time.sleep(5) # Hard wait if state fails
                             page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
-                        
+                        if not _same_host(page.url, start_url):
+                            continue  # site dışına çıkıldı: o sayfanın link/formu hedefe ait değil
+                        target = page.url  # göreli linkler gerçek sayfa adresine göre çözülür
+
                         # Collect links
                         for a in page.query_selector_all("a[href]"):
                             href = a.get_attribute("href")
@@ -1241,8 +1277,15 @@ class _UCStrategy(_BrowserDiscoveryStrategy):
                         logger.debug(f"[crawler] {type(e).__name__}: {e!r}")
                         
                     time.sleep(1)
-                    
-                    # Capture nav 
+
+                    # Site dışına yönlendirildiyse (/redirect?to=https://github.com/...)
+                    # o sayfanın linkleri hedefe ait değil — atla (O7b tur-2).
+                    _cur = getattr(driver, "current_url", "") or target
+                    if not _same_host(_cur, start_url):
+                        continue
+                    target = _cur
+
+                    # Capture nav
                     if _same_host(target, start_url):
                         endpoints.append({"url": target, "method": "GET", "src": "nav"})
                     

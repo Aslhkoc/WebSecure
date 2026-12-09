@@ -191,6 +191,25 @@ class SoftNotFoundBaseline:
                 return True
         return False
 
+    def matches_status_length(self, url: str, status: Any, length: Any) -> bool:
+        """``matches_baseline``'ın gövdesiz eşi: harici araç (ffuf/feroxbuster) yalnız
+        durum + boyut bildirir. Kök ya da dizin catch-all "yok" yanıtıyla aynı durum ve
+        tolerans içinde aynı boyuttaysa True (sahte isabet). Yeniden istek atılmaz
+        (dizin örneği dizin başına bir kez, önbellekli)."""
+        try:
+            st, ln = int(status or 0), int(length or 0)
+        except (TypeError, ValueError):
+            return False
+
+        class _U:  # _baseline_samples yalnız .url okur
+            pass
+        probe = _U()
+        probe.url = url
+        for s in self._baseline_samples(probe):
+            if st == s.status and not (300 <= st < 400) and abs(ln - s.length) <= max(64, int(s.length * 0.05)):
+                return True
+        return False
+
     def is_genuine_hit(self, resp: Any) -> bool:
         """True if ``resp`` represents a real resource (not 404/soft-404/catch-all)."""
         try:

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from importlib.util import find_spec as _find_spec
 from websecure.core.reporting import add_result
 import logging
 import random
@@ -722,10 +721,14 @@ def run(url: str = "", session=None, config: Dict[str, Any] | None = None, debug
 
 
 def _load_nuclei_cfg() -> dict:
-    if _find_spec("core.utils") is not None:  # core.utils varsa konfigi yükle
-        from websecure.core.utils import load_config as _load_config  # type: ignore
+    # Eskiden _find_spec("core.utils") — üst paket 'core' hiç yok (gerçeği websecure.core)
+    # → find_spec ModuleNotFoundError FIRLATIYORDU; nuclei fazı kapalıyken owasp fazı
+    # burada çöküp TÜM owasp bulgularını (dizin listeleme, stack trace…) kaybediyordu.
+    try:
+        from websecure.core.utils import load_config as _load_config
         cfg = _load_config() or {}
-    else:
+    except Exception as exc:
+        _logger.debug("[owasp] nuclei konfigi yüklenemedi: %r", exc)
         cfg = {}
     integ = (cfg.get("integrations") or {}).get("nuclei") or {}
     defaults = {

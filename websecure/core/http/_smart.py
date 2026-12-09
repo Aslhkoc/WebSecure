@@ -273,9 +273,33 @@ class SmartSession(requests.Session):
         # çözümü UnicodeDecodeError fırlatır ve probe kaybolur → ham latin-1
         # değeri kullan (requote_uri sonradan yüzde-kodlar).
         try:
-            return super().get_redirect_target(resp)
+            loc = super().get_redirect_target(resp)
         except UnicodeDecodeError:
-            return resp.headers.get("location")
+            loc = resp.headers.get("location")
+        return onsite_redirect_target(resp, loc)
+
+
+def onsite_redirect_target(resp, loc):
+    """requests otomatik yönlendirmesini SİTE İÇİNDE tutar: kapsam dışı hedefte None
+    döner → requests durur, 3xx yanıtı olduğu gibi döner.
+
+    O7b tur-2: tarayıcılar /redirect?to=https://www.stickeryou.com/... gibi uçlara
+    payload atınca oturum dış siteye gidiyor (kapsam dışı trafik), oradaki Cloudflare
+    403'leri hedefin "ban"ı sanılıp devre kesiciyi açıyordu → sonraki fazların
+    (open_redirect) istekleri hiç gitmedi. Yönlendirmeyi kanıt olarak kullanan
+    tarayıcılar zaten allow_redirects=False ile Location'a bakar."""
+    if not loc:
+        return loc
+    try:
+        from urllib.parse import urljoin
+        from websecure.core.utils.net import same_site
+        cur = getattr(resp, "url", "") or ""
+        if cur and not same_site(urljoin(cur, loc), cur):
+            _logger.debug("[HTTP] Kapsam dışı yönlendirme izlenmedi: %s → %s", cur[:120], loc[:120])
+            return None
+    except Exception as exc:
+        _logger.debug(f"[HTTP] onsite_redirect_target: {exc!r}")
+    return loc
 
 
 # ---------------------------------------------------------------------------

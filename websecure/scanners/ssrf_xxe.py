@@ -210,6 +210,27 @@ _XXE_TARGETS_CORE = [
 ]
 
 # Extended file list for all XXE sub-techniques
+# Dosya İÇERİĞİ imzaları (yalnız gerçekten okunmuş dosyada görünür). O7b tur-2:
+# eski "error.*file|no such file|Administrator|bin/bash" desenleri her Node/Java
+# stack trace'inde (dosya yolları) eşleşiyordu → juice'ın 500 "Unexpected path"
+# sayfası "XXE File Leak (Critical)" oldu.
+_FILE_LEAK_RX = re.compile(
+    r"root:[^:\n]*:0:0:|\[fonts\]|for 16-bit app support|\[boot loader\]",
+    re.I,
+)
+
+
+def _xxe_leaks_file(body: str, baseline: str) -> bool:
+    """Yanıt dosya içeriği imzası taşıyor ve aynı imza payload'sız yanıtta YOK mu?"""
+    return bool(_FILE_LEAK_RX.search(body or "")) and not _FILE_LEAK_RX.search(baseline or "")
+
+
+def _xxe_baseline(session, url: str) -> str:
+    """Payload'sız (DTD'siz) XML yanıtı — sayfa zaten imzayı içeriyorsa FP olmasın."""
+    resp = _post_xml_payload(session, url, '<?xml version="1.0"?><root><id>wstest</id></root>', timeout=8)
+    return (getattr(resp, "text", "") or "")[:3000] if resp is not None else ""
+
+
 _XXE_TARGET_FILES = [
     "/etc/passwd", "/etc/shadow", "/etc/hosts",
     "/proc/self/environ", "/proc/self/cmdline",
@@ -999,6 +1020,7 @@ class XXEScanner(BaseScanner):
     def _test_cdata_bypass(self, url: str, bucket: str):
         """CDATA wrapper bypass — wraps file content in CDATA to avoid XML parse errors."""
         oob_host = self.config.oast.dns_domain or _OOB_HOST
+        _base = _xxe_baseline(self.session, url)
         for fpath in _XXE_TARGET_FILES[:3]:
             xml = (
                 '<?xml version="1.0"?>'
@@ -1015,7 +1037,7 @@ class XXEScanner(BaseScanner):
             if resp is None:
                 continue
             body = (resp.text or "")[:3000]
-            if re.search(r"root:.*:0:0:|Administrator", body):
+            if _xxe_leaks_file(body, _base):
                 self.add(bucket, {
                     "type": "XXE — CDATA Bypass File Read",
                     "severity": "Critical",
@@ -1032,6 +1054,7 @@ class XXEScanner(BaseScanner):
 
     def _test_error_based_param_entity(self, url: str, bucket: str):
         """Parameter entity chaining — parse error forces file content into error message."""
+        _base = _xxe_baseline(self.session, url)
         for fpath in _XXE_TARGET_FILES[:3]:
             xml = (
                 '<?xml version="1.0"?>'
@@ -1047,7 +1070,7 @@ class XXEScanner(BaseScanner):
             if resp is None:
                 continue
             body = (resp.text or "")[:3000]
-            if re.search(r"root:.*:0:0:|Administrator|error.*file|no such file", body, re.I):
+            if _xxe_leaks_file(body, _base):
                 self.add(bucket, {
                     "type": "XXE — Error-Based File Leak (Parameter Entity)",
                     "severity": "Critical",
@@ -1096,6 +1119,7 @@ class XXEScanner(BaseScanner):
 
     def _test_param_entity_external(self, url: str, bucket: str):
         """External parameter entity via double entity wrapping."""
+        _base = _xxe_baseline(self.session, url)
         for fpath in _XXE_TARGET_FILES[:3]:
             xml = (
                 '<?xml version="1.0"?>'
@@ -1110,7 +1134,7 @@ class XXEScanner(BaseScanner):
             if resp is None:
                 continue
             body = (resp.text or "")[:3000]
-            if re.search(r"root:.*:0:0:|Administrator|bin/bash|\[fonts\]", body):
+            if _xxe_leaks_file(body, _base):
                 self.add(bucket, {
                     "type": "XXE — External Parameter Entity File Read",
                     "severity": "Critical",

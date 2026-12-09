@@ -750,6 +750,7 @@ def run_ffuf_scan(ctx) -> None:
         # --- Directory/path discovery ---
         _logger.info("Launching FFUF scan with MERGED wordlist...")
         findings = wrapper.run_scan(url, wordlist=merged_wl_path, custom_args=custom_args, proxy=proxy, profile_cfg=_ffuf_profile)
+        findings = _drop_soft_not_found(ctx, url, findings, "FFUF")
         for f in findings:
             add_result("discovery", {"tool": "ffuf", **f})
 
@@ -770,6 +771,7 @@ def run_ffuf_scan(ctx) -> None:
             if _api_wl_built:
                 _logger.info("[FFUF] API endpoint scan (bütçeli liste)")
                 api_findings = wrapper.run_scan(url, wordlist=_api_wl_built, custom_args=custom_args, proxy=proxy, profile_cfg=_ffuf_profile)
+                api_findings = _drop_soft_not_found(ctx, url, api_findings, "FFUF")
                 for f in api_findings:
                     add_result("discovery", {"tool": "ffuf", "category": "api", **f})
 
@@ -797,6 +799,7 @@ def run_ffuf_scan(ctx) -> None:
                 proxy=proxy,
                 profile_cfg=_ffuf_profile,
             )
+            ext_findings = _drop_soft_not_found(ctx, url, ext_findings, "FFUF")
             try:
                 from websecure.scanners.js_analyzer import classify_discovered_file
                 # FP GUARD: classify_discovered_file YALNIZ URL uzantısına bakar (.bak/
@@ -950,6 +953,31 @@ def run_ffuf_scan(ctx) -> None:
         _logger.debug("FFUF temp wordlists deleted.")
 
 
+def _drop_soft_not_found(ctx, url: str, findings: list, tool: str) -> list:
+    """ffuf/feroxbuster isabetlerinden kök veya DİZİN catch-all "yok" yanıtına eşit
+    olanları (aynı durum, tolerans içinde aynı boyut) eler.
+
+    O7b tur-2: juice /api/* ve /rest/* için yola göre boyutu değişen 500 "Unexpected
+    path" sayfası döndürür → sabit -fs onu kaçırıyor, ~400 sahte uç enjeksiyon
+    fazlarını süre tavanına itiyordu. Dizin örneği SoftNotFoundBaseline'da önbellekli."""
+    session = getattr(ctx, "session", None)
+    if session is None or not findings:
+        return findings
+    try:
+        from websecure.core.fp_reducer import SoftNotFoundBaseline
+        nf = SoftNotFoundBaseline.for_target(session, url)
+    except Exception as exc:
+        _logger.debug("[%s] soft-404 baseline alınamadı: %r", tool, exc)
+        return findings
+    kept = [f for f in findings
+            if not (isinstance(f, dict)
+                    and nf.matches_status_length(f.get("url", ""), f.get("status"), f.get("length")))]
+    if len(kept) != len(findings):
+        _logger.info("[%s] %d/%d isabet catch-all 'yok' yanıtıyla aynı — elendi",
+                     tool, len(findings) - len(kept), len(findings))
+    return kept
+
+
 def _ferox_catch_all_filters(ctx, url: str) -> list[str]:
     """Her yola aynı sayfayla 200 dönen (catch-all/SPA) hedefte feroxbuster filtreleri.
 
@@ -985,7 +1013,9 @@ def run_feroxbuster_scan(ctx) -> None:
     if not url:
         return
 
-    if not _get_config(ctx, "feroxbuster.enabled", True):
+    # ffuf ile aynı kapı: profillerin disabled_modules'u offensive.<araç>.enabled yazar.
+    if not (_get_config(ctx, "feroxbuster.enabled", True)
+            and _get_config(ctx, "offensive.feroxbuster.enabled", True)):
         return
 
     wrapper = FeroxbusterWrapper()
@@ -1012,6 +1042,7 @@ def run_feroxbuster_scan(ctx) -> None:
         depth = min(depth, 2)
 
     findings = wrapper.scan(url, wordlist=wordlist or None, depth=depth, extra_args=extra_args)
+    findings = _drop_soft_not_found(ctx, url, findings, "Feroxbuster")
     
     new_eps = []
     for f in findings:

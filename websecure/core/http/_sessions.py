@@ -120,6 +120,11 @@ class SoftTLSSession(requests.Session):
             self._soft_allow = ["/robots.txt", "/sitemap.xml", "/sitemap_index.xml"]
 
 
+    def get_redirect_target(self, resp):
+        # SmartSession ile aynı kural: otomatik yönlendirme site dışına çıkmaz.
+        from websecure.core.http._smart import onsite_redirect_target
+        return onsite_redirect_target(resp, super().get_redirect_target(resp))
+
     def request(self, method, url, **kwargs):  # type: ignore[override]
         # respect explicit kw verify default, but allow soft-fail override
         verify_kw = kwargs.pop("verify", getattr(self, "verify", True))
