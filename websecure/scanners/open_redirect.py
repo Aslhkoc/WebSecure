@@ -61,6 +61,9 @@ _REDIRECT_PARAMS = [
     "from", "from_url",
     "path", "page",
     "site", "view",
+    # O7b: juice-shop /redirect?to= — "to" yalnız _STRONG listesindeydi, adaylara
+    # hiç girmiyordu (sona eklendi: _PROBE_PARAMS = ilk 15 değişmez).
+    "to", "redirect_to", "redirectTo",
 ]
 
 _PAYLOADS = [
@@ -200,6 +203,27 @@ def _is_open_redirect(response, payload: str) -> bool:
     return any(re.search(p, body, re.IGNORECASE) for p in _BODY_REDIRECT_PATTERNS)
 
 
+def _allowlist_bypass_payloads(original: str) -> List[str]:
+    """Parametrenin MEVCUT değeri izinli bir mutlak URL ise (``to=https://github.com/x``)
+    onu canary'ye giden bir URL'nin İÇİNE gömen varyantlar. ``includes()``/önek/sonek
+    denetimli izin listeleri bunlarla delinir; genel payload'lar izinli değeri
+    taşımadığı için 406/400 ile reddedilir (O7b: juice-shop allowlist bypass kaçtı).
+    Her varyantta canary HOST konumundadır → Location'da görünmesi gerçek yönlendirmedir."""
+    orig = (original or "").strip()
+    pu = urlparse(orig)
+    if pu.scheme not in ("http", "https") or not pu.netloc:
+        return []
+    host = pu.hostname or ""
+    out = [
+        f"https://{_CANARY}/?x={orig}",
+        f"https://{_CANARY}/#{orig}",
+        f"https://{_CANARY}/{orig}",
+    ]
+    if host:
+        out += [f"https://{host}@{_CANARY}/", f"https://{host}.{_CANARY}/"]
+    return out
+
+
 def _find_redirect_params(url: str) -> List[str]:
     parsed = urlparse(url)
     if not parsed.query:
@@ -328,7 +352,8 @@ class OpenRedirectScanner(BaseScanner):
                 if gkey in groups:
                     continue
                 groups[gkey] = []
-                for payload in _PAYLOADS:
+                _orig = (parse_qs(pu.query, keep_blank_values=True).get(param) or [""])[0]
+                for payload in _allowlist_bypass_payloads(_orig) + _PAYLOADS:
                     tested.add(f"{url}|{param}|{payload}")
                     test_url = self.inject_param(url, param, payload)
                     groups[gkey].append((test_url, param, payload, url))

@@ -97,6 +97,15 @@ _RE_TEMPLATE_API = re.compile(
 )
 _RE_TEMPLATE_EXPR = re.compile(r"\$\{[^}`]{1,60}\}")
 
+# Relative links WITH a query string in bundled templates/route tables:
+#   `./redirect?to=https://github.com/juice-shop/juice-shop`
+# They start with "./" (not "/") so every pattern above misses them, and the
+# query carries a real parameter (with its real value) — O7b: Juice Shop's
+# /redirect?to= allowlist bypass was never tested because of this.
+_RE_RELATIVE_QUERY = re.compile(
+    r"""["'`]\./([A-Za-z0-9_\-][A-Za-z0-9_\-/\.]{1,80}\?[A-Za-z0-9_\-]+=[^"'`\s<>]{1,200})["'`]"""
+)
+
 # Endpoint strings that are never server-side attack surface.
 _STATIC_SUFFIXES = (
     ".js", ".mjs", ".map", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
@@ -507,6 +516,9 @@ class JSAnalyzer:
         # 4. `${host}/rest/…?q=${x}` şablon dizgileri (SPA paketleri)
         for m in _RE_TEMPLATE_API.finditer(content):
             endpoints.add(_RE_TEMPLATE_EXPR.sub("1", m.group(1)))
+        # 5. `./redirect?to=…` göreli, sorgulu bağlantılar
+        for m in _RE_RELATIVE_QUERY.finditer(content):
+            endpoints.add("/" + m.group(1))
 
         for ep in endpoints:
             findings.append({

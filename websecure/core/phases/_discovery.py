@@ -121,6 +121,21 @@ def _runner_katana(ctx) -> None:
         _report_phase_error("katana", "phases._runner_katana", e)
 
 
+def _root_html_for_spa_check(ctx) -> str:
+    """Kök sayfanın ilk ~200 KB'ı (SPA kabuk tespiti için); hata → boş."""
+    url = (getattr(ctx, "base_url", "") or getattr(ctx, "url", "")
+           or getattr(ctx, "target", ""))
+    session = getattr(ctx, "session", None)
+    if not url or session is None:
+        return ""
+    try:
+        r = session.get(url, timeout=15)
+        return (getattr(r, "text", "") or "")[:200_000]
+    except Exception as exc:
+        _logger.debug("[phases] SPA kabuk kontrolü için kök alınamadı: %r", exc)
+        return ""
+
+
 def _runner_browser_crawler(ctx) -> None:
     """
     Playwright tabanlı BrowserCrawler — JS-heavy SPA'lar için.
@@ -149,6 +164,7 @@ def _runner_browser_crawler(ctx) -> None:
                 if isinstance(p, dict)
             ),
         }
+        http_result["root_html"] = _root_html_for_spa_check(ctx)
         if not should_use_browser_crawler(http_result):
             add_result("meta", {"stage": "browser_crawler", "status": "skipped:not-needed"})
             return
@@ -272,9 +288,19 @@ def _runner_browser_crawler(ctx) -> None:
                 "verified": False,
             })
 
+        # 0 sayfa = keşif hiç olmadı; "completed" diye sessizce geçmek O7b tur-2'de
+        # ölü Tor proxy'sini aylarca gizledi. Görünür uyar.
+        _empty = not (result.endpoints or result.api_endpoints or bc_forms)
+        if _empty:
+            _logger.warning(
+                "[phases] BrowserCrawler HİÇBİR sayfa açamadı (proxy=%s) — SPA formları/"
+                "rotaları keşfedilmedi; proxy/Tor erişimini ve hedefi kontrol edin.",
+                config.proxy_url or "yok",
+            )
         add_result("meta", {
             "stage": "browser_crawler",
-            "status": "completed",
+            "status": "empty" if _empty else "completed",
+            "proxy": config.proxy_url or None,
             "endpoints_found": len(result.endpoints),
             "api_endpoints": len(result.api_endpoints),
             "spa_routes": len(result.spa_routes),

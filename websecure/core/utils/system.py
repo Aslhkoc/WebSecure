@@ -369,12 +369,44 @@ _CURRENT_IDENTITY: Dict[str, Any] = {}
 _IDENTITY_LOCK = threading.Lock()
 
 
+def effective_proxy(config: Any) -> Optional[str]:
+    """Taramanın GERÇEK çıkış proxy'si — tek kaynak (oturum, dış araçlar, tarayıcı, bütçe).
+
+    Çalışma-anı kararı (setup_tor ``config['_tor_proxy']`` anahtarını HER ZAMAN yazar:
+    Tor evet → socks URL, hayır/başlatılamadı/batch → None) statik config.json'un
+    ``proxy`` bölümünden ÖNCE gelir. Eskiden None "karar yok" sayılıp statik
+    ``proxy.tor_control.enabled`` / ``proxy.url`` (varsayılan config'te Tor socks'u)
+    döndürülüyordu → Tor'suz taramada katana, tarayıcı gezgini, HTTP gezgini,
+    ffuf/feroxbuster/nuclei ÖLÜ Tor proxy'sine gidip 0 sonuç veriyor, bütçeler de
+    "Tor açık" sanılıp kısılıyordu (O7b tur-2: juice-shop'ta SPA formları hiç bulunmadı).
+    Tor'suz kararda yalnız kullanıcının setup_proxy ile verdiği HTTP proxy'si geçerlidir.
+    """
+    if not isinstance(config, dict):
+        return None
+    if "_tor_proxy" in config:  # çalışma-anı kararı verildi
+        if config.get("_tor_proxy"):
+            return str(config["_tor_proxy"])
+        px = (config.get("http") or {}).get("proxies") or {}
+        return (px.get("https") or px.get("http") or None) if isinstance(px, dict) else None
+    # Sihirbazsız kullanım (API/gömülü): statik yapılandırma.
+    proxy = config.get("proxy") or {}
+    if not isinstance(proxy, dict):
+        return None
+    # CRITICAL: socks5h:// routes DNS through Tor too — prevents DNS leak to ISP
+    if (proxy.get("tor_control") or {}).get("enabled"):
+        return "socks5h://127.0.0.1:9050"
+    return proxy.get("url") or None
+
+
 def current_identity(config: Optional[dict] = None) -> Dict[str, Any]:
     """Return the current identity dict. Falls back to config proxy when not explicitly set."""
     with _IDENTITY_LOCK:
         if _CURRENT_IDENTITY:
             return dict(_CURRENT_IDENTITY)
     if config and isinstance(config, dict):
+        if "_tor_proxy" in config:  # çalışma-anı kararı statik config'i geçersiz kılar
+            px = effective_proxy(config)
+            return {"proxy_url": px} if px else {}
         proxy = config.get("proxy") or {}
         if isinstance(proxy, dict) and proxy.get("enabled") and proxy.get("url"):
             return {"proxy_url": proxy["url"]}

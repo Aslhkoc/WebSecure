@@ -288,25 +288,15 @@ def _get_config(ctx, key: str, default: Any = None) -> Any:
             return default
     return curr
 
+def _proxy_from_config(cfg: Any) -> str | None:
+    """Çıkış proxy'si — tek kaynak websecure.core.utils.effective_proxy."""
+    from websecure.core.utils import effective_proxy
+    return effective_proxy(cfg)
+
+
 def _resolve_proxy(ctx) -> str | None:
-    """Helper to get proxy string from config (Tor/Rotation)."""
-    # 0. Check _tor_proxy set by main.py Tor auto-start
-    _tor_proxy = (getattr(ctx, "config", {}) or {}).get("_tor_proxy")
-    if _tor_proxy:
-        return _tor_proxy
-
-    # 1. Check if Tor is active via proxy_manager
-    # CRITICAL: socks5h:// routes DNS through Tor too — prevents DNS leak to ISP
-    tor = _get_config(ctx, "proxy.tor_control.enabled", False)
-    if tor:
-        return "socks5h://127.0.0.1:9050"
-
-    # 2. Check explicit proxy
-    proxy_url = _get_config(ctx, "proxy.url")
-    if proxy_url:
-        return proxy_url
-
-    return None
+    """ctx'in çıkış proxy'si (bkz. _proxy_from_config)."""
+    return _proxy_from_config(getattr(ctx, "config", {}) or {})
 
 # --- Qualified import helpers (no try/except, no lazy hacks) ---
 _PKG_ROOT = (__package__.split('.')[0] if __package__ else 'websecure')  # expected 'websecure'

@@ -142,6 +142,33 @@ class _LRUCache:
 
 _fetch_cache = _LRUCache(_CACHE_MAX, _CACHE_TTL)
 
+_MAX_REDIRECT_HOPS = 5
+
+
+def _get_in_scope(session, url: str, timeout: int, verify):
+    """GET + yönlendirmeleri ELLE, yalnız aynı host içinde izle.
+
+    O7b tur-2: requests'in otomatik yönlendirme izlemesi /redirect?to=https://github.com/…
+    ucunda GitHub'a (kapsam dışı) gidiyor, gelen GitHub HTML'i istenen URL'e göre
+    çözülüp hedefte /signup?ref_cta=…, /juice-shop/juice-shop/commits… çöp uçları ve
+    formları doğuruyordu. Kapsam dışına giden 3xx olduğu gibi döner (uç gerçektir;
+    open_redirect fazı onu ayrıca dener) → dış siteye istek gitmez.
+    Dönüş: (response, yönlendirildi_mi)."""
+    redirected = False
+    r = session.get(url, timeout=timeout, allow_redirects=False, verify=verify, stream=True)
+    for _ in range(_MAX_REDIRECT_HOPS):
+        loc = (getattr(r, "headers", None) or {}).get("Location")
+        if not (300 <= int(getattr(r, "status_code", 0) or 0) < 400 and loc):
+            break
+        nxt = urljoin(getattr(r, "url", None) or url, loc)
+        if not _same_host(nxt, url):
+            break
+        redirected = True
+        r.close()
+        r = session.get(nxt, timeout=timeout, allow_redirects=False, verify=verify, stream=True)
+    return r, redirected
+
+
 def _fetch_resp(session, url: str, timeout: int = 10):
     if _should_skip_by_ext(url):
         counters_inc("skipped_by_extension", 1)
@@ -172,7 +199,7 @@ def _fetch_resp(session, url: str, timeout: int = 10):
     counters_inc("cache_misses", 1)
 
     try:
-        hr = session.head(url, timeout=min(timeout, 8), allow_redirects=True, verify=getattr(session, "verify", True))
+        hr = session.head(url, timeout=min(timeout, 8), allow_redirects=False, verify=getattr(session, "verify", True))
         clen = int(hr.headers.get("Content-Length", "0") or 0)
         if 200 <= getattr(hr, "status_code", 0) < 400 and clen and clen > _MAX_BYTES:
             counters_inc("skipped_by_size", 1)
@@ -182,7 +209,7 @@ def _fetch_resp(session, url: str, timeout: int = 10):
         add_result("http_skipped", {"url": url, "method": "HEAD", "reason": "head_error", "error": str(e)[:120]})
 
     try:
-        r = session.get(url, timeout=timeout, allow_redirects=True, verify=verify_for_phase(session, 'discovery', url), stream=True)
+        r, _redirected = _get_in_scope(session, url, timeout, verify_for_phase(session, 'discovery', url))
     except Exception as e:
         add_result("http_skipped", {"url": url, "method": "GET", "reason": "get_error", "error": str(e)[:120]})
         return None
@@ -205,8 +232,10 @@ def _fetch_resp(session, url: str, timeout: int = 10):
         "headers": dict(r.headers or {}),
         "text": text,
         "content": bytes(buf),
-        "redirected": bool(getattr(r, "history", None)),
+        "redirected": _redirected,
     })
+    if _redirected and not getattr(r, "history", None):
+        r.history = [None]  # _process_url: istenen URL yönlendirdi → uç gerçektir
     counters_add_bytes(len(buf))
     r._content = bytes(buf)
     if not r.encoding: r.encoding = "utf-8"
@@ -772,9 +801,13 @@ def _parse_robots(session, base_url: str):
         if line.lower().startswith("sitemap:"):
             sm = line.split(":", 1)[1].strip()
             if sm and same_origin(base_url, sm): sitemaps.append(sm)
-        if line.lower().startswith("allow:"):
+        # Allow VE Disallow: Disallow satırı sitenin "gizli" yolunu ilan eder — güvenlik
+        # taramasında en değerli tohumlardandır (O7b: juice-shop robots.txt
+        # "Disallow: /ftp" → açık dizin listesi hiç ziyaret edilmiyordu). Joker
+        # içeren desenler (*, $) somut yol değildir → atlanır.
+        if line.lower().startswith(("allow:", "disallow:")):
             path = line.split(":", 1)[1].strip() or "/"
-            if path and path != "/":
+            if path and path != "/" and "*" not in path and "$" not in path:
                 seeds.append(urljoin(base_url.rstrip("/") + "/", path.lstrip("/")))
     return list(dict.fromkeys(seeds)), list(dict.fromkeys(sitemaps))
 

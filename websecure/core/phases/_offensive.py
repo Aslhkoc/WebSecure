@@ -686,8 +686,10 @@ def _runner_owasp_nuclei(ctx) -> None:
     _nuclei_phase_enabled = ((_off_cfg.get("nuclei") or {}).get("enabled")) is not False
 
     # Run — populates results dict with a01_, a02_, etc. OWASP buckets
+    _eps = results.get("all_endpoints") or results.get("endpoints") or []
     run_func(url, results, session, config=cfg, debug=debug, auth_ctx=auth_ctx,
-             run_nuclei=not _nuclei_phase_enabled)
+             run_nuclei=not _nuclei_phase_enabled,
+             endpoints=[e for e in _eps if isinstance(e, str)])
 
     # Flush OWASP bucket findings into the global reporting system.
     # owasp.py writes to results["a01_broken_access_control"] etc. but never calls

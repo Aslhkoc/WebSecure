@@ -18,6 +18,37 @@ from urllib.parse import urljoin, urlparse
 _logger = logging.getLogger(__name__)
 
 
+def _first_json_submission(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Yakalanan XHR/fetch kayıtlarından form gönderimine karşılık gelen İLK
+    yazma isteği (POST/PUT/PATCH, JSON nesne gövdesi) → tarayıcıların tükettiği
+    form biçimi. socket.io/akış uçları ve boş/JSON-olmayan gövdeler atlanır."""
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        method = str(rec.get("method") or "GET").upper()
+        url = str(rec.get("url") or "")
+        if method not in ("POST", "PUT", "PATCH") or not url or "socket.io" in url:
+            continue
+        try:
+            data = json.loads(rec.get("body") or "")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict) or not data:
+            continue
+        return {
+            "action": url,
+            "method": method,
+            "enctype": "application/json",
+            "source": "spa_submit_capture",
+            "inputs": [
+                {"name": k, "type": "text",
+                 "value": v if isinstance(v, str) else json.dumps(v)}
+                for k, v in data.items() if isinstance(k, str) and k
+            ],
+        }
+    return None
+
+
 def _infer_form_methods(forms, page_url: str) -> None:
     """
     Fix browser-extracted form methods in place. The DOM ``f.method`` is GET when a
@@ -73,6 +104,48 @@ def _in_scope(url: str, base_url: str) -> bool:
         return urlparse(url).netloc == urlparse(base_url).netloc
     except Exception:
         return False
+
+
+async def _install_scope_guard(page, base_url: str) -> None:
+    """Ana çerçevenin kapsam DIŞINA gezinmesini tarayıcı seviyesinde engeller.
+
+    O7b tur-2: juice /redirect?to=https://github.com/... sayfası açılınca tarayıcı
+    GitHub'a (kapsam dışı, gerçek üçüncü taraf) gidiyor, o sayfanın formları ve SPA
+    rotaları hedef kökene uygulanıp /signup?ref_cta=…, /juice-shop/juice-shop/commits…
+    gibi yüzlerce çöp uç doğuyordu → saldırı fazları süre tavanına takıldı.
+    Alt kaynaklar (CDN script/font) ve iframe'ler etkilenmez; yalnız ana çerçeve
+    gezintisi iptal edilir (goto hata verir → sayfa atlanır).
+
+    Playwright sunucu yönlendirmesinin (302) hedefini route'a SOKMAZ → kapsam içi
+    gezinme isteği yönlendirme izlenmeden çekilir; Location kapsam dışıysa boş 204
+    ile kesilir (dış siteye tek istek bile gitmez)."""
+    async def _guard(route, request):
+        try:
+            if request.is_navigation_request() and request.frame == page.main_frame:
+                if not _in_scope(request.url, base_url):
+                    _logger.info("[BrowserCrawler] Kapsam dışı gezinme engellendi: %s", request.url[:160])
+                    await route.abort("blockedbyclient")
+                    return
+                resp = await route.fetch(max_redirects=0)
+                loc = (resp.headers or {}).get("location", "")
+                if 300 <= resp.status < 400 and loc and not _in_scope(urljoin(request.url, loc), base_url):
+                    _logger.info("[BrowserCrawler] Kapsam dışı yönlendirme kesildi: %s → %s",
+                                 request.url[:120], loc[:120])
+                    await route.fulfill(status=204, body="")
+                    return
+                await route.fulfill(response=resp)
+                return
+        except Exception as exc:
+            _logger.debug("[BrowserCrawler] scope guard: %r", exc)
+        try:
+            await route.continue_()
+        except Exception as exc:
+            _logger.debug("[BrowserCrawler] scope guard continue: %r", exc)
+
+    try:
+        await page.route("**/*", _guard)
+    except Exception as exc:
+        _logger.debug("[BrowserCrawler] scope guard kurulamadı: %r", exc)
 
 
 try:
@@ -268,6 +341,7 @@ class BrowserCrawler:
                 return self._result
             page = await self._open_page(browser)
             self._attach_listeners(page, base_url)
+            await _install_scope_guard(page, base_url)
             await self._crawl_pages(page, to_visit, base_domain, budget, _over_budget)
             await self._discover_spa_routes(page, base_url, base_domain, _over_budget)
             await browser.close()
@@ -542,6 +616,9 @@ class BrowserCrawler:
                 if forms_data:
                     _infer_form_methods(forms_data, url)
                     self._result.forms_meta.append({"url": url, "forms": forms_data})
+                    captured = await self._capture_spa_submissions(page, url, forms_data)
+                    if captured:
+                        self._result.forms_meta.append({"url": url + "#submit", "forms": captured})
 
                 # SPA: shadow DOM traversal + React/Angular/Vue loose inputs
                 try:
@@ -604,6 +681,80 @@ class BrowserCrawler:
 
             except Exception as e:
                 _logger.debug(f"[BrowserCrawler] Error on {url}: {e}")
+
+    # SPA formu başına en çok bu kadar sn (doldur + gönder + XHR bekle); sayfa başına
+    # en çok _MAX_SUBMIT_CAPTURES form → keşif bütçesini yemez.
+    _MAX_SUBMIT_CAPTURES = 3
+    _SUBMIT_SETTLE_MS = 1500
+    # Ödeme alanı içeren formlar gönderilmez (keşif aşamasında yan etki istemeyiz).
+    _NO_SUBMIT_CONTEXTS = frozenset({"card", "cvv", "iban", "expiry"})
+
+    async def _capture_spa_submissions(self, page, page_url: str,
+                                       forms_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """SPA formunu zararsız değerlerle BİR KEZ gönderip tetiklediği gerçek API
+        isteğini (URL + yöntem + JSON anahtarları) form olarak döndürür.
+
+        SPA formunun DOM ``action``'ı sayfanın kendisidir (``/#/login``); veri
+        JS ile ``POST /rest/user/login {"email","password"}`` olarak gider. Eskiden
+        tarayıcılar formu sayfa URL'sine gönderiyordu → login SQLi hiç denenmedi (O7b).
+        Yalnız action'ı sayfanın kendisi olan formlar; ödeme alanlı formlar hariç."""
+        out: List[Dict[str, Any]] = []
+        page_base = page_url.split("#", 1)[0].rstrip("/")
+        spa_idx = [i for i, f in enumerate(forms_data or [])
+                   if isinstance(f, dict)
+                   and str(f.get("action") or page_url).split("#", 1)[0].rstrip("/") == page_base]
+        for i in spa_idx[:self._MAX_SUBMIT_CAPTURES]:
+            try:
+                if page.url != page_url:
+                    await page.goto(page_url, timeout=self.config.timeout_ms,
+                                    wait_until="domcontentloaded")
+                    await page.wait_for_timeout(600)
+                handles = await page.query_selector_all("form")
+                if i >= len(handles):
+                    break
+                form = handles[i]
+                fields = []
+                for el in await form.query_selector_all("input,textarea"):
+                    meta = await el.evaluate(
+                        "e => ({name: e.name || '', id: e.id || '', type: (e.type || 'text').toLowerCase(),"
+                        " placeholder: e.placeholder || '', autocomplete: e.autocomplete || '',"
+                        " aria: e.getAttribute('aria-label') || '', visible: !!e.offsetParent})")
+                    fields.append((el, meta, _classify_input_context(meta)))
+                if not fields or any(c in self._NO_SUBMIT_CONTEXTS for _, _, c in fields):
+                    continue
+                for el, meta, ctx in fields:
+                    if not meta.get("visible") or meta.get("type") in (
+                            "hidden", "submit", "button", "file", "range", "checkbox", "radio"):
+                        continue
+                    try:
+                        await el.fill(_BENIGN_BY_CONTEXT.get(ctx, "test"), timeout=1500)
+                    except Exception as exc:
+                        _logger.debug("[BrowserCrawler] fill %s: %s", meta.get("name"), exc)
+                before = len(self._intercepted_requests)
+                await self._submit_form_handle(form)
+                await page.wait_for_timeout(self._SUBMIT_SETTLE_MS)
+                rec = _first_json_submission(self._intercepted_requests[before:])
+                if rec is not None:
+                    rec["captured_from"] = page_url
+                    out.append(rec)
+            except Exception as exc:
+                _logger.debug("[BrowserCrawler] SPA submit capture %s #%d: %s", page_url, i, exc)
+        return out
+
+    @staticmethod
+    async def _submit_form_handle(form) -> None:
+        for sel in ('button[type="submit"]', 'input[type="submit"]', "button"):
+            try:
+                btn = await form.query_selector(sel)
+                if btn:
+                    await btn.click(timeout=2500)
+                    return
+            except Exception:
+                continue
+        try:
+            await form.evaluate("f => f.requestSubmit ? f.requestSubmit() : f.submit()")
+        except Exception as exc:
+            _logger.debug("[BrowserCrawler] requestSubmit: %s", exc)
 
     async def _discover_spa_routes(self, page, base_url, base_domain, _over_budget):
         """JS dosyalarindan SPA rotalari cikarir (fetch AbortController 20sn + wait_for) ve rotalarda gezinir."""
@@ -790,7 +941,23 @@ def should_use_browser_crawler(http_result: Dict) -> bool:
     spa_techs = {"React", "Angular", "Vue", "Next.js", "Nuxt.js", "Svelte"}
     if any(t in spa_techs for t in tech):
         return True
-    return False
+    # Teknoloji tespiti keşifle PARALEL koşar → bu karar anında tech_stack çoğu kez boş.
+    # O7b tur-2: juice-shop'ta statik crawler'ın bulduğu tek-tük form tarayıcıyı
+    # "gereksiz" saydırıyordu → Angular login formu (JSON POST SQLi) hiç görülmedi.
+    # Kök HTML'deki SPA kabuk imleri doğrudan bakılır.
+    return _looks_like_spa_shell(http_result.get("root_html") or "")
+
+
+_SPA_SHELL_MARKERS = (
+    "<app-root", "ng-version=", 'id="root"', "id='root'", 'id="app"', "id='app'",
+    "data-reactroot", "__NEXT_DATA__", "__NUXT__", "data-server-rendered", "ng-app",
+)
+
+
+def _looks_like_spa_shell(html: str) -> bool:
+    """Kök sayfa bir JS çerçevesi kabuğu mu (içerik JS ile render ediliyor)?"""
+    head = (html or "")[:200_000]
+    return any(m in head for m in _SPA_SHELL_MARKERS)
 
 
 # ===========================================================================
@@ -1544,6 +1711,7 @@ class BrowserFormInjector:
                 if self.config.auth_cookies:
                     await context.add_cookies(self.config.auth_cookies)
                 page = await context.new_page()
+                await _install_scope_guard(page, target)
             except Exception as exc:
                 _logger.error("[BrowserFormInjector] context/page kurulamadı: %r", exc)
                 await browser.close()

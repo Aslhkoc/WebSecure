@@ -188,6 +188,20 @@ class SQLErrorDetector:
             r"Warning.*SQLite3::",
             r"\[SQLITE_ERROR\]",
             r"SQLite3::query\(\)",
+            # node-sqlite3 / Python sqlite3 hata metinleri
+            r"SQLITE_ERROR:",
+            r"sqlite3\.OperationalError",
+            # ORM sorgu katmanı stack frame'i: mesajı gizleyen uygulamada (juice-shop
+            # login: gövdede yalnız "Error" + stack) tırnakla tetiklenen DB sürücü
+            # çerçevesi SQL hatasının kendisidir (O7b — login SQLi kaçıyordu).
+            r"sequelize[\\/]lib[\\/]dialects[\\/]sqlite[\\/]",
+        ],
+        "ORM_Generic": [
+            r"SequelizeDatabaseError",
+            r"sequelize[\\/]lib[\\/]dialects[\\/](?:mysql|mariadb|postgres|mssql|db2|oracle)[\\/]",
+            r"sqlalchemy\.exc\.(?:OperationalError|ProgrammingError)",
+            r"org\.hibernate\.exception\.SQLGrammarException",
+            r"PrismaClientKnownRequestError",
         ],
         "Sybase": [
             r"(?i)Sybase message",

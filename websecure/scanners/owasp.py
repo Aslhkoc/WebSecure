@@ -26,10 +26,23 @@ def _summary(results: Dict[str, Any], key: str, count: int):
     results[f"{key}_summary"] = {"vulnerabilities": int(count)}
 
 
+class _Dummy:
+    """Ağ hatasında dönen boş yanıt (status_code=0) — çağıranlar tek yoldan ilerler."""
+
+    def __init__(self, url, err):
+        self.status_code = 0
+        self.headers = {}
+        self.text = ""
+        self.content = b""
+        self.url = url
+        self.error = str(err)
+
+
 def _safe_get(session, url: str, *, timeout: int = 7, allow_redirects: bool = True, headers: Optional[Dict[str, str]] = None):
     """
-    HEAD ile yoklar, 405/501 ise GET'e döner. Ağı/SSL'i asla yukarı fırlatmaz.
-    Başarısızlıkta minimal bir "dummy" yanıt döner (status_code=0, headers={}, text="").
+    YALNIZ BAŞLIK gereken kontroller için: HEAD ile yoklar, 405/501 ise GET'e döner.
+    Ağı/SSL'i asla yukarı fırlatmaz; başarısızlıkta _Dummy döner. Gövde boştur →
+    içerik imzası arayan kontroller _try_get kullanmalı.
     """
     verify = getattr(session, "verify", True)
     try:
@@ -38,22 +51,26 @@ def _safe_get(session, url: str, *, timeout: int = 7, allow_redirects: bool = Tr
             r = session.get(url, timeout=timeout, allow_redirects=allow_redirects, verify=verify, headers=headers or {})
         return r
     except Exception as _e:
-        class _Dummy:
-            def __init__(self, url, err):
-                self.status_code = 0
-                self.headers = {}
-                self.text = ""
-                self.url = url
-                self.error = str(err)
         return _Dummy(url, _e)
+
+
 def _try_get(session, url: str, *, timeout: int = 7, allow_redirects: bool = True, headers: Optional[Dict[str, str]] = None):
-    return _safe_get(session, url, timeout=timeout, allow_redirects=allow_redirects, headers=headers)
+    """Gövdeli GET (asla fırlatmaz; hata → _Dummy). Eskiden _safe_get'e (HEAD)
+    yönleniyordu → gövde hep boştu: .git/HEAD, .env, actuator, dizin listesi ve
+    Host yansıması imzaları HİÇ tutmuyordu; yalnız durum koduna bakan dallar
+    (/admin 200 → "Yetkisiz erişim olası") çalışıyordu (O7b, juice-shop SPA'da 3 sahte Medium)."""
+    try:
+        return session.get(url, timeout=timeout, allow_redirects=allow_redirects,
+                           verify=getattr(session, "verify", True), headers=headers or {})
+    except Exception as _e:
+        return _Dummy(url, _e)
 
 
 def _looks_directory_listing(text: str) -> bool:
     t = (text or "").lower()
-    # yaygın imzalar
-    return ("index of /" in t) or ("directory listing for" in t) or ("parent directory" in t)
+    # yaygın imzalar (Apache/nginx "index of /", Python http.server, Express serve-index)
+    return (("index of /" in t) or ("directory listing for" in t) or ("parent directory" in t)
+            or ("<title>listing directory /" in t))
 
 def _has_session_cookie(set_cookie_header: str) -> bool:
     sc = (set_cookie_header or "")
@@ -80,7 +97,8 @@ def _reflects(text: str, needle: str) -> bool:
     return needle.lower() in (text or "").lower()
 
 # ----------------- A01: Broken Access Control -----------------
-def check_broken_access_control(url: str, results: Dict, session, debug: bool = False):
+def check_broken_access_control(url: str, results: Dict, session, debug: bool = False,
+                                endpoints: Optional[List[str]] = None):
     """
     Hafif/gürültüsü az heuristikler:
       - /admin, /dashboard, /config erişilebilir mi?
@@ -104,19 +122,35 @@ def check_broken_access_control(url: str, results: Dict, session, debug: bool = 
         "/.well-known/security.txt",
         "/.well-known/openid-configuration",
     ]
+    # Keşfedilen dosyaların üst dizinleri + dizin gibi görünen uçlar (robots.txt
+    # Disallow tohumu dahil): /ftp/legal.md → /ftp. Dizin listesi sabit listede
+    # olmayan yerde açıktır (O7b: juice-shop /ftp hiç denenmiyordu).
+    for extra in _listing_candidates(url, endpoints):
+        if extra not in targets:
+            targets.append(extra)
 
     base = url.rstrip("/")
+    # Her yola 200 dönen catch-all (SPA kabuğu) için ön koşul: yanıt "yok" sayfasından
+    # farklı olmalı. Yalnız durum koduna bakan dallar (/admin 200) bununla korunur.
+    try:
+        from websecure.core.fp_reducer import SoftNotFoundBaseline
+        nf = SoftNotFoundBaseline.for_target(session, base + "/")
+    except Exception as exc:
+        _logger.debug("[owasp.a01] baseline yok: %s", exc)
+        nf = None
 
     for path in targets:
         u = base + path
         r = _try_get(session, u, timeout=7, allow_redirects=False)
-        if r is None:
+        code = int(getattr(r, "status_code", 0) or 0)
+        if code == 0:
             if debug:
                 items.append({"issue": "kontrol hatası", "path": path, "severity": "Yok"})
             continue
-
-        code = int(getattr(r, "status_code", 0))
         body = getattr(r, "text", "") or ""
+        raw = getattr(r, "content", b"") or b""
+        ctype = str((getattr(r, "headers", {}) or {}).get("Content-Type", "")).lower()
+        genuine = nf.is_genuine_hit(r) if nf is not None else True
 
         # .git/HEAD sızıntısı
         if path == "/.git/HEAD" and code == 200 and "ref: refs/heads/" in body:
@@ -130,30 +164,35 @@ def check_broken_access_control(url: str, results: Dict, session, debug: bool = 
             vulns += 1
             continue
 
-        # Spring actuator yüzeyi
-        if path == "/actuator" and code in (200, 302) and ("beans" in body.lower() or "health" in body.lower() or "env" in body.lower()):
+        # Spring actuator yüzeyi: JSON uç listesi ({"_links": ...}) şart — "health"
+        # kelimesi herhangi bir HTML sayfasında geçebilir.
+        if path == "/actuator" and code == 200 and "json" in ctype and '"_links"' in body:
             items.append({"issue": "Spring Actuator yüzeyi", "path": path, "status": code, "severity": "Medium"})
             vulns += 1
             continue
 
-        # .env dosyası
-        if path == "/.env" and code == 200 and ("db_" in body.lower() or "aws_" in body.lower() or "secret" in body.lower()):
+        # .env dosyası (HTML sayfa değil, KEY=VAL satırları)
+        if (path == "/.env" and code == 200 and "html" not in ctype
+                and re.search(r"(?m)^[A-Z][A-Z0-9_]{2,}=", body)
+                and any(k in body.lower() for k in ("db_", "aws_", "secret", "key"))):
             items.append({"issue": ".env dosyası sızıntısı", "path": path, "status": code, "severity": "High"})
             vulns += 1
             continue
 
-        # .DS_Store sızıntısı
-        if path == "/.DS_Store" and code == 200 and len(body) > 0:
+        # .DS_Store sızıntısı: dosya imzası "\x00\x00\x00\x01Bud1"
+        if path == "/.DS_Store" and code == 200 and raw[:8] == b"\x00\x00\x00\x01Bud1":
             items.append({"issue": "Gizli dosya sızıntısı (.DS_Store)", "path": path, "status": code, "severity": "Low"})
             vulns += 1
             continue
 
-        # OIDC discovery güvenliği (bilgi amaçlı)
+        # OIDC discovery güvenliği (bilgi amaçlı): gerçek belge JSON ve "issuer" içerir
         if path == "/.well-known/openid-configuration" and code == 200:
-            items.append({"issue": "OIDC discovery yayınlanıyor (bilgi)", "path": path, "status": code, "severity": "Low"})
+            if "json" in ctype and '"issuer"' in body:
+                items.append({"issue": "OIDC discovery yayınlanıyor (bilgi)", "path": path, "status": code, "severity": "Low"})
+            continue
 
-        # Admin benzeri paneller 200 dönüyorsa şüpheli
-        if path in ("/admin", "/dashboard", "/config") and code == 200:
+        # Admin benzeri paneller 200 dönüyorsa şüpheli — catch-all kabuğu değilse
+        if path in ("/admin", "/dashboard", "/config") and code == 200 and genuine:
             # login sayfasına yönlenmediyse / içerik doluysa
             if ("login" not in (getattr(r, "url", "") or "").lower()) and not _looks_directory_listing(body):
                 items.append({"issue": "Yetkisiz erişim olası", "path": path, "status": 200, "severity": "Medium"})
@@ -162,10 +201,40 @@ def check_broken_access_control(url: str, results: Dict, session, debug: bool = 
 
         # Dizin listelemesi
         if code == 200 and _looks_directory_listing(body):
-            items.append({"issue": "Dizin listelemesi açık", "path": path, "status": 200, "severity": "Low"})
+            items.append({"type": "Directory Listing Enabled", "issue": "Dizin listelemesi açık",
+                          "path": path, "url": u, "status": 200, "severity": "Low"})
             vulns += 1
 
     _summary(results, bucket, vulns)
+
+
+def _listing_candidates(url: str, endpoints: Optional[List[str]], limit: int = 15) -> List[str]:
+    """Aynı kökenli uçlardan dizin yolları: dosyanın üst dizini ya da uzantısız,
+    sorgusuz tek-segment yollar. Sabit sırayla, en çok ``limit``."""
+    origin = urlparse(url).netloc
+    out: List[str] = []
+    for ep in endpoints or []:
+        try:
+            pe = urlparse(str(ep))
+        except ValueError:
+            continue
+        if (pe.netloc and pe.netloc != origin) or pe.query:
+            continue
+        parts = [x for x in pe.path.split("/") if x]
+        if not parts:
+            continue
+        if "." in parts[-1]:
+            parts = parts[:-1]
+        elif len(parts) > 1:
+            continue  # derin, uzantısız yol: büyük olasılıkla API ucu, dizin değil
+        if not parts:
+            continue
+        cand = "/" + "/".join(parts)
+        if cand not in out:
+            out.append(cand)
+        if len(out) >= limit:
+            break
+    return out
 
 # ----------------- A02: Cryptographic Failures -----------------
 def check_sensitive_data_exposure(url: str, results: Dict, session, debug: bool = False):
@@ -419,6 +488,87 @@ def check_backup_files(url: str, results: Dict[str, Any], session, debug: bool =
             items.append({"issue": "kontrol", "path": path, "status": status, "severity": "Yok"})
 
     _summary(results, bucket, vulns)
+
+# ----------------- Ayrıntılı hata / stack trace sızıntısı (A05) -----------------
+# O7b: juice-shop /rest/<yok> → 500 + tam Express stack trace (mutlak dosya yolları,
+# framework sürümü). Tarama bu sayfayı defalarca aldı ama hiçbir kontrol onu bulgu
+# olarak yazmıyordu. Yalnız GÜÇLÜ, dile özgü çerçeve-satırı imzaları sayılır.
+_STACK_TRACE_RX: List[Tuple[str, "re.Pattern[str]"]] = [
+    ("Node.js", re.compile(r"\bat (?:[\w.$<>\[\] ]{1,80} \()?(?:[A-Za-z]:)?[\\/][^\s()<>:]{1,200}\.(?:js|mjs|cjs|ts):\d+:\d+")),
+    ("Python", re.compile(r"Traceback \(most recent call last\)")),
+    ("Java", re.compile(r"\bat [\w$.]{3,200}\([\w$]{1,80}\.java:\d+\)")),
+    (".NET", re.compile(r"\bat [\w.`]{3,200}\(.{0,200}\) in [^\s<>]{1,200}\.cs:line \d+")),
+    ("PHP", re.compile(r"Stack trace:\s*(?:<br\s*/?>)?\s*#0 ")),
+    ("Ruby", re.compile(r"\.rb:\d+:in [`']")),
+]
+
+
+def _stack_trace_evidence(body: str) -> Optional[Tuple[str, str]]:
+    """(dil, eşleşen satır) — gövdede gerçek bir stack-trace çerçevesi varsa."""
+    text = (body or "")[:65536]
+    for lang, rx in _STACK_TRACE_RX:
+        m = rx.search(text)
+        if m:
+            return lang, m.group(0)[:200]
+    return None
+
+
+def _error_probe_paths(url: str, endpoints: Optional[List[str]], limit: int = 10) -> List[str]:
+    """Kök + bilinen uçların ilk yol segmentleri altında var olmayan bir yol.
+    Catch-all SPA kökte kabuk döner ama /api, /rest gibi alt yönlendiriciler kendi
+    hata işleyicisine düşer — sızıntı orada görünür."""
+    from secrets import token_hex
+    pr = urlparse(url)
+    origin = f"{pr.scheme}://{pr.netloc}"
+    marker = f"ws-err-{token_hex(4)}"
+    segs: List[str] = []
+    for ep in endpoints or []:
+        try:
+            pe = urlparse(str(ep))
+        except ValueError:
+            continue
+        if pe.netloc and pe.netloc != pr.netloc:
+            continue
+        parts = [x for x in pe.path.split("/") if x]
+        if len(parts) >= 2 and parts[0] not in segs and "." not in parts[0]:
+            segs.append(parts[0])
+        if len(segs) >= limit:
+            break
+    return [f"{origin}/{marker}"] + [f"{origin}/{seg}/{marker}" for seg in segs]
+
+
+def check_verbose_errors(url: str, results: Dict[str, Any], session, debug: bool = False,
+                         endpoints: Optional[List[str]] = None):
+    bucket = "a05_verbose_errors"
+    items = _ensure_bucket(results, bucket)
+    base = _try_get(session, url, timeout=7, allow_redirects=True)
+    base_ev = _stack_trace_evidence(getattr(base, "text", "") or "")
+    vulns = 0
+    for probe in _error_probe_paths(url, endpoints):
+        try:
+            r = session.get(probe, timeout=7, allow_redirects=False,
+                            verify=getattr(session, "verify", True))
+        except Exception as exc:
+            _logger.debug("[owasp.verbose_errors] %s: %s", probe, exc)
+            continue
+        ev = _stack_trace_evidence(getattr(r, "text", "") or "")
+        # Ana sayfada zaten aynı satır varsa (dokümantasyon/örnek kod) kanıt değildir.
+        if not ev or (base_ev and base_ev[1] == ev[1]):
+            continue
+        items.append({
+            "type": "Verbose Error / Stack Trace Disclosure",
+            "issue": "Ayrıntılı hata sayfası (stack trace) sızıyor",
+            "url": probe,
+            "status": int(getattr(r, "status_code", 0) or 0),
+            "severity": "Low",
+            "evidence": f"{ev[0]} stack frame: {ev[1]}",
+            "reason": "Var olmayan yol hata işleyicisine düştü ve iç dosya yolları/çerçeve satırları döndü",
+            "cwe": "CWE-209",
+        })
+        vulns += 1
+        break  # aynı hata işleyicisi — tek bulgu yeter
+    _summary(results, bucket, vulns)
+
 
 # A08:2021 — Insecure Deserialization (tek gerçek bağımsız kontrol; gerisi
 # vestigial boş stub'tı ve run() tarafından hiç çağrılmıyordu → kaldırıldı.
@@ -802,6 +952,7 @@ def run_owasp_and_nuclei(
     debug: bool = False,
     auth_ctx: Dict[str, Any] | None = None,
     run_nuclei: bool = True,
+    endpoints: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Kolaylaştırıcı: önce mevcut OWASP kontrollerini çalıştırır, ardından Nuclei’yi çağırır.
@@ -812,11 +963,12 @@ def run_owasp_and_nuclei(
     zaten nuclei'yi koşturuyorsa çağrılır (Madde 3: nuclei'nin aynı taramada
     birden çok kez koşmasını engeller). Varsayılan True (geriye dönük uyum).
     """
-    check_broken_access_control(url, results, session, debug=debug)
+    check_broken_access_control(url, results, session, debug=debug, endpoints=endpoints)
     check_sensitive_data_exposure(url, results, session, debug=debug)
     check_authentication(url, results, session, debug=debug)
     check_cache_poisoning_and_host_header(url, results, session, debug=debug)
     check_backup_files(url, results, session, debug=debug)
+    check_verbose_errors(url, results, session, debug=debug, endpoints=endpoints)
     # Genişletilmiş kontroller
     host_header_cache_poison(url, session, results, debug=debug)
     backup_hunt(url, session, results, debug=debug)

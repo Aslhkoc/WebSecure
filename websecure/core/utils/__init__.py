@@ -44,6 +44,7 @@ from .system import (
     reap_drivers,
     ensure_dir,
     current_identity,
+    effective_proxy,
     set_identity,
     _ws_import_any,
     _ws_maybe_import_any,
@@ -84,7 +85,7 @@ __all__ = [
     "redact_sensitive",
     # system
     "setup_logging", "setup_webdriver", "quit_driver", "reap_drivers",
-    "ensure_dir", "current_identity",
+    "ensure_dir", "current_identity", "effective_proxy",
     "set_identity", "_ws_import_any", "_ws_maybe_import_any",
     # config
     "load_config", "get_active_profile", "validate_and_normalize_config",

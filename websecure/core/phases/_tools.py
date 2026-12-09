@@ -831,9 +831,12 @@ def run_ffuf_scan(ctx) -> None:
                     else:
                         # Doğrulanamadı (catch-all/HTML shell ya da bütçe doldu) →
                         # High/offensive'e YÜKSELTME, bilgi olarak tut.
+                        # Tür adı "Exposed" iddiası TAŞIMAZ (O7b tur-2: juice /api-docs/*
+                        # swagger catch-all'ı "Sensitive File Exposed: .config" görünüyordu).
+                        _ext = str(classified.get("type", "")).rpartition(":")[2].strip()
                         add_result("files_discovered", {
                             "tool": "ffuf", "severity": "Info",
-                            "type": classified.get("type", "Discovered Path"),
+                            "type": f"Discovered Path (unverified {_ext})" if _ext else "Discovered Path",
                             "url": f_url, "status": f_status,
                             "note": "doğrulanmadı (catch-all/HTML shell olabilir)",
                         })
@@ -947,6 +950,32 @@ def run_ffuf_scan(ctx) -> None:
         _logger.debug("FFUF temp wordlists deleted.")
 
 
+def _ferox_catch_all_filters(ctx, url: str) -> list[str]:
+    """Her yola aynı sayfayla 200 dönen (catch-all/SPA) hedefte feroxbuster filtreleri.
+
+    Filtrelenmeyen catch-all yanıtı feroxbuster'a "dizin" görünür ve --depth kadar
+    özyinelenir: kelime listesi × kelime listesi × … benzersiz URL seli (O7b tur-2:
+    juice-shop /wp-admin/umbraco/, /node/components/… → hedef 4 GB bellekle çöktü).
+    Kök "yok" sayfasına benzeyen yanıtlar elenir → ne rapora ne özyinelemeye girer.
+    Catch-all değilse (normal 404) boş liste: davranış değişmez."""
+    session = getattr(ctx, "session", None)
+    if session is None:
+        return []
+    try:
+        from websecure.core.fp_reducer import SoftNotFoundBaseline
+        nf = SoftNotFoundBaseline.for_target(session, url)
+    except Exception as exc:
+        _logger.debug("[Feroxbuster] catch-all baseline alınamadı: %r", exc)
+        return []
+    if not nf.is_catch_all:
+        return []
+    args = ["--filter-similar-to", url.rstrip("/") + "/ws-nonexistent-" + os.urandom(6).hex()]
+    for size in sorted({s.length for s in nf.samples if s.length}):
+        args.extend(["--filter-size", str(size)])
+    _logger.info("[Feroxbuster] Catch-all hedef — benzer/aynı boyutlu yanıtlar filtreleniyor: %s", args)
+    return args
+
+
 def run_feroxbuster_scan(ctx) -> None:
     """
     Runs Feroxbuster for content discovery.
@@ -975,6 +1004,12 @@ def run_feroxbuster_scan(ctx) -> None:
     proxy = _resolve_proxy(ctx)
     if proxy:
         extra_args.extend(["--proxy", proxy])
+    _ca_filters = _ferox_catch_all_filters(ctx, url)
+    if _ca_filters:
+        extra_args.extend(_ca_filters)
+        # Catch-all'da alt dizinler de kendi "yok" sayfasını (ör. /api/* 500) üretir;
+        # derin özyineleme yeni içerik değil benzersiz-URL seli getirir → derinlik ≤2.
+        depth = min(depth, 2)
 
     findings = wrapper.scan(url, wordlist=wordlist or None, depth=depth, extra_args=extra_args)
     

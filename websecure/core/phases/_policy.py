@@ -22,6 +22,7 @@ from websecure.core.phases._procs import (
 )
 from websecure.core.phases._common import (
     _logger,
+    _proxy_from_config,
 )
 
 
@@ -379,11 +380,7 @@ def _resolve_sqlmap_budget(ctx) -> int:
             pass
     # Hiç değer verilmemiş → varsayılan. Tor/proxy'de istek-başı gecikme çok büyük
     # olduğundan sqlmap tavan içinde onaya ulaşabilsin diye headroom (yine sonlu).
-    _proxied = bool(
-        cfg.get("_tor_proxy")
-        or (cfg.get("proxy") or {}).get("url")
-        or ((cfg.get("proxy") or {}).get("tor_control") or {}).get("enabled")
-    )
+    _proxied = bool(_proxy_from_config(cfg))
     return 2700 if _proxied else 1800
 
 

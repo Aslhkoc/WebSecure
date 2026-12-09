@@ -569,6 +569,24 @@ class SQLInjectionScanner(BaseScanner):
         Eliminates single-spike and double-spike false positives caused by
         transient network latency or server hiccups.
         """
+        def _send(p, timeout):
+            return self.session.get(self.inject_param(url, param_name, p), timeout=timeout)
+        return self._confirm_time_channel(url, _send, payload, time_threshold,
+                                          n=n, min_hits=min_hits, control=False)
+
+    @staticmethod
+    def _zero_delay_variant(payload: str) -> Optional[str]:
+        """Aynı payload'ın gecikmesiz (SLEEP(0)/pg_sleep(0)/WAITFOR 0) kontrol eşi."""
+        ctrl = re.sub(r"(?i)\b(sleep|pg_sleep)\(\s*\d+(?:\.\d+)?\s*\)", r"\1(0)", payload)
+        ctrl = re.sub(r"(?i)(waitfor\s+delay\s+')[0-9:]+(')", r"\g<1>0:0:0\2", ctrl)
+        return ctrl if ctrl != payload else None
+
+    def _confirm_time_channel(self, url: str, send, payload: str, time_threshold: float,
+                              n: int = 3, min_hits: int = 3, control: bool = True) -> bool:
+        """Zaman-tabanlı tekil gözlemi doğrular: payload n kez TEKRAR gecikmeli olmalı,
+        (control=True) gecikmesiz eşi ise HIZLI dönmeli. `send(payload, timeout)` yanıt
+        döner. O7b tur-2: header/JSON dalları tek yavaş yanıtla (juice yeniden
+        başlarken 182 sn) "Critical SQLi" yazıyordu."""
         # Compute dynamic threshold from baseline timing
         bl_mean, bl_stdev = self._measure_baseline_timing(url, n=3)
         dynamic_threshold = max(bl_mean + 3.0 * bl_stdev, 4.0, time_threshold)
@@ -583,10 +601,9 @@ class SQLInjectionScanner(BaseScanner):
         hits = 0
         blocked = 0
         for _ in range(n):
-            injected = self.inject_param(url, param_name, payload)
             t0 = time.time()
             try:
-                resp = self.session.get(injected, timeout=dynamic_threshold + 8)
+                resp = send(payload, dynamic_threshold + 8)
                 elapsed = time.time() - t0
                 if resp.status_code in _BLOCK_STATUS:
                     # WAF interference, not a SQL-induced delay → never a hit.
@@ -609,7 +626,19 @@ class SQLInjectionScanner(BaseScanner):
                 blocked, n,
             )
             return False
-        return hits >= min_hits
+        if hits < min_hits:
+            return False
+        if control:
+            ctrl = self._zero_delay_variant(payload)
+            if ctrl is not None:
+                t0 = time.time()
+                try:
+                    send(ctrl, dynamic_threshold + 8)
+                except _requests.exceptions.RequestException:
+                    return False  # kontrol bile yanıtlanmıyor → kanal güvenilmez
+                if time.time() - t0 >= dynamic_threshold:
+                    return False  # gecikme payload'a bağlı değil (hedef genel yavaş)
+        return True
 
     def _time_up(self, reserve: float = 0.0) -> bool:
         """Süre sınırı (reserve sn önceden) doldu mu? Sınır yoksa hep False."""
@@ -1247,7 +1276,13 @@ class SQLInjectionScanner(BaseScanner):
                     )
                     break  # one finding per key is enough
 
-                if self._is_time_payload(payload) and elapsed > time_threshold:
+                if (self._is_time_payload(payload) and elapsed > time_threshold
+                        and self._confirm_time_channel(
+                            url,
+                            lambda p, to, _k=key: self.session.post(
+                                url, json={**base_json, _k: p},
+                                headers={"Content-Type": "application/json"}, timeout=to),
+                            payload, time_threshold)):
                     self.report_finding(
                         vuln_type="SQL Injection (JSON Body/Time)",
                         url=url,
@@ -1326,7 +1361,11 @@ class SQLInjectionScanner(BaseScanner):
                     )
                     break
 
-                if self._is_time_payload(payload) and elapsed > time_threshold:
+                if (self._is_time_payload(payload) and elapsed > time_threshold
+                        and self._confirm_time_channel(
+                            url,
+                            lambda p, to, _h=header: self.session.get(url, headers={_h: p}, timeout=to),
+                            payload, time_threshold)):
                     self.report_finding(
                         vuln_type="SQL Injection (Header/Time)",
                         url=url,
