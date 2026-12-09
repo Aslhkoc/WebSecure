@@ -183,3 +183,8 @@ _.perm_policy  # unused variable (websecure\scanners\infrastructure.py:72)
 _.coop  # unused attribute (websecure\scanners\infrastructure.py:210)
 _.corp  # unused attribute (websecure\scanners\infrastructure.py:211)
 _.perm_policy  # unused attribute (websecure\scanners\infrastructure.py:214)
+
+# --- evidence_policy.EvidenceRule.family — kuralın okunur kimliği (RULES tablosu/hata ayıklama).
+# Eskiden ad-tabanlı vulture'ı silinen BrowserFormInjector'daki aynı adlı yerel değişken
+# "kullanılmış" gösteriyordu; alan bilinçli tutulur (1) ---
+_.family  # unused variable (websecure\core\evidence_policy.py:52)

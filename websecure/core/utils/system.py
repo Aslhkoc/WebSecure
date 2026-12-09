@@ -55,10 +55,9 @@ _REAPER_INSTALLED = False
 
 # Paylaşılan TEK tarayıcı (singleton). Tarama boyunca birçok faz (selenium
 # fallback crawl, dom_xss, auth) tarayıcı ister; her biri kendi Chrome'unu
-# açarsa 10+ pencere oluşur ve görünür modda kullanıcı kaosa boğulur. Bunun
-# yerine ilk başlatılan sürücü cache'lenir ve sonraki tüm çağrılar AYNI pencereyi
-# yeniden kullanır. Yalnız tarama sonunda (reap_drivers / atexit) kapanır →
-# kullanıcı yaptığı işlemleri tüm tarama boyunca izleyebilir.
+# açarsa 10+ Chrome süreci oluşur ve sistemi yorar. Bunun yerine ilk başlatılan
+# (headless) sürücü cache'lenir ve sonraki tüm çağrılar AYNI süreci yeniden
+# kullanır. Yalnız tarama sonunda (reap_drivers / atexit) kapanır.
 _SHARED_DRIVER = None
 _SHARED_DRIVER_LOCK = threading.Lock()
 
@@ -176,13 +175,13 @@ def _fresh_chrome_service(driver_path: str):
     return Service(executable_path=driver_path)
 
 
-def _chrome_opts(headless: bool, proxy: str, profile_dir: str,
+def _chrome_opts(proxy: str, profile_dir: str,
                   new_headless: bool = True, swiftshader: bool = False):
     from selenium.webdriver.chrome.options import Options
     opts = Options()
 
-    if headless:
-        opts.add_argument("--headless=new" if new_headless else "--headless")
+    # DAİMA arka planda (headless) — görünür Chrome penceresi seçeneği yoktur.
+    opts.add_argument("--headless=new" if new_headless else "--headless")
 
     if proxy:
         # Chrome `socks5h://` şemasını anlamaz → `socks5://` (SOCKS5'te DNS zaten
@@ -229,7 +228,7 @@ def _chrome_opts(headless: bool, proxy: str, profile_dir: str,
     return opts
 
 
-def setup_webdriver(headless: bool = True, proxy: str = None, shared: bool = True):
+def setup_webdriver(proxy: str = None, shared: bool = True):
     global _SHARED_DRIVER
     # Singleton: tarama boyunca AYNI pencereyi yeniden kullan. Canlı bir paylaşılan
     # sürücü varsa onu döndür — yeni Chrome açma (10-pencere patlamasının çaresi).
@@ -248,28 +247,13 @@ def setup_webdriver(headless: bool = True, proxy: str = None, shared: bool = Tru
             logging.warning("[WebDriver] Uyumlu ChromeDriver bulunamadı.")
             return None
 
-        # Deneme matrisi. KRİTİK: headless istendiyse ASLA görünür (GUI) moda düşme
-        # — aksi halde her başarısız deneme öksüz bir GÖRÜNÜR Chrome penceresi bırakır
-        # (yönetici modunda DevToolsActivePort hatası → 10+ pencere patlaması). Görünür
-        # mod yalnız kullanıcı bilerek istediğinde (headless=False) kullanılır.
-        if headless:
-            attempts = [
-                # (headless, new_headless, swiftshader, use_profile, label)
-                (True, True,  False, True, "headless=new"),
-                (True, False, False, True, "headless eski mod"),
-                (True, True,  True,  True, "headless=new + SwiftShader"),
-            ]
-        else:
-            attempts = [
-                (False, False, False, True,  "GUI mod"),
-                (False, False, True,  False, "GUI + SwiftShader (profil yok)"),
-                # GUI tamamen başarısızsa (ör. "session not created: Chrome instance
-                # exited") GÖRÜNÜR enjeksiyonu büsbütün kaybetmek yerine HEADLESS'e DÜŞ.
-                # Enjeksiyon arka planda yine de çalışır; bu headless→GUI'nin TERSİ,
-                # yani güvenli yön: görünür pencere AÇILMAZ → "ton pencere" riski yok.
-                (True,  True,  False, True,  "headless=new (GUI fallback)"),
-                (True,  True,  True,  True,  "headless=new + SwiftShader (GUI fallback)"),
-            ]
+        # Deneme matrisi — hepsi headless (görünür pencere hiçbir koşulda açılmaz).
+        attempts = [
+            # (new_headless, swiftshader, use_profile, label)
+            (True,  False, True, "headless=new"),
+            (False, False, True, "headless eski mod"),
+            (True,  True,  True, "headless=new + SwiftShader"),
+        ]
 
         # "Chrome instance exited" çoğu zaman GEÇİCİDİR (Chrome otomatik-güncelleme
         # yarışı, AV taraması, anlık kaynak baskısı). Aynı config'i kısa backoff'la
@@ -282,19 +266,8 @@ def setup_webdriver(headless: bool = True, proxy: str = None, shared: bool = Tru
                     or "session not created" in m)
 
         last_exc: Optional[Exception] = None
-        for is_headless, new_hl, swift, use_profile, label in attempts:
-            # GUI (görünür) modda her başarısız deneme kullanıcının gördüğü bir
-            # Chrome penceresi AÇIP çökertir → "bir ton pencere" şikâyetinin kaynağı
-            # eskiden config başına 3 retry × 2 config = 6 penceredir. ANCAK "session
-            # not created / Chrome instance exited" çoğu zaman SÜRÜM DEĞİL, GEÇİCİDİR
-            # (Chrome oto-güncelleme yarışı: salesforce.com taramasında Chrome .158'e
-            # YENİ geçmiş, tam-eşleşen sürücü ertesi gün inmişti — major eşleşse bile
-            # hiccup). Tek denemede (retry=1) geçici bir hata GÖRÜNÜR ENJEKSİYONU tüm
-            # tarama boyunca KALICI öldürüyordu. Denge: config başına 2 deneme
-            # (backoff'lu) → geçici hata toparlanır + başarı singleton'a cache'lenir
-            # (sonraki fazlar yeni pencere AÇMAZ); en kötü saf-hatada 4 kısa flash,
-            # "ton" değil. service.stop() her başarısız pencereyi anında reap eder.
-            _retries = 3 if is_headless else 2
+        for new_hl, swift, use_profile, label in attempts:
+            _retries = 3
             for retry in range(_retries):  # geçici hata için aynı config'i dene
                 # Her denemeye TAZE Service VE TAZE profil dizini ver — başarısız
                 # bir denemenin yarı-başlamış chromedriver'ı veya bıraktığı
@@ -304,7 +277,7 @@ def setup_webdriver(headless: bool = True, proxy: str = None, shared: bool = Tru
                 try:
                     driver = webdriver.Chrome(
                         service=service,
-                        options=_chrome_opts(is_headless, proxy, pdir, new_hl, swift),
+                        options=_chrome_opts(proxy, pdir, new_hl, swift),
                     )
                     logging.info(f"[WebDriver] Chrome başlatıldı ({label}).")
                     _register_driver(driver)  # atexit reaper: öksüz Chrome bırakma
@@ -345,15 +318,11 @@ def setup_webdriver(headless: bool = True, proxy: str = None, shared: bool = Tru
                     "(3) Açık kalmış chrome.exe / chromedriver.exe süreçlerini kapatın."
                 )
             else:
-                _no_display = not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
                 logging.warning(
                     "[WebDriver] İpucu (Linux): (1) Chromium + eşleşen sürücü: "
                     "'sudo apt install chromium chromium-driver' (Kali/Debian). "
                     "(2) Sürüm uyuşmazlığında ~/.wdm önbelleğini silin. "
                     "(3) Açık kalmış chrome/chromedriver süreçleri: 'pkill -f chromedriver'."
-                    + (" (4) DISPLAY yok (SSH/sudo) — görünür pencere açılamaz; "
-                       "masaüstü oturumundan çalıştırın veya 'xvfb-run' kullanın."
-                       if _no_display else "")
                 )
         return None
 

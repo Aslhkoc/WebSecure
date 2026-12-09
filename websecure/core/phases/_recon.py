@@ -770,31 +770,21 @@ def run_discovery_extended(ctx) -> None:
     c_cfg.checkpoint_every_pages = int(_get_config(ctx, "crawl.checkpoint_every_pages", c_cfg.checkpoint_every_pages))
     c_cfg.checkpoint_ttl_seconds = int(_get_config(ctx, "crawl.checkpoint_ttl_seconds", c_cfg.checkpoint_ttl_seconds))
     
-    # [Check 1] Visibility — crawl.browser.headless=false veya ctx.visible -> görünür Chrome
-    is_visible = bool(getattr(ctx, "visible", False) or _get_config(ctx, "crawl.browser.headless") is False)
-    # is_visible'ı gerçekten crawler'a bağla (önceden hesaplanıp kullanılmıyordu)
-    c_cfg.headless = not is_visible
     # Tarayıcı tabanlı JS keşfini config'ten etkinleştir (crawl.use_browser).
-    # Aksi halde _run_browser_discovery() hiç çağrılmaz ve Chrome açılmaz.
+    # Aksi halde _run_browser_discovery() hiç çağrılmaz (tarayıcı daima headless).
     c_cfg.browser_js_discovery = bool(
         _get_config(ctx, "crawl.use_browser", c_cfg.browser_js_discovery)
     )
     c_cfg.browser_max_pages = int(
         _get_config(ctx, "crawl.browser.max_pages", c_cfg.browser_max_pages)
     )
-    if is_visible:
-        _logger.info(
-            "[Crawler] Görünür mod aktif (crawl.browser.headless=false) — "
-            "Chrome penceresi açılacak, tarama adımlarını izleyebilirsiniz."
-        )
-
     # [Check 5] Proxy/Evasion
     proxy_server = _resolve_proxy(ctx)
     if proxy_server:
         _logger.info(f"[Evasion] Crawler using proxy: {proxy_server}")
         c_cfg.proxy_url = proxy_server
 
-    # headless / browser_js_discovery / proxy artık c_cfg üzerinden WebCrawler'a geçiyor
+    # browser_js_discovery / proxy c_cfg üzerinden WebCrawler'a geçiyor
     crawler = WebCrawler(
         session,
         start_url=url,

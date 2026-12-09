@@ -45,7 +45,6 @@ from websecure.core.phases._tools import (
 )
 from websecure.core.phases._discovery import (
     _runner_browser_crawler,
-    _runner_browser_inject,
     _runner_discovery,
     _runner_http_crawler_orchestrator,
     _runner_katana,
@@ -179,19 +178,6 @@ def _offensive_phases(ctx) -> List[Phase]:
             enabled=_flag("browser_crawler", default=True),
             runner=lambda c: _safe(c, lambda: _runner_browser_crawler(c), "browser_crawler"),
             tags=["recon", "crawler", "js", "spa", "playwright"],
-        ),
-        # Görünür-tarayıcı FORM ENJEKSİYONU — BAĞIMSIZ faz (2026-06-22). Yalnız
-        # kullanıcı başlangıçta 'E' dediyse fiilen çalışır (runner içi flag guard).
-        # Eskiden discovery'ye gömülüydü ve discovery watchdog'a takılınca HİÇ
-        # çalışmıyordu (kullanıcının tekrarlayan şikâyeti: "input'a giriyor ama
-        # payload denemiyor"). Kendi fazı olarak discovery'den BAĞIMSIZ koşar; Stage-2
-        # (offensive) catch-all'a düşer → keşif forms_meta/endpoints'i ürettikten sonra.
-        Phase(
-            id="browser_inject",
-            title="Görünür Tarayıcı Form Enjeksiyonu (SQLi/XSS)",
-            enabled=True,  # gerçek tetik runner içindeki browser_injection.enabled
-            runner=lambda c: _safe(c, lambda: _runner_browser_inject(c), "browser_inject"),
-            tags=["active", "xss", "sqli", "browser", "forms", "visible"],
         ),
         Phase(id="discovery", title="Keşif", enabled=True, runner=lambda c: _safe(c, lambda: _runner_discovery(c), "discovery"), tags=["crawl","map"]),
         Phase(

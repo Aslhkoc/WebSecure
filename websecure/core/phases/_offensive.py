@@ -57,15 +57,6 @@ from websecure.core.phases._finalize import (
 )
 
 
-    # NOT (2026-06-22): Görünür-tarayıcı form enjeksiyonu ARTIK buradan çağrılmıyor.
-    # Eskiden discovery'nin EN SONUNDA çağrılıyordu; ama discovery ağır crawl yükü
-    # yüzünden faz-watchdog'una (1440s) takılıp ATLANINCA bu satıra hiç ULAŞILMIYOR
-    # → kullanıcının 'E' dediği görünür payload enjeksiyonu HİÇ çalışmıyordu (sadece
-    # browser_crawler Chrome'u açıp geziyor, payload denemiyordu). Çözüm: kendi
-    # bağımsız 'browser_inject' fazı (aşağıda kayıtlı) — discovery'nin kaderinden
-    # bağımsız, kendi bütçesiyle koşar. forms_meta/endpoints discovery'den (kısmi
-    # olsa bile) gelir; injector ayrıca her sayfada formu kendisi de keşfeder.
-
 def _runner_fuzz_and_param_discovery(ctx) -> None:
     run_fuzz_and_param_discovery(ctx)
 

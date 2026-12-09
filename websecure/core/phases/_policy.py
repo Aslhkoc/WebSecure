@@ -54,7 +54,6 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     # ── Active injection scanners (have their own internal budgets) ────────
     "ssti":               260,   # internal _SCAN_BUDGET_S = 240s
     "xss":                240,
-    "browser_inject":     300,   # görünür Chrome form enjeksiyonu (iç bütçe max_total_seconds)
     "dalfox_verify":      180,
     "nosqli":              90,   # internal JS_PHASE_BUDGET = 25s
     "idor":                90,
@@ -223,7 +222,6 @@ _PHASE_PRIORITY: Dict[str, int] = {
     "races": 76, "race_condition": 76, "dom_xss": 75,
     # Görünür enjeksiyon kullanıcı tarafından bilerek istendi → Stage-2'de erken
     # gönderilsin ki kullanıcı izlemeye hemen başlasın (eşzamanlılık aynı).
-    "browser_inject": 88,
     # Orta
     "scanners.tls": 55, "scanners.ws_fuzz": 55, "param_pollution": 55,
     "business_logic": 55, "clickjacking": 50, "waf_bypass_validate": 50,

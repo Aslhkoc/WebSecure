@@ -281,8 +281,7 @@ class CrawlerConfig:
     browser_max_pages: int = 200
     browser_timeout_ms: int = 15000
     browser_record_dir: Optional[str] = None
-    browser_prefer: str = "playwright"  # "playwright" | "uc"
-    headless: bool = True
+    browser_prefer: str = "playwright"  # "playwright" | "uc"  (daima headless)
     proxy_url: Optional[str] = None
 
     # Persistence
@@ -757,8 +756,7 @@ class WebCrawler:
     def _run_browser_discovery(self):
         if self.debug: print("[Crawler] Starting browser-based discovery...")
         d_eps, d_arts = discover_dynamic_endpoints(
-            start_url=self.root, 
-            headless=self.cfg.headless,
+            start_url=self.root,
             timeout_ms=self.cfg.browser_timeout_ms,
             max_pages=self.cfg.browser_max_pages,
             prefer=self.cfg.browser_prefer,
@@ -922,7 +920,7 @@ def make_queue_governor(start_url: str):
     return _allow
 
 class _BrowserDiscoveryStrategy:
-    def discover(self, start_url: str, headless: bool, timeout_ms: int, max_pages: int, record_dir: Optional[str] = None, return_artifacts: bool = False, proxy: Optional[str] = None):
+    def discover(self, start_url: str, timeout_ms: int, max_pages: int, record_dir: Optional[str] = None, return_artifacts: bool = False, proxy: Optional[str] = None):
         raise NotImplementedError
 
 def _chrome_proxy_for_browser(proxy: Optional[str]) -> tuple[Optional[str], List[str]]:
@@ -985,7 +983,7 @@ def _install_sync_scope_guard(page, start_url: str) -> None:
 
 
 class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
-    def discover(self, start_url, headless, timeout_ms, max_pages, record_dir=None, return_artifacts=False, proxy=None):
+    def discover(self, start_url, timeout_ms, max_pages, record_dir=None, return_artifacts=False, proxy=None):
         endpoints = []
         artifacts = {}
         try:
@@ -1028,7 +1026,7 @@ class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
                 if _norm_proxy:
                     l_args.extend(_anti_leak)
                     logger.info(f"[Playwright] Proxy/Tor üzerinden (IP gizli): {_norm_proxy}")
-                browser = p.chromium.launch(headless=headless, args=l_args, proxy=p_cfg)
+                browser = p.chromium.launch(headless=True, args=l_args, proxy=p_cfg)
                 ctx = browser.new_context(ignore_https_errors=True)
                 page = ctx.new_page()
                 
@@ -1202,7 +1200,7 @@ class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
         return endpoints, (artifacts if return_artifacts else None)
 
 class _UCStrategy(_BrowserDiscoveryStrategy):
-    def discover(self, start_url, headless, timeout_ms, max_pages, record_dir=None, return_artifacts=False, proxy=None):
+    def discover(self, start_url, timeout_ms, max_pages, record_dir=None, return_artifacts=False, proxy=None):
         endpoints = []
         if _iu.find_spec("undetected_chromedriver") is None:
             logger.warning("[UC] undetected_chromedriver module not found.")
@@ -1213,7 +1211,7 @@ class _UCStrategy(_BrowserDiscoveryStrategy):
         try:
             import undetected_chromedriver as uc
             options = uc.ChromeOptions()
-            options.add_argument("--headless=new") if headless else None
+            options.add_argument("--headless=new")
             options.add_argument("--no-sandbox")
             options.add_argument("--disable-gpu")
             options.add_argument("--disable-dev-shm-usage")
@@ -1238,7 +1236,7 @@ class _UCStrategy(_BrowserDiscoveryStrategy):
                 driver_path = str(local_driver)
                 logger.info(f"[UC] Using local driver: {driver_path}")
             
-            logger.info(f"[UC] Starting browser... Headless={headless}")
+            logger.info("[UC] Starting browser (headless)...")
             driver = uc.Chrome(options=options, driver_executable_path=driver_path) if driver_path else uc.Chrome(options=options)
             driver.set_page_load_timeout(timeout_ms/1000)
             
@@ -1319,7 +1317,6 @@ class _UCStrategy(_BrowserDiscoveryStrategy):
 def discover_dynamic_endpoints(
     start_url: str,
     trace_id: str | None = None,
-    headless: bool = True,
     timeout_ms: int = 15000,
     max_pages: int = 200,
     record_dir: Optional[str] = None,
@@ -1333,7 +1330,7 @@ def discover_dynamic_endpoints(
     # 2. If prefer is Playwright (default) -> Playwright
     # 3. Fallback to the other if one fails/missing? For now, sticky.
     
-    logger.info(f"[Browser] Discover starting. Prefer={prefer}, Headless={headless}")
+    logger.info(f"[Browser] Discover starting. Prefer={prefer} (headless)")
     results = []
     artifacts = {}
 
@@ -1357,7 +1354,7 @@ def discover_dynamic_endpoints(
             # P9 fix: return_artifacts was never forwarded to strategy.discover(),
             # so the Playwright strategy always ran with return_artifacts=False and
             # returned None for artifacts — browser-discovered forms were silently lost.
-            eps, arts = strategy.discover(start_url, headless, timeout_ms, max_pages,
+            eps, arts = strategy.discover(start_url, timeout_ms, max_pages,
                                           return_artifacts=return_artifacts, proxy=proxy)
             if eps: results.extend(eps)
             if arts: artifacts.update(arts)

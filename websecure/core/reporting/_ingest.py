@@ -11,7 +11,6 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
-from websecure.core.alerts import AlertManager
 from websecure.core.live_monitor import console_alert as _console_alert_new
 from websecure.core.live_monitor import get_live_monitor
 from websecure.core.redaction import redact_sensitive
@@ -347,18 +346,6 @@ def add_result(bucket: str, item: Any) -> None:
                         safe_it["evidence_files"] = []
                     if _shot not in safe_it["evidence_files"]:
                         safe_it["evidence_files"].append(_shot)
-
-        # --- Audio Alert Logic ---
-        # Check severity (supports English and Turkish normalized severities)
-        sev = str(safe_it.get("severity") or "").lower()
-        if "critical" in sev:
-            AlertManager.play_critical()
-        elif "high" in sev or "yuksek" in sev:
-            AlertManager.play_high()
-        elif "medium" in sev or "orta" in sev:
-            AlertManager.play_medium()
-        elif "low" in sev or "dusuk" in sev:
-            AlertManager.play_low()
 
         # --- Console Visual Alert ---
         _console_alert(bucket, safe_it)

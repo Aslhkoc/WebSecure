@@ -1,12 +1,10 @@
-"""Keşif runner'ları: katana, browser crawler/enjeksiyon, HTTP crawler orkestratörü, subdomain.
+"""Keşif runner'ları: katana, browser crawler, HTTP crawler orkestratörü, subdomain.
 
 websecure.core.phases paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
 
-import re
 import threading
 import time as _t
-from typing import List
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result
 from websecure.core.phases._common import (
@@ -176,15 +174,10 @@ def _runner_browser_crawler(ctx) -> None:
 
         cfg = getattr(ctx, "config", {}) or {}
         # Config yolları: üst seviye browser_crawler/browser VEYA crawl.browser
-        # (kullanıcının config.json'da headless ayarı crawl.browser altında).
+        # (sayfa sayısı / zaman aşımı ayarları; tarayıcı daima headless).
         bc_cfg = (cfg.get("browser_crawler") or cfg.get("browser")
                   or (cfg.get("crawl") or {}).get("browser") or {})
-        _headless = bool(bc_cfg.get("headless", True))
         config = BrowserCrawlConfig(
-            headless=_headless,
-            # headless=False zaten görünür Chrome açar; show_browser onu garanti eder
-            show_browser=bool(bc_cfg.get("show_browser", not _headless)),
-            slow_mo_ms=int(bc_cfg.get("slow_mo_ms") or 0),
             max_pages=int(bc_cfg.get("max_pages") or 50),
             timeout_ms=int(bc_cfg.get("timeout_ms") or 15000),
             # Tor/proxy üzerinden geçir ki tarayıcı da gerçek IP'yi gizlesin
@@ -318,140 +311,6 @@ def _runner_browser_crawler(ctx) -> None:
         _logger.debug(f"[phases] BrowserCrawler error (Playwright not available?): {e}")
         add_result("meta", {"stage": "browser_crawler", "status": "skipped:error",
                              "error": str(e)[:200]})
-
-
-def _runner_browser_inject(ctx) -> None:
-    """
-    Görünür-tarayıcı FORM ENJEKSİYONU — yalnızca kullanıcı başlangıçta 'E' dediyse
-    (cfg['browser_injection']['enabled']). Gerçek Chrome penceresinde login/kayıt/
-    yorum/ödeme formlarındaki alanlara (kullanıcı adı/e-posta/şifre/kart/CVV/yorum)
-    SQLi+XSS payload'larını TEK TEK yazar, gönderir, sonucu (alert/SQL hata) gözler.
-    Kapalıyken (varsayılan) sessizce atlar — HTTP-katmanı form taraması zaten çalışır.
-    """
-    cfg = getattr(ctx, "config", {}) or {}
-    if not bool((cfg.get("browser_injection") or {}).get("enabled")):
-        return
-    if is_blocked(ctx):
-        add_result("meta", {"stage": "browser_inject", "status": "skipped:blocked"})
-        return
-    try:
-        from websecure.core.browser_crawler import (
-            run_browser_form_injection, BrowserCrawlConfig,
-        )
-
-        url = (getattr(ctx, "url", "") or getattr(ctx, "base_url", "")
-               or getattr(ctx, "target", ""))
-        if not url:
-            return
-
-        results = getattr(ctx, "results", {}) or {}
-
-        # 1) Form İÇEREN sayfa URL'leri (forms_meta tarayıcı/statik keşiften gelir)
-        page_urls: List[str] = []
-        for p in (results.get("forms_meta", []) or []):
-            if isinstance(p, dict) and p.get("url") and (p.get("forms")):
-                _u = str(p["url"]).split("#")[0]
-                if _u and _u not in page_urls:
-                    page_urls.append(_u)
-
-        # 2) Form ihtimali yüksek endpoint'ler (login/kayıt/yorum/ödeme/arama/iletişim)
-        _form_hint = re.compile(
-            r"(login|signin|sign-in|log-in|register|signup|sign-up|auth|account|"
-            r"comment|review|feedback|contact|checkout|payment|odeme|sepet|cart|"
-            r"search|ara|profile|settings|password|reset)",
-            re.I,
-        )
-        for ep in (results.get("endpoints", []) or []):
-            try:
-                if _form_hint.search(str(ep)) and str(ep) not in page_urls:
-                    page_urls.append(str(ep))
-            except Exception:
-                continue
-
-        # 3) ORTAK FORM YOLLARI tohumla — keşif WAF/403 ile bloklandıysa endpoints
-        # BOŞ kalır ve enjektör yalnız kök sayfayı dener (taramaveri.txt: "1 sayfa").
-        # GERÇEK Chrome (Playwright, hakiki tarayıcı parmak izi) çoğu zaman Python
-        # requests katmanını 403'leyen WAF'ı GEÇER → login/register/iletişim gibi
-        # form sayfalarını her hâlükârda gerçek tarayıcıyla DENE. Kapsam içi + tekil.
-        _common_form_paths = [
-            "/login", "/signin", "/sign-in", "/auth/login", "/account/login",
-            "/register", "/signup", "/sign-up", "/account/register",
-            "/contact", "/contact-us", "/iletisim", "/feedback",
-            "/account", "/profile", "/settings", "/password/reset",
-            "/checkout", "/cart", "/sepet", "/search",
-        ]
-        try:
-            _base = url.rstrip("/")
-            for _p in _common_form_paths:
-                _cand = _base + _p
-                if _cand not in page_urls:
-                    page_urls.append(_cand)
-        except Exception:
-            pass
-
-        bc_cfg = (cfg.get("browser_crawler") or cfg.get("browser")
-                  or (cfg.get("crawl") or {}).get("browser") or {})
-        _show = bool(bc_cfg.get("show_browser", True))
-        config = BrowserCrawlConfig(
-            headless=bool(bc_cfg.get("headless", False)),
-            show_browser=_show,
-            slow_mo_ms=int(bc_cfg.get("slow_mo_ms") or 120),
-            timeout_ms=int(bc_cfg.get("timeout_ms") or 15000),
-            # SPA register/login formları geç render eder → daha cömert bekleme.
-            wait_after_load_ms=int(bc_cfg.get("wait_after_load_ms") or 1200),
-            # Görünür modda pencere son denemeden sonra ~25 sn açık kalsın (kullanıcı
-            # "ekran 10 sn açık kalabildi" dedi); headless'te beklemeye gerek yok.
-            keep_open_seconds=int(bc_cfg.get("keep_open_seconds") or (25 if _show else 0)),
-            proxy_url=_resolve_proxy(ctx),
-        )
-
-        try:
-            from websecure.core.http import no_timeout_enabled as _nt_enabled
-            _budget = 600 if _nt_enabled() else 300
-        except Exception:
-            _budget = 300
-
-        # LOUD çıktı: logger.info genelde WARNING'e filtrelenir → kullanıcı "hiçbir şey
-        # olmuyor" sanır. print ile garanti göster (Chrome açılıyor + ilerleme + sonuç).
-        _vis = not bool((config.headless and not config.show_browser))
-        print("\n" + "=" * 60, flush=True)
-        if _vis:
-            print(f"  [>] GÖRÜNÜR FORM ENJEKSİYONU — Chrome açılıyor "
-                  f"({len(page_urls) + 1} sayfa).", flush=True)
-            print("      Form alanlarına (kullanıcı adı/şifre/kart/yorum) SQLi+XSS "
-                  "payload'ları TEK TEK yazılacak; izleyin.", flush=True)
-        else:
-            print(f"  [>] Form enjeksiyonu (arka plan/headless) — "
-                  f"{len(page_urls) + 1} sayfa.", flush=True)
-        print("=" * 60, flush=True)
-
-        findings = run_browser_form_injection(
-            url, page_urls, config, max_total_seconds=_budget,
-        )
-
-        for f in (findings or []):
-            add_result("offensive", f)
-
-        add_result("meta", {
-            "stage": "browser_inject",
-            "status": "completed",
-            "pages": len(page_urls) + 1,
-            "findings": len(findings or []),
-        })
-        _n = len(findings or [])
-        if _n:
-            print(f"  [+] Görünür form enjeksiyonu bitti — {_n} ONAYLI bulgu:", flush=True)
-            for f in (findings or []):
-                print(f"      - {f.get('vuln_type', f.get('type', '?'))}: "
-                      f"{f.get('param', '?')} @ {f.get('url', '?')}", flush=True)
-        else:
-            print("  [i] Görünür form enjeksiyonu bitti — onaylı bulgu yok "
-                  "(form bulunamadı ya da alanlar enjeksiyona kapalı olabilir).", flush=True)
-        _logger.info("[phases] browser_inject bitti — %d onaylı bulgu.", _n)
-    except Exception as exc:
-        _logger.debug("[phases] browser_inject error: %r", exc)
-        add_result("meta", {"stage": "browser_inject", "status": "skipped:error",
-                            "error": str(exc)[:200]})
 
 
 def _runner_http_crawler_orchestrator(ctx) -> None:

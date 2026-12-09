@@ -23,8 +23,7 @@ import time
 
 
 from websecure.core.phases import build_plan, run_plan_if_needed
-from websecure.core.utils.helpers import as_bool, as_int
-from websecure.core.alerts import AlertManager
+from websecure.core.utils.helpers import as_int
 from websecure.core.reporting import verify_and_score
 
 # Plan B — Nessus-style response behaviour analysis components
@@ -353,48 +352,6 @@ from websecure.core.egress import (
 )
 
 
-def _normalize_webdriver_cfg(cfg: dict) -> dict:
-
-    out = {"webdriver": {}}
-    c = cfg if isinstance(cfg, dict) else {}
-
-    headless = None
-    tls_wd = ((c.get("tls") or {}).get("webdriver") or {}) if isinstance(c.get("tls"), dict) else {}
-    if isinstance(tls_wd, dict) and "headless" in tls_wd:
-        headless = as_bool(tls_wd.get("headless"), None)
-    if headless is None and isinstance((c.get("crawl") or {}), dict) and "headless" in c.get("crawl", {}):
-        headless = as_bool(c.get("crawl", {}).get("headless"), None)
-    if headless is None and isinstance((c.get("crawler") or {}), dict) and "headless" in c.get("crawler", {}):
-        headless = as_bool(c.get("crawler", {}).get("headless"), None)
-    if headless is None and isinstance(((c.get("crawl") or {}).get("browser") or {}), dict):
-        headless = as_bool((c.get("crawl") or {}).get("browser", {}).get("headless"), None)
-    if headless is None and isinstance(((c.get("crawler") or {}).get("browser") or {}), dict):
-        headless = as_bool((c.get("crawler") or {}).get("browser", {}).get("headless"), None)
-
-    # [FEATURE] Allow CLI override for visibility
-    # Öncelik sırası:
-    # 1. --visible (Zorla AÇ)
-    # 2. --headless (Zorla GİZLE)
-    # 3. Varsayılan: AÇIK (False)
-
-    if "--visible" in sys.argv:
-        headless = False
-    elif "--headless" in sys.argv:
-        headless = True
-
-    if headless is None:
-        headless = False  # varsayılan: görünür tarayıcı
-
-    out["webdriver"]["headless"] = bool(headless)
-
-    if isinstance(tls_wd, dict) and isinstance(tls_wd.get("binary"), str) and tls_wd.get("binary").strip():
-        out["webdriver"]["binary"] = tls_wd.get("binary").strip()
-
-    out["webdriver"]["allow_bad_tls"] = False
-
-    return out
-
-
 def _build_arg_parser() -> argparse.ArgumentParser:
     """CLI argüman tanımları — main()'den bağımsız, test edilebilir."""
     p = argparse.ArgumentParser(description="WebSecure hedef seçimi")
@@ -417,12 +374,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "compliance, api_only, authenticated (+ YAML özel profiller)")
     p.add_argument("--debug", action="store_true",
                    help="Detaylı hata ayıklama çıktılarını (DEBUG logs) göster")
-    p.add_argument("--visible", action="store_true", help="Tarayıcıyı AÇ (Varsayılan)")
-    p.add_argument("--headless", action="store_true", help="Tarayıcıyı GİZLE (Arka planda çalıştır)")
-    p.add_argument("--show-browser", "--show-chrome", dest="show_browser", action="store_true",
-                   help="GÖRÜNÜR Chrome'da form alanlarına (kullanıcı adı/şifre/kart/yorum) "
-                        "SQLi+XSS payload'larını TEK TEK yazıp denemeyi AÇ — başlangıç sorusunu "
-                        "atlar, doğrudan etkinleştirir (demo/izleme için).")
     p.add_argument("--wizard", action="store_true", help="Kurulum sihirbazını çalıştır")
     return p
 
@@ -555,46 +506,6 @@ def _startup_phase(cfg: dict) -> None:
 
 def _apply_cli_args(cfg: dict, args) -> None:
     """Apply parsed CLI flags to the config dict (headless, attack mode, OAST, etc.)."""
-    # Browser visibility
-    if args.headless and not args.visible:
-        cfg.setdefault("crawler", {})["headless"] = True
-        cfg.setdefault("crawl", {})["headless"] = True
-        cfg.setdefault("webdriver", {})["headless"] = True
-        cfg.setdefault("settings", {}).setdefault("webdriver", {})["headless"] = True
-        # --headless = görünürü AÇIKÇA kapat: config browser.show_browser=True olsa bile
-        # görünür enjeksiyonu devre dışı bırak (setup_show_browser bunu görüp sormaz).
-        cfg.setdefault("browser_injection", {})["enabled"] = False
-        _b = cfg.setdefault("browser", {})
-        _b["headless"] = True
-        _b["show_browser"] = False
-        cfg["_show_browser_forced"] = True
-        print("[*] Headless Mod Etkinleştirildi (Tarayıcı GİZLİ).")
-    if args.visible or not args.headless:
-        if args.visible:
-            print("[*] Live View (Visible Browser) Modu Etkinleştirildi.")
-        cfg.setdefault("crawler", {})["headless"] = False
-        cfg.setdefault("crawl", {})["headless"] = False
-        cfg.setdefault("webdriver", {})["headless"] = False
-        cfg.setdefault("settings", {}).setdefault("webdriver", {})["headless"] = False
-
-    # GÖRÜNÜR FORM ENJEKSİYONU — açık CLI bayrağı (--show-browser / --visible).
-    # KRİTİK: "görünür Chrome'da form alanlarına payload yazma" ayrı bir yetenektir
-    # ve `browser_injection.enabled` kapısına bağlıdır; `--visible`/`browser.show_browser`
-    # TEK BAŞINA bunu açmaz (yalnız crawler'ı görünür yapar). Kullanıcı bayrakla
-    # açıkça istediyse kapıyı burada aç + tarayıcıyı görünüre zorla; setup_show_browser
-    # bunu görüp soruyu ATLAR (bayrak interaktif varsayılanı EZER). --headless açıksa
-    # (görünür istenmemiş) dokunma.
-    if getattr(args, "show_browser", False) or (args.visible and not args.headless):
-        bi = cfg.setdefault("browser_injection", {})
-        bi["enabled"] = True
-        br = cfg.setdefault("browser", {})
-        br["headless"] = False
-        br["show_browser"] = True
-        br.setdefault("slow_mo_ms", 150)
-        cfg["_show_browser_forced"] = True  # setup_show_browser: soruyu atla
-        print("[*] GÖRÜNÜR FORM ENJEKSİYONU AÇIK — tarama sırasında Chrome açılıp "
-              "form alanlarına payload yazılışını izleyeceksiniz.")
-
     # Offensive mode
     off = cfg.setdefault("offensive", {}) if isinstance(cfg, dict) else {}
     if args.attack or args.attack_unsafe or off.get("enabled") is True:
@@ -767,19 +678,14 @@ def main() -> None:
 
     # Phase 4 — interactive wizard (Tor / auth / görünür-tarayıcı enjeksiyon / proxy)
     from websecure.core.cli.interactive import (  # noqa: PLC0415
-        setup_tor, setup_auth, setup_show_browser, setup_proxy,
+        setup_tor, setup_auth, setup_proxy,
     )
     setup_tor(cfg, args)
     setup_auth(cfg, args)
-    setup_show_browser(cfg, args)
     setup_proxy(cfg, args)
 
     # Phase 5 — profile selection
     profile, cfg = _select_profile(cfg, args)
-
-    # Phase 5b — stealth + görünür enjeksiyon çelişkisi: uyar ve yeniden sor
-    from websecure.core.cli.interactive import confirm_stealth_browser_injection  # noqa: PLC0415
-    confirm_stealth_browser_injection(cfg, args, profile)
 
     # Phase 6 — full scan execution
     _run_scan_phases(cfg, args, url, scheme, profile, results)
@@ -914,10 +820,8 @@ def _resolve_scan_mode(cfg, profile):
 
 
 def _setup_driver_and_session(cfg):
-    """Selenium surucusu (normalize webdriver ayari) ve konfigurasyondan HTTP oturumu."""
-    driver = None
-    _wd_c = _normalize_webdriver_cfg(cfg)
-    driver = setup_webdriver(headless=_wd_c["webdriver"]["headless"])
+    """Selenium surucusu (headless) ve konfigurasyondan HTTP oturumu."""
+    driver = setup_webdriver()  # daima headless
     if not driver:
         print("[i] WebDriver açılamadı; dinamik gezinme olmadan devam edilecek.")
 
@@ -1544,12 +1448,6 @@ if __name__ == "__main__":
                 print("[+] Raporlar başarıyla kaydedildi.")
             except Exception as _re:
                 print(f"[!] Rapor kaydetme hatası: {_re}")
-
-    # Success Alert
-    try:
-        AlertManager.play_success()
-    except Exception as exc:
-        _logger.debug(f"[main] AlertManager.play_success hatası: {exc!r}")
 
     # Keep window open. First flip the global kill-switch so ANY orphaned
     # background daemon (e.g. a detached crawler) stops issuing requests

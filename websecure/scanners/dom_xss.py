@@ -133,10 +133,9 @@ class DOMXSSScanner(BaseScanner):
     _SCAN_BUDGET_S: float = 210.0
 
     def __init__(self, session=None, results: Dict = None, debug: bool = False,
-                 headless: bool = True, timeout_ms: int = 8000):
+                 timeout_ms: int = 8000):
         super().__init__(session, results, debug)
         self._deadline: Optional[float] = None
-        self.headless = headless
         self.timeout_ms = timeout_ms
         self._seen_dom_findings: set = set()  # (url_path, param_name) dedup
 
@@ -160,7 +159,6 @@ class DOMXSSScanner(BaseScanner):
                 session=self.session,
                 results=self.results,
                 debug=self.debug,
-                headless=self.headless,
                 timeout_ms=self.timeout_ms,
             )
             monkey_prober.run(target, endpoints=endpoints, deadline=self._deadline)
@@ -173,7 +171,6 @@ class DOMXSSScanner(BaseScanner):
                 session=self.session,
                 results=self.results,
                 debug=self.debug,
-                headless=self.headless,
                 timeout_ms=self.timeout_ms,
             )
             pm_prober.run(target, endpoints=endpoints, deadline=self._deadline)
@@ -201,7 +198,7 @@ class DOMXSSScanner(BaseScanner):
 
     async def _async_scan_all(self, endpoints: List[str]):
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=self.headless)
+            browser = await pw.chromium.launch(headless=True)
             context = await browser.new_context()
             page = await context.new_page()
             for url in endpoints[:20]:  # Limit to 20 endpoints
@@ -863,9 +860,8 @@ class DOMXSSMonkeyPatchProber(BaseScanner):
     phase = "browser"
 
     def __init__(self, session=None, results: Dict = None, debug: bool = False,
-                 headless: bool = True, timeout_ms: int = 8000):
+                 timeout_ms: int = 8000):
         super().__init__(session, results, debug)
-        self.headless = headless
         self.timeout_ms = timeout_ms
 
     def run(self, target: str, **kwargs) -> None:
@@ -884,7 +880,7 @@ class DOMXSSMonkeyPatchProber(BaseScanner):
 
     async def _async_run(self, endpoints: List[str]) -> None:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=self.headless)
+            browser = await pw.chromium.launch(headless=True)
             context = await browser.new_context()
             # Inject the monkey-patch on every page before any scripts run
             await context.add_init_script(script=_MONKEY_PATCH_JS)
@@ -1010,9 +1006,8 @@ class PostMessageInterceptionProber(BaseScanner):
     phase = "browser"
 
     def __init__(self, session=None, results: Dict = None, debug: bool = False,
-                 headless: bool = True, timeout_ms: int = 8000):
+                 timeout_ms: int = 8000):
         super().__init__(session, results, debug)
-        self.headless = headless
         self.timeout_ms = timeout_ms
 
     def run(self, target: str, **kwargs) -> None:
@@ -1058,7 +1053,7 @@ class PostMessageInterceptionProber(BaseScanner):
 
     async def _async_run(self, endpoints: List[str]) -> None:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=self.headless)
+            browser = await pw.chromium.launch(headless=True)
             context = await browser.new_context()
             # Both scripts: monkey-patch sinks + postMessage interception
             await context.add_init_script(script=_MONKEY_PATCH_JS)
