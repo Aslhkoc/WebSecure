@@ -17,6 +17,17 @@ from urllib.parse import urljoin, urlparse
 from websecure.core.reporting import add_result
 from websecure.core.concurrency import ContextThreadPoolExecutor
 
+
+def redact_secret(value: str) -> str:
+    """Rapora yazılacak sır değerinin maskelenmiş hali (tek kaynak: js_analyzer + passive_recon)."""
+    value = value or ""
+    return value[:6] + "****" + value[-2:] if len(value) > 10 else "****"
+
+
+def secret_finding_type(secret_type: str) -> str:
+    """Gömülü sır bulgusunun KANONİK türü — iki tarayıcı aynı sırrı tek bulguya çöker."""
+    return f"Hardcoded Secret: {secret_type}"
+
 logger = logging.getLogger(__name__)
 
 
@@ -105,6 +116,35 @@ _RE_TEMPLATE_EXPR = re.compile(r"\$\{[^}`]{1,60}\}")
 _RE_RELATIVE_QUERY = re.compile(
     r"""["'`]\./([A-Za-z0-9_\-][A-Za-z0-9_\-/\.]{1,80}\?[A-Za-z0-9_\-]+=[^"'`\s<>]{1,200})["'`]"""
 )
+
+# Client-side router navigations that carry query parameters (SPA DOM sources):
+#   let i={queryParams:{q:t}}; … this.router.navigate([`/search`],i)
+# The page /#/search?q= exists only inside the bundle — no link, no form — so the
+# DOM XSS scanner never received it (O7b: Juice Shop search DOM XSS was missed).
+# A queryParams key is paired with the NEAREST route literal (window below).
+_RE_ROUTER_NAV = re.compile(
+    r"""(?:\.navigate(?:ByUrl)?|router\.push|history\.push)\(\s*\[?\s*["'`](/[A-Za-z0-9_\-/]{1,60})["'`]"""
+)
+_RE_QUERY_PARAMS = re.compile(r"""queryParams\s*:\s*\{\s*["']?([A-Za-z_$][\w$]{0,40})["']?\s*:""")
+_RE_HASH_ROUTING = re.compile(r"useHash\s*:\s*(?:!0|true)|createWebHashHistory|HashRouter|HashLocationStrategy")
+_ROUTE_PARAM_WINDOW = 300
+
+
+def client_route_urls(content: str) -> Set[str]:
+    """Bundle'daki istemci rotası + sorgu parametresi çiftleri → "/#/route?k=1" (hash
+    yönlendirmeli SPA) ya da "/route?k=1". Rota bulunamayan queryParams atlanır."""
+    routes = [(m.start(), m.group(1)) for m in _RE_ROUTER_NAV.finditer(content or "")]
+    if not routes:
+        return set()
+    prefix = "/#" if _RE_HASH_ROUTING.search(content) else ""
+    out: Set[str] = set()
+    for m in _RE_QUERY_PARAMS.finditer(content):
+        pos, key = m.start(), m.group(1)
+        dist, route = min((abs(rp - pos), r) for rp, r in routes)
+        if dist <= _ROUTE_PARAM_WINDOW:
+            out.add(f"{prefix}{route}?{key}=1")
+    return out
+
 
 # Endpoint strings that are never server-side attack surface.
 _STATIC_SUFFIXES = (
@@ -256,13 +296,16 @@ class JSAnalyzer:
             if not isinstance(f, dict) or f.get("type") != "JS Endpoint Discovered":
                 continue
             ep = str(f.get("parameter") or "").strip()
-            if not ep or ep.startswith("//") or "#" in ep:
+            # "/#/route?k=1" = hash yönlendirmeli SPA'nın istemci rotası (DOM XSS
+            # kaynağı) — diğer "#" içeren dizgiler şablon/çapa kalıntısıdır.
+            _client_route = ep.startswith("/#/")
+            if not ep or ep.startswith("//") or ("#" in ep and not _client_route):
                 continue
             if not (ep.startswith("/") or ep.lower().startswith(("http://", "https://"))):
                 continue
             url = urljoin(base_url, ep)
             path = urlparse(url).path.lower()
-            if path.endswith(_STATIC_SUFFIXES) or path in ("", "/"):
+            if path.endswith(_STATIC_SUFFIXES) or (path in ("", "/") and not _client_route):
                 continue
             try:
                 if not same_site(url, base_url) or is_junk_url(url):
@@ -519,6 +562,8 @@ class JSAnalyzer:
         # 5. `./redirect?to=…` göreli, sorgulu bağlantılar
         for m in _RE_RELATIVE_QUERY.finditer(content):
             endpoints.add("/" + m.group(1))
+        # 6. İstemci rotası + queryParams (SPA DOM kaynakları: /#/search?q=)
+        endpoints.update(client_route_urls(content))
 
         for ep in endpoints:
             findings.append({
@@ -544,7 +589,7 @@ class JSAnalyzer:
                     unique = len(set(value))
                     if unique < 4:  # "AAAAAAAAAAAAAAAA" gibi placeholder -> atla
                         continue
-                redacted = value[:6] + "****" + value[-2:] if len(value) > 10 else "****"
+                redacted = redact_secret(value)
                 _sev = "Critical" if secret_type in (
                     "AWS Access Key", "AWS Secret Key", "Private Key",
                     "Database URL", "Stripe Key",
@@ -591,7 +636,7 @@ class JSAnalyzer:
                         )
                     _locked = True
                 findings.append({
-                    "type": f"Hardcoded Secret: {secret_type}",
+                    "type": secret_finding_type(secret_type),
                     "severity": _sev,
                     "url": js_url,
                     "parameter": secret_type,

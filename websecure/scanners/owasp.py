@@ -116,6 +116,7 @@ def check_broken_access_control(url: str, results: Dict, session, debug: bool = 
         "/.git/HEAD",
         "/server-status",
         "/actuator",
+        "/metrics",
         "/.env",
         "/.DS_Store",
         "/.well-known/security.txt",
@@ -167,6 +168,16 @@ def check_broken_access_control(url: str, results: Dict, session, debug: bool = 
         # kelimesi herhangi bir HTML sayfasında geçebilir.
         if path == "/actuator" and code == 200 and "json" in ctype and '"_links"' in body:
             items.append({"issue": "Spring Actuator yüzeyi", "path": path, "status": code, "severity": "Medium"})
+            vulns += 1
+            continue
+
+        # Prometheus metrik uç noktası: exposition biçimi "# HELP x …" + "# TYPE x …"
+        # satırları şart (SPA kabuğu / HTML hata sayfası bu imzayı taşımaz). Süreç,
+        # bellek, istek ve iş metrikleri kimliksiz okunur (O7b: juice /metrics kaçtı).
+        if (path == "/metrics" and code == 200 and "html" not in ctype
+                and re.search(r"(?m)^# HELP \w+", body) and re.search(r"(?m)^# TYPE \w+ ", body)):
+            items.append({"type": "Exposed Metrics Endpoint", "issue": "Prometheus metrikleri kimliksiz açık",
+                          "path": path, "url": u, "status": code, "severity": "Low"})
             vulns += 1
             continue
 

@@ -7,7 +7,7 @@ import ssl
 import subprocess
 import time
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from websecure.scanners.base import BaseScanner
@@ -1006,6 +1006,31 @@ class HSTSMissingProber(BaseScanner):
 
         return findings
 
+    def _redirect_missing_severity(self, host: str) -> Tuple[str, str]:
+        """Eksik HTTP→HTTPS yönlendirmesinin bağlama göre önemi.
+
+        Eskiden her durumda High'dı (O7b: http://localhost Juice'ta şişkin High):
+          * loopback/özel ağ hedefi → Info (ağ-içi saldırgan konumu yok; lab/iç uygulama),
+          * host HTTPS hiç sunmuyorsa → Medium (asıl sorun düz-metin servis; yönlendirecek yer yok),
+          * HTTPS var ama HTTP yükseltilmiyor → Medium (SSL-strip; HSTS bulgusuyla birlikte okunur).
+        """
+        try:
+            from websecure.core.egress import is_local_host
+            if is_local_host(host):
+                return "Info", "Target is a loopback/private-network host; transport downgrade risk is limited to the local network."
+        except Exception as exc:
+            _deep_logger.debug("[HSTS] local-host check failed: %s", exc)
+        if not self._https_offered(host):
+            return "Medium", "The host does not offer HTTPS at all; all traffic is cleartext (CWE-319)."
+        return "Medium", ""
+
+    def _https_offered(self, host: str) -> bool:
+        try:
+            self.session.get(f"https://{host}/", timeout=6, allow_redirects=False, verify=False)
+            return True
+        except Exception:
+            return False
+
     def _check_http_redirect(self, host: str, port: int) -> Optional[Dict]:
         """Check that HTTP redirects to HTTPS."""
         http_url = f"http://{host}" + (f":{port}" if port not in (80, 443) else "")
@@ -1013,14 +1038,16 @@ class HSTSMissingProber(BaseScanner):
             resp = self.session.get(http_url, timeout=8, allow_redirects=False)
             location = resp.headers.get("Location", "")
             if resp.status_code not in (301, 302, 307, 308) or not location.startswith("https://"):
+                severity, note = self._redirect_missing_severity(host)
                 return {
                     "vuln_type": "HTTP to HTTPS Redirect Missing",
                     "url": http_url,
-                    "severity": "High",
+                    "severity": severity,
                     "description": (
                         f"HTTP request to {http_url} does not redirect to HTTPS "
                         f"(status={resp.status_code}, Location={location!r}). "
                         "Users accessing via HTTP are not automatically upgraded."
+                        + (f" {note}" if note else "")
                     ),
                     "evidence": {
                         "status_code": resp.status_code,

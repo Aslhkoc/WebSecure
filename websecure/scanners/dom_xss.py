@@ -12,11 +12,12 @@ Includes:
 """
 from __future__ import annotations
 import asyncio
+import re
 import logging
 import random
 import string
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse, urlencode, parse_qsl
 
 from websecure.core.payloads import get_payloads
@@ -87,23 +88,32 @@ _DOM_PAYLOADS_FALLBACK = [
     "'><img src=x onerror=console.error('DOMXSS_{CANARY}')>",
     "<details open ontoggle=console.error('DOMXSS_{CANARY}')>",
     "<input autofocus onfocus=console.error('DOMXSS_{CANARY}')>",
-    "DOMXSS_{CANARY}",   # For checking reflection without execution context
 ]
 
 
+_RE_DIALOG_CALL = re.compile(r"\b(?:alert|confirm|prompt)\s*(?:\([^()]*\)|`[^`]*`)")
+
+
 def _get_dom_payloads(canary: str) -> List[str]:
-    """Return XSS payloads from the central payload store, with canary injected."""
-    base = list(get_payloads("xss") or [])
-    if not base:
-        base = list(_DOM_PAYLOADS_FALLBACK)
-    # Inject canary marker into each payload where possible
-    result = []
-    for p in base:
+    """Kanaryalı DOM XSS payload'ları: önce yerel kanaryalı set, sonra merkezi depo.
+
+    Tespit YALNIZ kanaryayla olur (console'da ya da DOM'da 'DOMXSS_<canary>'). Eskiden
+    merkezi depo (438 payload, HİÇBİRİ {CANARY} taşımıyor: alert(1)…) dolu olduğu için
+    yerel kanaryalı set hiç kullanılmıyordu → sorgu parametreli DOM XSS HİÇBİR hedefte
+    tespit edilemiyordu (O7b: Juice /#/search?q= çalıştı ama raporlanmadı). Merkezi
+    payload'lardaki alert/confirm/prompt çağrısı kanaryalı console.error ile değiştirilir;
+    çağrı içermeyenler (tespit edilemez) atlanır.
+    """
+    sink = f"console.error('DOMXSS_{canary}')"
+    result: List[str] = [p.replace("{CANARY}", canary) for p in _DOM_PAYLOADS_FALLBACK]
+    for p in get_payloads("xss") or []:
         if "{CANARY}" in p:
             result.append(p.replace("{CANARY}", canary))
-        else:
-            result.append(p)
-    return result
+            continue
+        q = _RE_DIALOG_CALL.sub(sink, p)
+        if q != p:
+            result.append(q)
+    return list(dict.fromkeys(result))
 
 
 def _gen_canary() -> str:
@@ -200,9 +210,47 @@ class DOMXSSScanner(BaseScanner):
                     break
             await browser.close()
 
+    @staticmethod
+    def _fragment_route(parsed) -> Optional[Tuple[str, List[Tuple[str, str]]]]:
+        """Hash yönlendirmeli SPA rotası "#/search?q=1" → ("/search", [("q","1")]).
+
+        Bu parametreler sunucuya hiç gitmez (fragment); istemci yönlendiricisi okur ve
+        DOM'a yazar → DOM XSS'in asıl kaynağı. Eskiden yalnız parsed.query okunuyordu,
+        /#/search?q= "parametresiz" sayılıyordu (O7b: Juice arama DOM XSS'i kaçtı).
+        """
+        frag = parsed.fragment or ""
+        if not frag.startswith("/") or "?" not in frag:
+            return None
+        route, _, fq = frag.partition("?")
+        fparams = parse_qsl(fq, keep_blank_values=True)
+        return (route, fparams) if fparams else None
+
+    def _server_reflects(self, test_url: str, payload: str) -> bool:
+        """Payload sunucunun HAM yanıtında kaçışsız mı? (JS çalışmadan önce)"""
+        if self.session is None:
+            return False
+        try:
+            body = self.session.get(test_url, timeout=10).text or ""
+        except Exception as exc:
+            _logger.debug("[DOMXSSScanner] ham yanıt alınamadı %s: %r", test_url, exc)
+            return False
+        return payload in body
+
+    def _inject(self, parsed, params, param_name: str, payload: str, route: Optional[str]) -> str:
+        new_params = dict(params)
+        new_params[param_name] = payload
+        if route is not None:
+            return urlunparse(parsed._replace(fragment=f"{route}?{urlencode(new_params)}"))
+        return urlunparse(parsed._replace(query=urlencode(new_params)))
+
     async def _scan_url(self, page, url: str):
         parsed = urlparse(url)
         params = parse_qsl(parsed.query)
+        route: Optional[str] = None
+        if not params:
+            _fr = self._fragment_route(parsed)
+            if _fr:
+                route, params = _fr
 
         if not params:
             # No query params — test all alternative DOM sources
@@ -228,22 +276,28 @@ class DOMXSSScanner(BaseScanner):
 
             found = None
             for payload in _diverse:
-                new_params = dict(params)
-                new_params[param_name] = payload
-                new_query = urlencode(new_params)
-                test_url = urlunparse(parsed._replace(query=new_query))
+                test_url = self._inject(parsed, params, param_name, payload, route)
                 found = await self._navigate_and_check(page, test_url, canary, param_name)
                 if found:
                     break
 
+            # Sunucu payload'ı ham HTML'e yansıtıyorsa bu REFLECTED XSS'tir (xss tarayıcısının
+            # sahası) — DOM XSS diye ikinci kez raporlama. Fragment payload'ı sunucuya hiç
+            # gitmediğinden istemci-rotasında bu kontrol gerekmez.
+            if found and route is None and self._server_reflects(test_url, payload):
+                _logger.debug("[DOMXSSScanner] sunucu yansıması (reflected XSS) — DOM değil: %s", url)
+                found = None
+
             if found:
-                _dom_key = (urlparse(url).path, param_name)
+                _dom_key = (urlparse(url).path + (f"#{route}" if route else ""), param_name)
                 if _dom_key not in self._seen_dom_findings:
                     self._seen_dom_findings.add(_dom_key)
                     self._report(url, param_name, payload, found)
 
-        # Also test fragment and postMessage on parametrised pages
-        await self._test_fragment(page, url)
+        # Also test fragment and postMessage on parametrised pages (istemci rotasında
+        # fragment zaten rota — üstüne "#payload" eklemek anlamsız URL üretir)
+        if route is None:
+            await self._test_fragment(page, url)
         await self._test_postmessage(page, url)
 
     async def _test_fragment(self, page, url: str):
@@ -393,14 +447,22 @@ class DOMXSSScanner(BaseScanner):
             if console_hits:
                 return f"JS execution via console: {console_hits[0]}"
 
-            # Check DOM for unescaped canary in dangerous context
+            # Kanarya YÜRÜTÜLEBİLİR bir bağlama enjekte edildi mi? (CSP yürütmeyi
+            # engellese bile sink kanıtı). Yalnız metin olarak görünmesi (escape'li
+            # yansıma, "Sonuçlar: <img…>") DOM XSS DEĞİL — eski innerHTML.includes
+            # kontrolü her kanaryalı payload'da bunu sahte High'a çevirirdi.
             dom_check = await page.evaluate(f"""
                 () => {{
-                    const body = document.body ? document.body.innerHTML : '';
-                    const scripts = Array.from(document.scripts).map(s => s.innerHTML).join(' ');
                     const canary = '{canary}';
-                    if (body.includes(canary)) return 'canary_in_dom';
-                    if (scripts.includes(canary)) return 'canary_in_script';
+                    for (const el of document.querySelectorAll('*')) {{
+                        for (const at of Array.from(el.attributes || [])) {{
+                            const n = at.name.toLowerCase(), v = at.value || '';
+                            if (!v.includes(canary)) continue;
+                            if (n.startsWith('on')) return 'handler_attribute_injected';
+                            if (['href', 'src', 'action', 'formaction'].includes(n)
+                                && /^\\s*javascript:/i.test(v)) return 'javascript_url_injected';
+                        }}
+                    }}
                     return null;
                 }}
             """)
@@ -419,15 +481,19 @@ class DOMXSSScanner(BaseScanner):
             # crawled HTML URL a confirmed DOM XSS (e.g. /_next, /auth/reset-password
             # were both flagged here with identical evidence). It proved nothing
             # about the page's handling. We now only flag a real sink.
+            # postMessage AYRI bir kanarya taşır: URL payload'ının kanaryası sayfada
+            # (escape'li metin olarak bile) zaten görünebilir → aynı kanaryayla
+            # "DOM'a yazıldı" her yansıtan sayfada sahte High olurdu (O7b tur-3 e2e FP).
+            pm_canary = canary + "pm"
             await page.evaluate(f"""
-                () => {{ try {{ window.postMessage('{canary}', '*'); }} catch (e) {{}} }}
+                () => {{ try {{ window.postMessage('{pm_canary}', '*'); }} catch (e) {{}} }}
             """)
             await page.wait_for_timeout(400)
-            if console_hits:
-                return f"postMessage -> JS execution: {console_hits[0]}"
+            if any(pm_canary in h for h in console_hits):
+                return f"postMessage -> JS execution: {console_hits[-1]}"
             post_dom = await page.evaluate(f"""
                 () => {{
-                    const canary = '{canary}';
+                    const canary = '{pm_canary}';
                     const body = document.body ? document.body.innerHTML : '';
                     // HIT only if the page's handler wrote our canary INTO the DOM
                     // (innerHTML sink) — i.e. a real, attacker-controllable sink.

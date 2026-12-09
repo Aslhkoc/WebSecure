@@ -138,9 +138,18 @@ try:
     # yoksa juice-shop Google-OAuth-client-ID gibi public tanımlayıcılar burada sahte
     # High çıkar (severity-inflation FP).
     from websecure.scanners.js_analyzer import _PUBLIC_CLIENT_SECRET_TYPES
+    from websecure.scanners.js_analyzer import redact_secret as _redact_secret
+    from websecure.scanners.js_analyzer import secret_finding_type as _secret_finding_type
 except Exception:  # pragma: no cover - defensive
     _JS_SECRET_PATTERNS = None
     _PUBLIC_CLIENT_SECRET_TYPES = frozenset()
+
+    def _redact_secret(value: str) -> str:
+        value = value or ""
+        return value[:6] + "****" + value[-2:] if len(value) > 10 else "****"
+
+    def _secret_finding_type(secret_type: str) -> str:
+        return f"Hardcoded Secret: {secret_type}"
 
 
 class PassiveJSScanner(BaseScanner):
@@ -181,6 +190,23 @@ class PassiveJSScanner(BaseScanner):
                 logger.debug(f"Error fetching JS {url}: {e}")
         return findings
 
+    def _secret_finding(self, url: str, name: str, secret: str, *, severity: str,
+                        severity_locked: bool = False) -> Dict[str, Any]:
+        """js_analyzer ile AYNI tür/parametre/maskeleme → rapor tekilleştirmesi aynı sırrı
+        tek bulguya çöker (O7b: "JS Secret Exposure" + "Hardcoded Secret" çift bulgu) ve ham
+        sır değeri rapora yazılmaz (eskiden evidence.snippet maskesizdi)."""
+        redacted = _redact_secret(secret)
+        return self.create_finding(
+            type=_secret_finding_type(name),
+            url=url,
+            severity=severity,
+            details=f"Potential {name} in JS. Value (redacted): {redacted}",
+            evidence={"redacted_value": redacted, "location": url},
+            parameter=name,
+            severity_locked=severity_locked,
+            source="passive_recon",
+        )
+
     def _analyze_content(self, url: str, content: str) -> List[Dict]:
         results = []
         # Secret Scan — güçlü js_analyzer pattern havuzunu (tek kaynak) kullan; capture-group
@@ -192,12 +218,9 @@ class PassiveJSScanner(BaseScanner):
                     if not self._is_false_positive(secret):
                         # Public-by-design tanımlayıcılar Low (js_analyzer ile tutarlı)
                         _is_public = name in _PUBLIC_CLIENT_SECRET_TYPES
-                        results.append(self.create_finding(
-                            type=f"JS Secret Exposure ({name})",
-                            url=url,
+                        results.append(self._secret_finding(
+                            url, name, secret,
                             severity="Low" if _is_public else "High",
-                            details=f"Found potential {name}: {secret[:10]}...",
-                            evidence={"snippet": secret},
                             severity_locked=_is_public,
                         ))
         else:
@@ -205,13 +228,7 @@ class PassiveJSScanner(BaseScanner):
                 for match in re.finditer(pattern, content):
                     secret = match.group(0)
                     if not self._is_false_positive(secret):
-                        results.append(self.create_finding(
-                            type=f"JS Secret Exposure ({name})",
-                            url=url,
-                            severity="High",
-                            details=f"Found potential {name}: {secret[:10]}...",
-                            evidence={"snippet": secret}
-                        ))
+                        results.append(self._secret_finding(url, name, secret, severity="High"))
         
         # Endpoint Scan
         endpoints = self._find_endpoints(content)

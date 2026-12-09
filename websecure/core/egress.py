@@ -47,6 +47,11 @@ def _ws_is_local_host(host) -> bool:
         return False
 
 
+def is_local_host(host) -> bool:
+    """Genel API: localhost / loopback / özel (RFC1918) / link-local mi?"""
+    return _ws_is_local_host(host)
+
+
 def enable_global_tor_socket(host: str = "127.0.0.1", port: int = 9050) -> bool:
     """
     Route ALL process sockets through Tor (raw TLS sockets included) with remote

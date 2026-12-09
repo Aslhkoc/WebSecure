@@ -583,13 +583,25 @@ class APIVersionScanner:
     def scan(self, base_url: str, session: Any, timeout: int = 5) -> List[EndpointMeta]:
         base = base_url.rstrip("/")
         found: List[EndpointMeta] = []
+        # Varlık = "yok" sayfasından farklı yanıt (zorunlu kalıp). Eskiden ham
+        # status_code != 404 idi → catch-all/SPA'da (Juice: /api/* 500 "Unexpected
+        # path", diğer her yol 200 kabuk) 225 tahminin tamamı "keşfedilmiş uç" sayılıp
+        # ssrf_xxe/nosqli gibi fazlara saldırı hedefi olarak gidiyordu (O7b).
+        try:
+            from websecure.core.fp_reducer import SoftNotFoundBaseline
+            nf = SoftNotFoundBaseline.for_target(session, base + "/")
+        except Exception as exc:
+            _logger.debug("[APIVersionScanner] not-found baseline yok: %r", exc)
+            nf = None
 
         for prefix in self._PREFIXES:
             for ep in self._ENDPOINTS:
                 url = base + prefix + ep
                 try:
                     r = session.get(url, timeout=timeout, allow_redirects=False)
-                    if r.status_code not in (404, 410):
+                    exists = (nf.is_genuine_hit(r) if nf is not None
+                              else r.status_code not in (404, 410))
+                    if exists:
                         found.append(EndpointMeta(
                             url=url,
                             method="GET",
