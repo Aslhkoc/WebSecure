@@ -49,8 +49,38 @@ _SYSTEM_BUCKETS: frozenset = frozenset({
 _NON_VULN_SEVS: frozenset = frozenset({"info", "informational", "note", "notice", "debug"})
 
 _SEV_ORDER = ("critical", "high", "medium", "low")
-_SEV_STYLE = {"critical": "bold white on red", "high": "bold red", "medium": "yellow", "low": "cyan"}
 _SEV_LABEL = {"critical": "KRİTİK", "high": "YÜKSEK", "medium": "ORTA", "low": "DÜŞÜK"}
+
+
+class _Theme:
+    """Panel renk paleti — tek kaynak (terminal truecolor; 256 renge rich düşürür).
+
+    Siber/SOC konsolu: kırmızı = saldırı & kritik, mavi = çerçeve & bilgi,
+    yeşil = başarı & ilerleme, kehribar = uyarı. Gri tonlar etiketler için.
+    """
+    RED = "#ff2a4f"
+    RED_SOFT = "#ff6b85"
+    BLUE = "#1fa3ff"
+    CYAN = "#3fe0ff"
+    GREEN = "#2bff88"
+    AMBER = "#ffb020"
+    TEXT = "#c8d3de"
+    BRIGHT = "#eef5fb"
+    LABEL = "#6b7c8f"
+    FAINT = "#3b4857"
+    INK = "#0a0e13"
+
+    SEV = {
+        "critical": f"bold {INK} on {RED}",
+        "high": f"bold {RED}",
+        "medium": f"bold {AMBER}",
+        "low": f"{BLUE}",
+    }
+    METHOD = {"GET": BLUE, "POST": RED_SOFT, "PUT": AMBER, "PATCH": AMBER, "DELETE": RED}
+
+
+_SEV_STYLE = _Theme.SEV
+_SPIN = "▖▘▝▗"
 
 
 def _sev_key(sev: str) -> str:
@@ -68,6 +98,15 @@ def _sev_key(sev: str) -> str:
 def _short(text: str, n: int) -> str:
     text = str(text or "")
     return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _printable(text: Any, limit: int = 240) -> str:
+    """Payload'u tek satırlık, kontrol karakteri içermeyen metne çevirir
+    (\\n, \\r, \\t görünür kaçışa dönüşür; panel satırı bozulmaz)."""
+    s = str(text or "")
+    s = s.replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+    s = "".join(ch if ch.isprintable() else f"\\x{ord(ch):02x}" for ch in s)
+    return _short(s, limit)
 
 
 def _path_of(url: str) -> str:
@@ -237,6 +276,7 @@ class PanelView(MonitorView):
     _RATE_WINDOW_S = 10.0
     _MAX_FINDINGS_SHOWN = 6
     _MAX_DONE_SHOWN = 4
+    _MAX_FEED_SHOWN = 8          # canlı akışta görünen son deneme sayısı (sabit; birikmez)
 
     def __init__(self, console: Any, log_path: Optional[Path]) -> None:
         self._console = console
@@ -249,6 +289,9 @@ class PanelView(MonitorView):
         self._finding_index: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
         self._sev_counts: Dict[str, int] = {k: 0 for k in _SEV_ORDER}
         self._events: Deque[str] = deque(maxlen=1)
+        # Son denemeler (eski görünür-Chrome'un yerini alan canlı akış). Halka tampon:
+        # bellek ve ekran boyu sabit; tam geçmiş istek günlüğü dosyasındadır.
+        self._feed: Deque[Dict[str, Any]] = deque(maxlen=self._MAX_FEED_SHOWN)
         self._req_times: Deque[float] = deque()
         self._requests = 0
         self._blocked = 0
@@ -338,11 +381,19 @@ class PanelView(MonitorView):
             while self._req_times and now - self._req_times[0] > self._RATE_WINDOW_S:
                 self._req_times.popleft()
             doing = f"{method} {_path_of(url)}" + (f"  ({param})" if param else "")
+            tried = _printable(payload) if payload else ""
             st = self._running.get(phase or "")
+            if st is None and len(self._running) == 1:   # faz adı eşleşmezse tek çalışan faza yaz
+                st = next(iter(self._running.values()))
             if st is not None:
                 st["last"] = doing
-            elif len(self._running) == 1:            # faz adı eşleşmezse tek çalışan faza yaz
-                next(iter(self._running.values()))["last"] = doing
+                st["payload"] = tried
+            self._feed.append({
+                "ts": time.strftime("%H:%M:%S"), "n": n,
+                "phase": st["title"] if st is not None else (phase or "-"),
+                "method": (method or "").upper(), "path": _path_of(url),
+                "param": _printable(param, 40) if param else "", "payload": tried,
+            })
             if self._log_fh is not None:
                 try:
                     self._log_fh.write(line + "\n")
@@ -385,12 +436,15 @@ class PanelView(MonitorView):
 
     # -- çizim ---------------------------------------------------------------
     def _render(self) -> Any:
+        from rich import box
         from rich.console import Group
         from rich.panel import Panel
         from rich.progress_bar import ProgressBar
+        from rich.rule import Rule
         from rich.table import Table
         from rich.text import Text
 
+        T = _Theme
         with self._lock:
             info = self._info
             elapsed = time.monotonic() - self._t0
@@ -399,6 +453,7 @@ class PanelView(MonitorView):
             all_findings = list(self._findings)
             counts = dict(self._sev_counts)
             events = list(self._events)
+            feed = list(self._feed)
             reqs, blocked = self._requests, self._blocked
             now = time.monotonic()            # istek gelmese de pencere kaysın (hız 0'a insin)
             while self._req_times and now - self._req_times[0] > self._RATE_WINDOW_S:
@@ -409,123 +464,181 @@ class PanelView(MonitorView):
         n_done = len(done)
 
         # Panel terminal yüksekliğini AŞMAMALI: aşarsa rich her yenilemede kareyi
-        # kaydırıp alt alta yığar. Sabit satırlar (çerçeve+başlık+çubuk+boşluklar+
-        # sayaç+olay ≈ 11) düşülür; kalan yer çalışan > bulgu > biten fazlara bölünür.
+        # kaydırıp alt alta yığar. Sabit satırlar: çerçeve 2 + başlık + çubuk +
+        # 3 bölüm çizgisi + sayaç satırı = 8 (+ olay). Kalan yer bölümlere bölünür;
+        # boş bölüm de yer tutucu satırıyla 1 satır yer.
         try:
             height = int(self._console.size.height)
         except (AttributeError, TypeError, ValueError):
             height = 40
-        room = max(height - 11 - len(events), 3)
-        running = running[:max(1, room // 2)]
-        room -= len(running)
-        n_find = min(self._MAX_FINDINGS_SHOWN, max(1, room // 2))
+        room = max(height - 8 - len(events), 4)
+        running = running[:max(1, room // 3)]
+        room -= max(len(running), 1)
+        n_find = min(self._MAX_FINDINGS_SHOWN, max(1, room // 3))
         findings = all_findings[-n_find:]
-        room -= max(len(findings), 1)
-        done_shown = done[-max(0, min(self._MAX_DONE_SHOWN, room)):] if room > 0 else []
+        room -= max(len(findings), 1) + (1 if len(all_findings) > len(findings) else 0)
+        feed = feed[-max(1, min(self._MAX_FEED_SHOWN, room - 1)):] if room > 1 else feed[-1:]
+        room -= max(len(feed), 1)
+        done_shown = done[-min(self._MAX_DONE_SHOWN, room):] if room > 0 else []
 
-        head = Text()
-        head.append("Hedef ", style="dim").append(_short(info.target, 60), style="bold")
-        head.append("   Süre ", style="dim").append(_fmt_dur(elapsed), style="bold")
+        def section(title: str, extra: Optional[Text] = None) -> Rule:
+            t = Text(f" {title} ", style=f"bold {T.BLUE}")
+            if extra is not None:
+                t.append_text(extra)
+            return Rule(t, align="left", style=T.FAINT, characters="─")
+
+        def kv(text: Text, label: str, value: str, style: str) -> None:
+            text.append(f"{label} ", style=T.LABEL).append(value, style=style).append("   ")
+
+        # -- başlık ------------------------------------------------------------
+        head = Text(no_wrap=True, overflow="ellipsis")
+        kv(head, "HEDEF", _short(info.target, 56), f"bold {T.BRIGHT}")
+        kv(head, "SÜRE", _fmt_dur(elapsed), f"bold {T.CYAN}")
         if info.profile:
-            head.append("   Profil ", style="dim").append(info.profile)
+            kv(head, "PROFİL", info.profile.upper(), f"bold {T.BLUE}")
         if info.authenticated is not None:
-            head.append("   Kimlik ", style="dim").append(
-                "giriş yapıldı" if info.authenticated else "giriş yok",
-                style="green" if info.authenticated else "dim")
-        head.append("   Tor ", style="dim").append("açık" if info.tor else "kapalı",
-                                                   style="magenta" if info.tor else "dim")
+            kv(head, "OTURUM", "AÇIK" if info.authenticated else "YOK",
+               f"bold {T.GREEN}" if info.authenticated else T.LABEL)
+        kv(head, "TOR", "● AKTİF" if info.tor else "○ KAPALI",
+           f"bold {T.GREEN}" if info.tor else T.LABEL)
 
         bar = Table.grid(expand=True, padding=(0, 1))
         bar.add_column(ratio=1)
         bar.add_column(no_wrap=True)
-        bar.add_row(ProgressBar(total=total, completed=n_done),
-                    Text(f"{n_done}/{total} faz  %{int(100 * n_done / total)}", style="bold"))
+        bar.add_row(
+            ProgressBar(total=total, completed=n_done, style=T.FAINT,
+                        complete_style=T.GREEN, finished_style=T.GREEN),
+            Text(f"{n_done:02d}/{total:02d} FAZ ", style=f"bold {T.GREEN}")
+            .append(f"{int(100 * n_done / total):3d}%", style=f"bold {T.BRIGHT}"))
 
+        # -- modüller (çalışan + biten) ---------------------------------------
+        spin = _SPIN[int(now * 4) % len(_SPIN)]
         work = Table.grid(expand=True, padding=(0, 1))
-        work.add_column(no_wrap=True, width=2)
-        work.add_column(no_wrap=True, max_width=34)
-        work.add_column(no_wrap=True, width=6, justify="right")
+        work.add_column(no_wrap=True, width=1)
+        work.add_column(no_wrap=True, max_width=26)
+        work.add_column(no_wrap=True, width=7, justify="right")
         work.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
         for _pid, st in running:
-            work.add_row(Text("⟳", style="cyan"), Text(_short(st["title"], 34), style="bold cyan"),
-                         Text(_fmt_dur(time.monotonic() - st["t0"]), style="dim"),
-                         Text(st["last"] or "hazırlanıyor…", style="white" if st["last"] else "dim"))
+            doing = Text(st["last"] or "hazırlanıyor", style=T.TEXT if st["last"] else T.LABEL)
+            if st.get("payload"):
+                doing.append("  ⇢ ", style=T.LABEL).append(st["payload"], style=T.RED_SOFT)
+            work.add_row(Text(spin, style=f"bold {T.CYAN}"),
+                         Text(_short(st["title"], 26), style=f"bold {T.BRIGHT}"),
+                         Text(_fmt_dur(now - st["t0"]), style=T.CYAN), doing)
         for title, status, dur in done_shown[::-1]:
             ok = status == "ok"
-            work.add_row(Text("✓" if ok else "⏱", style="green" if ok else "yellow"),
-                         Text(_short(title, 34), style="dim"), Text(_fmt_dur(dur), style="dim"),
-                         Text("" if ok else "süre doldu — atlandı", style="yellow"))
-        if not running and not done:
-            work.add_row("", Text("faz bekleniyor…", style="dim"), "", "")
+            work.add_row(Text("■" if ok else "×", style=T.GREEN if ok else T.AMBER),
+                         Text(_short(title, 26), style=T.LABEL), Text(_fmt_dur(dur), style=T.FAINT),
+                         Text("tamam" if ok else "süre doldu — atlandı",
+                              style=T.FAINT if ok else T.AMBER))
+        if not running and not done_shown:
+            work.add_row("", Text("faz bekleniyor", style=T.LABEL), "", "")
 
-        sev_line = Text("Bulgular  ", style="bold")
+        # -- canlı akış: son denemeler (yöntem, yol, parametre = payload) -----
+        flow = Table.grid(expand=True, padding=(0, 1))
+        flow.add_column(no_wrap=True, width=8)
+        flow.add_column(no_wrap=True, width=7, justify="right")
+        flow.add_column(no_wrap=True, max_width=14)
+        flow.add_column(no_wrap=True, width=6)
+        flow.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        for r in feed[::-1]:
+            what = Text(r["path"], style=T.TEXT)
+            if r["param"]:
+                what.append("  ").append(r["param"], style=f"bold {T.CYAN}")
+                if r["payload"]:
+                    what.append(" = ", style=T.LABEL).append(r["payload"], style=T.RED_SOFT)
+            elif r["payload"]:
+                what.append("  ⇢ ", style=T.LABEL).append(r["payload"], style=T.RED_SOFT)
+            flow.add_row(Text(r["ts"], style=T.FAINT), Text(f"#{r['n']}", style=T.LABEL),
+                         Text(_short(r["phase"], 14), style=T.BLUE),
+                         Text(r["method"], style=f"bold {T.METHOD.get(r['method'], T.TEXT)}"), what)
+        if not feed:
+            flow.add_row("", "", "", "", Text("henüz istek yok", style=T.LABEL))
+
+        # -- bulgular -----------------------------------------------------------
+        sev_line = Text()
         for k in _SEV_ORDER:
-            sev_line.append(f" {_SEV_LABEL[k]} {counts[k]} ", style=_SEV_STYLE[k] if counts[k] else "dim")
+            sev_line.append(f" {_SEV_LABEL[k]} {counts[k]} ", style=_SEV_STYLE[k] if counts[k] else T.FAINT)
             sev_line.append(" ")
         ftab = Table.grid(expand=True, padding=(0, 1))
-        ftab.add_column(no_wrap=True, width=6)
+        ftab.add_column(no_wrap=True, width=8)
         ftab.add_column(no_wrap=True, width=8)
         ftab.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
         for f in findings[::-1]:
-            where = f["where"] + (f"  ({f['param']})" if f["param"] else "")
-            line = Text(f"{f['type']}  ", style="bold").append(where, style="dim")
+            line = Text(f["type"], style=f"bold {T.BRIGHT}").append("  ").append(f["where"], style=T.TEXT)
+            if f["param"]:
+                line.append("  ").append(f["param"], style=T.CYAN)
             if f["count"] > 1:
-                line.append(f"  ×{f['count']}", style="dim")
-            ftab.add_row(Text(_fmt_dur(f["t"]), style="dim"),
+                line.append(f"  ×{f['count']}", style=T.LABEL)
+            ftab.add_row(Text(f"T+{_fmt_dur(f['t'])}", style=T.FAINT),
                          Text(_SEV_LABEL[f["sev"]], style=_SEV_STYLE[f["sev"]]), line)
         if len(all_findings) > len(findings):
-            ftab.add_row("", "", Text(f"… ve {len(all_findings) - len(findings)} bulgu daha (sonda listelenir)",
-                                      style="dim"))
+            ftab.add_row("", "", Text(f"+{len(all_findings) - len(findings)} bulgu daha — sonda tam liste",
+                                      style=T.LABEL))
         if not findings:
-            ftab.add_row("", "", Text("henüz bulgu yok", style="dim"))
+            ftab.add_row("", "", Text("henüz bulgu yok", style=T.LABEL))
 
-        stats = Text()
-        stats.append("İstek ", style="dim").append(f"{reqs:,}".replace(",", "."), style="bold")
-        stats.append("   Hız ", style="dim").append(f"{rate:.0f}/sn", style="bold")
-        stats.append("   Engellenen ", style="dim").append(str(blocked), style="yellow" if blocked else "dim")
+        # -- sayaçlar ----------------------------------------------------------
+        stats = Text(no_wrap=True, overflow="ellipsis")
+        kv(stats, "İSTEK", f"{reqs:,}".replace(",", "."), f"bold {T.BRIGHT}")
+        kv(stats, "HIZ", f"{rate:.0f}/sn", f"bold {T.GREEN}")
+        kv(stats, "ENGEL", str(blocked), f"bold {T.RED}" if blocked else T.LABEL)
         if self._log_path is not None:
-            stats.append("   Günlük ", style="dim").append(self._log_path.name, style="dim italic")
+            kv(stats, "GÜNLÜK", self._log_path.name, T.LABEL)
 
-        parts: List[Any] = [head, bar, Text(""), work, Text(""), sev_line, ftab, Text(""), stats]
+        parts: List[Any] = [
+            head, bar,
+            section("MODÜLLER"), work,
+            section("CANLI AKIŞ", Text("son denemeler", style=T.LABEL)), flow,
+            section("BULGULAR", sev_line), ftab,
+            stats,
+        ]
         for e in events:
-            parts.append(Text(e, style="yellow"))
-        return Panel(Group(*parts), title="[bold]WebSecure[/bold] — tarama sürüyor",
-                     title_align="left", border_style="cyan", padding=(0, 1))
+            parts.append(Text(f"» {e}", style=T.AMBER, no_wrap=True, overflow="ellipsis"))
+        title = Text("▍WEBSECURE ", style=f"bold {T.RED}").append("// canlı operasyon ", style=T.LABEL)
+        return Panel(Group(*parts), title=title, title_align="left", box=box.SQUARE,
+                     border_style=T.BLUE, padding=(0, 1))
 
     def _print_final(self, totals: Dict[str, int]) -> None:
+        from rich import box
+        from rich.console import Group
         from rich.panel import Panel
         from rich.table import Table
         from rich.text import Text
 
+        T = _Theme
         with self._lock:
             findings = list(self._findings)
             counts = dict(self._sev_counts)
             skipped = [t for t, s, _ in self._done if s != "ok"]
             elapsed = time.monotonic() - self._t0
         tab = Table(expand=True, show_edge=False, box=None, padding=(0, 1))
-        tab.add_column("Önem", no_wrap=True, width=8)
-        tab.add_column("Bulgu", ratio=1, overflow="fold")
+        tab.add_column("ÖNEM", no_wrap=True, width=8, header_style=f"bold {T.LABEL}")
+        tab.add_column("BULGU", ratio=1, overflow="fold", header_style=f"bold {T.LABEL}")
         order = {k: i for i, k in enumerate(_SEV_ORDER)}
         for f in sorted(findings, key=lambda r: order[r["sev"]]):
-            where = f["where"] + (f"  ({f['param']})" if f["param"] else "")
-            line = Text(f"{f['type']}  ", style="bold").append(where, style="dim")
+            line = Text(f["type"], style=f"bold {T.BRIGHT}").append("  ").append(f["where"], style=T.TEXT)
+            if f["param"]:
+                line.append("  ").append(f["param"], style=T.CYAN)
             if f.get("count", 1) > 1:
-                line.append(f"  ×{f['count']}", style="dim")
+                line.append(f"  ×{f['count']}", style=T.LABEL)
             tab.add_row(Text(_SEV_LABEL[f["sev"]], style=_SEV_STYLE[f["sev"]]), line)
         summary = Text()
-        summary.append(f"Süre {_fmt_dur(elapsed)}   İstek {totals['requests']}   ", style="bold")
+        summary.append("SÜRE ", style=T.LABEL).append(_fmt_dur(elapsed), style=f"bold {T.CYAN}")
+        summary.append("   İSTEK ", style=T.LABEL).append(str(totals["requests"]), style=f"bold {T.BRIGHT}")
+        summary.append("   ")
         for k in _SEV_ORDER:
-            summary.append(f" {_SEV_LABEL[k]} {counts[k]} ", style=_SEV_STYLE[k] if counts[k] else "dim")
+            summary.append(f" {_SEV_LABEL[k]} {counts[k]} ", style=_SEV_STYLE[k] if counts[k] else T.FAINT)
             summary.append(" ")
         body: List[Any] = [summary, Text("")]
-        body.append(tab if findings else Text("Açık bulunmadı.", style="green"))
+        body.append(tab if findings else Text("Açık bulunmadı.", style=f"bold {T.GREEN}"))
         if skipped:
-            body.append(Text(f"\nSüresi dolup atlanan faz: {', '.join(skipped)}", style="yellow"))
+            body.append(Text(f"\nSüresi dolup atlanan faz: {', '.join(skipped)}", style=T.AMBER))
         if self._log_path is not None:
-            body.append(Text(f"\nİstek günlüğü: {self._log_path}", style="dim"))
-        from rich.console import Group
-        self._console.print(Panel(Group(*body), title="[bold]WebSecure[/bold] — tarama bitti",
-                                  title_align="left", border_style="green", padding=(0, 1)))
+            body.append(Text("\nİstek günlüğü ", style=T.LABEL).append(str(self._log_path), style=T.TEXT))
+        title = Text("▍WEBSECURE ", style=f"bold {T.RED}").append("// operasyon tamamlandı ", style=T.LABEL)
+        self._console.print(Panel(Group(*body), title=title, title_align="left", box=box.SQUARE,
+                                  border_style=T.GREEN, padding=(0, 1)))
 
 
 # ---------------------------------------------------------------------------
