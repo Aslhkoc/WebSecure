@@ -101,9 +101,6 @@
         "profile": {
           "type": "string"
         },
-        "exit_on_violation": {
-          "type": "boolean"
-        },
         "fail_on": {
           "type": "object",
           "additionalProperties": true,
@@ -150,10 +147,6 @@
       "type": "object",
       "additionalProperties": true
     },
-    "crawler": {
-      "type": "object",
-      "additionalProperties": true
-    },
     "crawl": {
       "type": "object",
       "additionalProperties": true
@@ -167,10 +160,6 @@
       "additionalProperties": true
     },
     "anti_blocking": {
-      "type": "object",
-      "additionalProperties": true
-    },
-    "stealth": {
       "type": "object",
       "additionalProperties": true
     },
@@ -244,10 +233,6 @@
       "type": "object",
       "additionalProperties": true
     },
-    "ssrf_xxe": {
-      "type": "object",
-      "additionalProperties": true
-    },
     "nmap": {
       "type": "object",
       "additionalProperties": true
@@ -292,9 +277,6 @@
         "json": {
           "type": "object",
           "additionalProperties": true
-        },
-        "redact_sensitive": {
-          "type": "boolean"
         },
         "delta": {
           "type": "object",

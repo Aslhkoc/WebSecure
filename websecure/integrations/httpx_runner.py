@@ -173,6 +173,7 @@ class HttpxWrapper(ToolIntegration):
         timeout_s: int = 10,
         follow_redirects: bool = True,
         http2: bool = True,
+        proxy: str = "",
     ) -> None:
         # PATH'ta Python httpx olabilir (Kali/Debian: /usr/bin/httpx = python3-httpx)
         # — Go httpx'i tools/, httpx-toolkit (Kali paketi) ve ~/go/bin'den bul.
@@ -184,6 +185,7 @@ class HttpxWrapper(ToolIntegration):
         self.timeout_s = timeout_s
         self.follow_redirects = follow_redirects
         self.http2 = http2
+        self.proxy = proxy
 
     # ------------------------------------------------------------------ #
     # ToolIntegration arayüzü
@@ -372,6 +374,11 @@ class HttpxWrapper(ToolIntegration):
 
         if self.http2:
             cmd.append("-http2")
+
+        # Tor/proxy: Go ikilisi Python soket yamasının dışında — proxy verilmezse
+        # hedefe GERÇEK IP ile bağlanır.
+        if self.proxy:
+            cmd.extend(["-http-proxy", self.proxy])
 
         if tech_detect:
             cmd.append("-tech-detect")

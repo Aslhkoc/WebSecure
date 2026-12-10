@@ -59,9 +59,6 @@ def _enable_all_modules(cfg: dict) -> None:
     cfg.setdefault("graphql", {})["enabled"] = True
     cfg.setdefault("graphql", {})["deep"] = True
 
-    # Wordlist maksimum
-    cfg.setdefault("wordlists", {})["use_all"] = True
-
     # OAST maksimum enjeksiyon
     cfg.setdefault("oast", {})["max_injections_per_loc"] = 10
 

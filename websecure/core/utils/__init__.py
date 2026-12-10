@@ -42,7 +42,6 @@ from .system import (
 # --- config.py ---
 from .config import (
     load_config,
-    ensure_wordlists,
     get_logging_prefs,
     apply_active_profile,
 )
@@ -70,7 +69,7 @@ __all__ = [
     "setup_logging", "setup_webdriver", "quit_driver", "reap_drivers", "current_identity", "effective_proxy", "_ws_import_any", "_ws_maybe_import_any",
     # config
     "load_config",
-    "ensure_wordlists", "get_logging_prefs", "apply_active_profile",
+    "get_logging_prefs", "apply_active_profile",
     # wordlists
     "collect_all_wordlists", "get_tech_extensions",
 ]

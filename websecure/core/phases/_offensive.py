@@ -30,6 +30,7 @@ from websecure.core.phases._common import (
     _mk_result,
     _opt_import,
     _report_phase_error,
+    _resolve_proxy,
 )
 from websecure.core.phases._policy import (
     _phase_deadline,
@@ -1595,14 +1596,24 @@ def _runner_httpx_probe(ctx) -> None:
     """httpx ile hızlı HTTP prob — teknoloji tespiti, HTTP/2, TLS, status kodu."""
     try:
         from websecure.integrations.httpx_runner import HttpxWrapper
-        wrapper = HttpxWrapper()
+        _hx = ((getattr(ctx, "config", {}) or {}).get("httpx") or {})
+        wrapper = HttpxWrapper(
+            threads=int(_hx.get("threads") or 50),
+            rate_limit=int(_hx.get("rate_limit") or 150),
+            timeout_s=int(_hx.get("timeout") or 10),
+            follow_redirects=bool(_hx.get("follow_redirects", True)),
+            http2=bool(_hx.get("http2", True)),
+            # Tor modunda httpx de Tor'dan çıkmalı (eskiden proxy'siz → gerçek IP).
+            proxy=_resolve_proxy(ctx) or "",
+        )
         if not wrapper.is_available():
             add_result("meta", {"stage": "httpx_probe", "status": "skipped:not-installed"})
             return
         url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
         if not url:
             return
-        result = wrapper.probe_bulk([url], tech_detect=True, tls_probe=True)
+        result = wrapper.probe_bulk([url], tech_detect=bool(_hx.get("tech_detect", True)),
+                                    tls_probe=bool(_hx.get("tls_probe", True)))
         # Teknoloji zenginleştirme: httpx tespitlerini ctx.technologies'e ekle
         all_techs = set(getattr(ctx, "technologies", []) or [])
         for pr_dict in result.extra.get("probe_results", []):
@@ -1639,7 +1650,14 @@ def _runner_dalfox_verify(ctx) -> None:
     """Dalfox ile XSS bulgularını doğrula — yalnızca dalfox kuruluysa çalışır."""
     try:
         from websecure.integrations.dalfox import DalfoxWrapper
-        wrapper = DalfoxWrapper()
+        _dx = ((getattr(ctx, "config", {}) or {}).get("dalfox") or {})
+        wrapper = DalfoxWrapper(
+            timeout_s=int(_dx.get("timeout") or 10),
+            waf_evasion=bool(_dx.get("waf_evasion", True)),
+            delay_ms=int(_dx.get("delay") or 0),
+            # Tor modunda dalfox da Tor'dan çıkmalı (eskiden proxy'siz → gerçek IP).
+            proxy=_resolve_proxy(ctx) or "",
+        )
         if not wrapper.is_available():
             add_result("meta", {"stage": "dalfox_verify", "status": "skipped:not-installed"})
             return

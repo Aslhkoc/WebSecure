@@ -80,6 +80,7 @@ class DalfoxWrapper(ToolIntegration):
         waf_evasion: bool = True,
         output_all: bool = False,
         proxy: str = "",
+        delay_ms: int = 0,
     ) -> None:
         super().__init__(binary_path or "dalfox")
         self.worker_count = worker_count
@@ -88,6 +89,7 @@ class DalfoxWrapper(ToolIntegration):
         self.waf_evasion = waf_evasion
         self.output_all = output_all
         self.proxy = proxy
+        self.delay_ms = max(0, int(delay_ms or 0))
 
     # ------------------------------------------------------------------ #
     # ToolIntegration arayüzü
@@ -320,6 +322,9 @@ class DalfoxWrapper(ToolIntegration):
 
         if self.proxy:
             cmd.extend(["--proxy", self.proxy])
+
+        if self.delay_ms:
+            cmd.extend(["--delay", str(self.delay_ms)])
 
         for h_name, h_val in headers.items():
             cmd.extend(["-H", f"{h_name}: {h_val}"])

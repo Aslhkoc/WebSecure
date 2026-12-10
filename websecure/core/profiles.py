@@ -223,7 +223,6 @@ class AggressiveProfile(ScanProfile):
         cfg.setdefault("waf_bypass", {}).update({
             "enabled": True, "rotate_headers": True, "max_variants_per_payload": 10,
         })
-        cfg.setdefault("wordlists", {})["use_all"] = True
         cfg.setdefault("oast", {})["enabled"] = True
         cfg.setdefault("exploitation", {}).update({
             "enabled": True,
@@ -292,7 +291,6 @@ class StealthProfile(ScanProfile):
             "enabled": True, "rotate_headers": True, "max_variants_per_payload": 10,
             "encoding_variants": True, "case_variants": True, "comment_variants": True,
         })
-        cfg.setdefault("wordlists", {})["use_all"] = True
         cfg.setdefault("oast", {})["enabled"] = True
         cfg.setdefault("exploitation", {}).update({
             "enabled": True,

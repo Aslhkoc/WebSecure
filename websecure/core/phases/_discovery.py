@@ -71,6 +71,10 @@ def _runner_katana(ctx) -> None:
         wrapper.depth = depth
         wrapper.crawl_duration_s = crawl_duration_s
         wrapper.rate_limit = rate_limit
+        # katana -c (eşzamanlı fetcher) / -p (paralel hedef) / -timeout (istek)
+        wrapper.parallelism = int(katana_cfg.get("concurrency") or wrapper.parallelism)
+        wrapper.threads = int(katana_cfg.get("parallelism") or wrapper.threads)
+        wrapper.timeout_s = int(katana_cfg.get("timeout") or wrapper.timeout_s)
         # Proxy'i geç — Tor aktifse gerçek IP sızmasın
         _katana_proxy = _resolve_proxy(ctx)
         result = wrapper.run(url, depth=depth, js_crawl=js_crawl, proxy=_katana_proxy,
@@ -180,6 +184,7 @@ def _runner_browser_crawler(ctx) -> None:
         config = BrowserCrawlConfig(
             max_pages=int(bc_cfg.get("max_pages") or 50),
             timeout_ms=int(bc_cfg.get("timeout_ms") or 15000),
+            wait_after_load_ms=int(bc_cfg.get("wait_after_load_ms") or 1500),
             # Tor/proxy üzerinden geçir ki tarayıcı da gerçek IP'yi gizlesin
             proxy_url=_resolve_proxy(ctx),
         )

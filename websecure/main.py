@@ -44,7 +44,6 @@ from websecure.core.startup import (
 )
 
 
-from websecure.core.utils import ensure_wordlists as _ensure_wl
 import sys as _sys
 import os as _os
 
@@ -655,7 +654,6 @@ def main() -> None:
     except Exception as _fix_e:
         _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
 
-    _ = _ensure_wl(cfg)
     results: dict = {"phase_timings": {}, "sections": []}
 
     # CLI argümanlarını AĞIR startup'tan ÖNCE ayrıştır: argparse `--help`/`-h` (ve

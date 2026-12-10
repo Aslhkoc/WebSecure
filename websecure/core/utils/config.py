@@ -198,37 +198,6 @@ def _apply_defaults(cfg: Dict[str, Any]) -> None:
 
 
 
-def ensure_wordlists(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    wl = cfg.setdefault("wordlists", {})
-    # Use 'root' from config if present, else default to websecure/wordlists
-    base = wl.get("root", "websecure/wordlists")
-    
-    # [FIX] Robust path resolution
-    candidates = [
-        # 1. As explicitly defined (relative to CWD)
-        Path(base).absolute(),
-        # 2. Relative to CWD (if "websecure/wordlists" but CWD is inside "websecure/")
-        Path(base.replace("websecure/", "")).absolute(),  # Try stripping one level
-        # 3. Relative to this file's package (websecure/core/utils/../../wordlists -> websecure/wordlists)
-        Path(__file__).parent.parent.parent / "wordlists" 
-    ]
-
-    final_path = None
-    for cand in candidates:
-        if cand.exists() and cand.is_dir():
-            final_path = cand
-            break
-            
-    if final_path:
-        # Update config with absolute path so other modules find it
-        wl["root"] = str(final_path.resolve())
-        logging.debug(f"[Wordlists] Path resolved to: {wl['root']}")
-    else:
-        # Only warn if it really doesn't exist
-        logging.warning("[Wordlists] Wordlist klasörü bulunamadı. Aranan konumlar: %s", [str(c) for c in candidates])
-        
-    return cfg
-
 def get_logging_prefs(cfg: Mapping[str, Any]) -> Dict[str, Any]:
     return cfg.get("logging", {})
 
