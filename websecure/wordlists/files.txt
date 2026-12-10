@@ -688,3 +688,31 @@ wp-content/debug.log
 logs/laravel.log
 adminer.php
 nginx.conf
+
+# ── SOURCE MAP / MODERN JS DERLEME SIZINTILARI (2026-12-10) ──
+# Açığa çıkan .map dosyaları tam kaynak kodu + sık sık API rota/anahtar sızdırır.
+.map
+app.js.map
+main.js.map
+bundle.js.map
+index.js.map
+vendor.js.map
+runtime.js.map
+polyfills.js.map
+chunk-vendors.js.map
+app.css.map
+main.css.map
+styles.css.map
+static/js/main.js.map
+static/js/bundle.js.map
+assets/index.js.map
+js/app.js.map
+js/main.js.map
+dist/main.js.map
+dist/bundle.js.map
+build/static/js/main.js.map
+_next/static/chunks/main.js.map
+_next/static/chunks/webpack.js.map
+_next/static/chunks/framework.js.map
+.sourcemap
+sourcemap.json
