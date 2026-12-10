@@ -315,10 +315,6 @@ class TechInventory:
             return
         self._items[key] = self._merge(existing, product)
 
-    def add_many(self, products: List[DetectedProduct]) -> None:
-        for p in products or []:
-            self.add(p)
-
     @staticmethod
     def _merge(a: DetectedProduct, b: DetectedProduct) -> DetectedProduct:
         # Decide which carries the stronger identity.
