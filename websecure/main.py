@@ -1263,15 +1263,24 @@ def _cve_year(cve_id):
     return int(m.group(1)) if m else 0
 
 
+_CVE_CONF_RANK = {"confirmed": 3, "firm": 2, "tentative": 1, "potential": 0}
+
+
 def _cve_priority_key(finding):
-    """Sıralama anahtarı (büyük = önce): severity > yenilik(yıl) > CVSS."""
+    """Sıralama anahtarı (büyük = önce): severity > yenilik(yıl) > CVSS > güven.
+
+    Eşleşme güveni (firm > tentative > potential) en küçük tiebreaker: aynı
+    severity/yıl/CVSS'te, kesin eşleşmiş CVE zayıf-tahmin olanın üstünde listelenir.
+    """
     ev = finding.get("evidence") or {}
     try:
         cvss = float(ev.get("cvss")) if ev.get("cvss") is not None else 0.0
     except (TypeError, ValueError):
         cvss = 0.0
+    conf = _CVE_CONF_RANK.get(
+        str(finding.get("confidence") or ev.get("match_confidence") or "").strip().lower(), 1)
     return (_cve_severity_rank(finding.get("severity")),
-            _cve_year(ev.get("cve_id")), cvss)
+            _cve_year(ev.get("cve_id")), cvss, conf)
 
 
 def _correlate_cve(url, results, session, config):
@@ -1334,20 +1343,36 @@ def _correlate_cve(url, results, session, config):
         group = []
         for c in cves:
             total += 1
+            # Faz 4: match_confidence (firm/tentative/potential) raporun confidence'ı
+            # olur — ham 'tentative' yerine. 'potential' = versiyon banner-only/zayıf
+            # tahmin → düşük güven (FP önleme). Tespit menşei (header/nmap/js + port +
+            # ham banner) evidence'a taşınır ki rapor "kaynak" sütununu gösterebilsin.
+            mconf = getattr(c, "match_confidence", "tentative") or "tentative"
+            det_src = getattr(c, "det_source", "") or ""
+            det_port = getattr(c, "det_port", None)
+            src_label = det_src + (f":{det_port}" if det_port else "")
             finding = {
                 "type": "Known Vulnerability (CVE)",
                 "severity": c.severity,
                 "url": url,
                 "parameter": f"{c.product} {c.version}".strip(),
-                "detail": f"{c.id}: {c.product} {c.version} — {c.summary[:160]}".strip(),
-                "confidence": "tentative",
+                "detail": (f"{c.id}: {c.product} {c.version} — {c.summary[:160]}"
+                           + (f" [kaynak: {src_label}]" if src_label else "")).strip(),
+                "confidence": mconf,
                 "detection_method": "version-cpe-correlation",
                 "evidence": {
                     "cve_id": c.id, "product": c.product, "version": c.version,
                     "cvss": c.cvss, "severity": c.severity, "source": c.source,
                     "cpe": c.cpe, "references": c.references[:5],
+                    # Tespit menşei — versiyonun NEREDEN geldiği (CVE DB'si değil).
+                    "detected_from": det_src, "detected_port": det_port,
+                    "detection_confidence": getattr(c, "det_confidence", None),
+                    "detection_evidence": getattr(c, "det_evidence", "") or "",
+                    "match_confidence": mconf,
+                    "exploit_status": "not-verified",  # Faz 3 verify sonra confirmed'a çevirir
                     "note": ("Versiyon/CPE korelasyonundan tespit edildi — aktif "
-                             "doğrulama (nuclei/NSE) Faz 2'de yapılır."),
+                             "doğrulama (nuclei/NSE) exploit köprüsünde yapılır. "
+                             f"Eşleşme güveni: {mconf}."),
                 },
                 "source": "cve_matcher",
             }
@@ -1381,7 +1406,11 @@ def _correlate_cve(url, results, session, config):
             shown += 1
             if callable(globals().get("add_result")):
                 add_result("cve", finding)
-                if finding["severity"] in ("High", "Critical"):
+                # Offensive kovası = aksiyon alınacak bulgular. 'potential' (banner-only
+                # zayıf eşleşme) High/Critical bile olsa buraya girmez (FP önleme) —
+                # cve kovasında tam kapsamıyla kalır, exploit köprüsü doğrularsa yükselir.
+                if finding["severity"] in ("High", "Critical") \
+                        and finding.get("confidence") != "potential":
                     add_result("offensive", finding)
 
         # Taşan düşük-öncelikli CVE'ler → tek özet bulgu (hepsinin id'si burada).
@@ -1492,6 +1521,8 @@ def _verify_and_exploit_cve(url, results, session, cfg):
                     "verification": ev.get("verification"),
                     "references": ev.get("references", []),
                     "exploit_hint": f.get("exploit_hint", ""),
+                    "exploit_status": "verified",
+                    "detected_from": ev.get("detected_from", ""),
                 },
                 "source": "cve_verifier",
             })

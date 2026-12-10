@@ -60,18 +60,56 @@ _USER_AGENT = "websecure-cve-matcher/1.0"
 # ---------------------------------------------------------------------------
 
 def severity_from_cvss(score: Optional[float]) -> str:
-    """Map a CVSS base score to WebSecure's canonical severity label."""
+    """Map a CVSS base score to WebSecure's canonical severity label.
+
+    Severity thresholds are delegated to :func:`websecure.core.cvss.cvss_to_severity`
+    (the project-wide SINGLE SOURCE OF TRUTH, Madde 4) so the CVE engine can never
+    diverge from the rest of the report. The only CVE-specific policy kept here is
+    the ``None`` fallback: a known-but-unscored CVE stays conservative ("Medium"),
+    never silently Critical and never Info.
+    """
     if score is None:
         return "Medium"          # known-but-unscored → conservative, never Critical
-    if score >= 9.0:
-        return "Critical"
-    if score >= 7.0:
-        return "High"
-    if score >= 4.0:
-        return "Medium"
-    if score > 0.0:
-        return "Low"
-    return "Info"
+    try:
+        from websecure.core.cvss import cvss_to_severity
+        return cvss_to_severity(float(score))
+    except Exception:
+        # Defensive fallback — cvss.py always available, but never crash correlation.
+        if score >= 9.0:
+            return "Critical"
+        if score >= 7.0:
+            return "High"
+        if score >= 4.0:
+            return "Medium"
+        if score >= 0.1:
+            return "Low"
+        return "Info"
+
+
+def _match_confidence(product: "DetectedProduct", db_precise: bool) -> str:
+    """Grade how trustworthy a CVE↔product match is (Faz 4, FP prevention).
+
+    ``db_precise`` is True for authoritative CPE/version-range matches (NVD) and
+    False for name+version matches (OSV). A version-less product, or one whose
+    version was a weak banner-only guess (low detection confidence), can never be
+    "firm": the CVE may not actually apply to what is really running.
+    """
+    if not getattr(product, "version", None):
+        return "potential"                 # keyword lookup — version not pinned
+    if float(getattr(product, "confidence", 0.5) or 0.0) < 0.4:
+        return "potential"                 # banner-only / weak detection
+    return "firm" if db_precise else "tentative"
+
+
+def _apply_provenance(cve: "CVE", product: "DetectedProduct",
+                      db_precise: bool) -> "CVE":
+    """Copy detection provenance from the product onto the CVE and grade the match."""
+    cve.det_source = getattr(product, "source", "") or ""
+    cve.det_port = getattr(product, "port", None)
+    cve.det_confidence = float(getattr(product, "confidence", 0.5) or 0.0)
+    cve.det_evidence = (getattr(product, "evidence", "") or "")[:300]
+    cve.match_confidence = _match_confidence(product, db_precise)
+    return cve
 
 
 @dataclass
@@ -83,10 +121,22 @@ class CVE:
     cvss: Optional[float] = None
     severity: str = "Medium"
     summary: str = ""
-    source: str = ""                       # osv | nvd
+    source: str = ""                       # osv | nvd  (CVE DB that matched)
     references: List[str] = field(default_factory=list)
     exploit_known: bool = False
     cpe: Optional[str] = None
+    # -- detection provenance (Faz 4): WHERE the vulnerable version came from.
+    #    Distinct from ``source`` (the CVE DB). Carried through from the
+    #    DetectedProduct so the report can show nmap/header/js + port + evidence.
+    det_source: str = ""                   # header | body | cookie | js | nmap | cloud
+    det_port: Optional[int] = None
+    det_confidence: float = 0.5            # detection confidence of the version
+    det_evidence: str = ""                 # raw banner/string the version came from
+    # Confidence of the CVE↔product MATCH itself (Faz 4, FP prevention):
+    #   firm      → authoritative CPE + version-range match (NVD), strong version
+    #   tentative → name+version match (OSV), version plausible but not range-checked
+    #   potential → version-less / banner-only weak guess — may not actually apply
+    match_confidence: str = "tentative"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -100,6 +150,11 @@ class CVE:
             "references": self.references[:5],
             "exploit_known": self.exploit_known,
             "cpe": self.cpe,
+            "det_source": self.det_source,
+            "det_port": self.det_port,
+            "det_confidence": round(self.det_confidence, 3),
+            "det_evidence": self.det_evidence[:300],
+            "match_confidence": self.match_confidence,
         }
 
 
@@ -272,14 +327,14 @@ class OSVProvider(CVESource):
             "critical": "Critical", "high": "High",
             "moderate": "Medium", "medium": "Medium", "low": "Low",
         }.get(sev_label, "Medium")
-        return CVE(
+        return _apply_provenance(CVE(
             id=str(cve_id), product=product.name, version=product.version or "",
             cvss=None, severity=severity,
             summary=str(v.get("summary") or v.get("details") or "")[:400],
             source="osv",
             references=[r.get("url", "") for r in (v.get("references") or [])
                         if isinstance(r, dict) and r.get("url")],
-        )
+        ), product, db_precise=False)
 
 
 class NVDProvider(CVESource):
@@ -324,11 +379,11 @@ class NVDProvider(CVESource):
         score, sev = NVDProvider._best_metric(cve_obj.get("metrics") or {})
         refs = [r.get("url", "") for r in (cve_obj.get("references") or [])
                 if isinstance(r, dict) and r.get("url")]
-        return CVE(
+        return _apply_provenance(CVE(
             id=str(cid), product=product.name, version=product.version or "",
             cvss=score, severity=sev or severity_from_cvss(score),
             summary=summary[:400], source="nvd", references=refs,
-            cpe=product.cpe)
+            cpe=product.cpe), product, db_precise=True)
 
     @staticmethod
     def _best_metric(metrics: Dict[str, Any]):
@@ -401,8 +456,9 @@ class CVEMatcher:
         if self.cache is not None:
             cached = self.cache.get(key)
             if cached is not None:
-                return [CVE(**{k: v for k, v in d.items() if k in CVE.__dataclass_fields__})
-                        for d in cached]
+                return self._attach_provenance([
+                    CVE(**{k: v for k, v in d.items() if k in CVE.__dataclass_fields__})
+                    for d in cached], product)
         out: List[CVE] = []
         for src in self.sources:
             try:
@@ -418,7 +474,21 @@ class CVEMatcher:
         final = list(deduped.values())
         if self.cache is not None:
             self.cache.set(key, [c.to_dict() for c in final])
-        return final
+        return self._attach_provenance(final, product)
+
+    @staticmethod
+    def _attach_provenance(cves: List[CVE], product: DetectedProduct) -> List[CVE]:
+        """Overlay THIS scan's detection provenance onto every CVE (Faz 4).
+
+        Provenance (where/how the version was detected, with what confidence)
+        belongs to the current scan, not to the CVE record — so it is applied
+        here, AFTER cache retrieval too, rather than baked in at parse time.
+        ``db_precise`` is recovered from the CVE's own ``source`` ("nvd" =
+        authoritative CPE/version-range match → eligible for "firm").
+        """
+        for c in cves:
+            _apply_provenance(c, product, db_precise=(c.source == "nvd"))
+        return cves
 
 
 # ---------------------------------------------------------------------------
