@@ -192,7 +192,6 @@ _ALIASES: Dict[str, str] = {
     "sql server": "mssql",
     "postgres": "postgresql",
     "vue": "vue.js",
-    "angularjs": "angular",
     "moment": "moment.js",
 }
 
@@ -468,6 +467,61 @@ def ingest_nmap_ports(inv: TechInventory, ports: List[Dict[str, Any]]) -> None:
             evidence=f"nmap {service} {product} {version or ''}".strip()))
 
 
+def ingest_cloud(inv: TechInventory, providers: List[str],
+                 source: str = "cloud") -> None:
+    """
+    Record detected cloud/CDN providers (AWS, Azure, GCP, Oracle Cloud,
+    DigitalOcean, Cloudflare…). These carry no version/CPE — they answer
+    "what is the target hosted on" rather than feeding version→CVE matching,
+    but they belong in the single inventory for a complete picture.
+    """
+    for prov in providers or []:
+        if not prov:
+            continue
+        inv.add(DetectedProduct(
+            name=prov, category=CAT_CLOUD, source=source,
+            confidence=0.8, evidence=f"cloud: {prov}"[:200]))
+
+
+def _product_from_dict(d: Dict[str, Any]) -> Optional[DetectedProduct]:
+    """Rebuild a DetectedProduct from its ``to_dict()`` form (accumulator)."""
+    if not isinstance(d, dict) or not d.get("name"):
+        return None
+    try:
+        conf = float(d.get("confidence", 0.5))
+    except (TypeError, ValueError):
+        conf = 0.5
+    return DetectedProduct(
+        name=d.get("name", ""), category=d.get("category", CAT_SERVER),
+        version=d.get("version"), cpe=d.get("cpe"), source=d.get("source", ""),
+        port=d.get("port"), confidence=conf, evidence=d.get("evidence", ""))
+
+
+def inventory_from_results(results: Dict[str, Any],
+                           extra_products: Optional[List[Any]] = None) -> TechInventory:
+    """
+    Assemble the full :class:`TechInventory` from a scan's ``results`` dict —
+    the single build point the CVE engine (Faz 1) calls at the end of a scan.
+
+    Sources merged:
+      * ``extra_products`` — DetectedProduct objects passed directly
+        (e.g. the HTTP fingerprint's ``profile.products``),
+      * ``results["detected_products"]`` — the cross-phase accumulator that
+        JS-library / DB / cloud detectors append to during scanning,
+      * ``results["nmap"]`` / ``results["port_scan"]`` — nmap service versions.
+    """
+    inv = TechInventory()
+    for p in (extra_products or []):
+        if isinstance(p, DetectedProduct):
+            inv.add(p)
+        elif isinstance(p, dict):
+            inv.add(_product_from_dict(p))
+    for d in (results.get("detected_products") or []):
+        inv.add(_product_from_dict(d))
+    ingest_nmap_ports(inv, results.get("nmap") or results.get("port_scan") or [])
+    return inv
+
+
 __all__ = [
     # categories
     "CAT_SERVER", "CAT_LANGUAGE", "CAT_FRAMEWORK", "CAT_CMS", "CAT_CMS_PLUGIN",
@@ -478,6 +532,7 @@ __all__ = [
     # helpers
     "parse_version", "parse_name_version_tokens", "normalize_name",
     "build_cpe", "cpe_with_version",
-    # feeders
+    # feeders / assembly
     "ingest_server_header", "ingest_powered_by", "ingest_nmap_ports",
+    "ingest_cloud", "inventory_from_results",
 ]

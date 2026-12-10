@@ -29,8 +29,7 @@ from websecure.core.reporting import verify_and_score
 # Plan B — Nessus-style response behaviour analysis components
 from websecure.core.tech_fingerprint import TechFingerprinter as _TechFingerprinter
 from websecure.core.tech_inventory import (
-    TechInventory as _TechInventory,
-    ingest_nmap_ports as _ingest_nmap_ports,
+    inventory_from_results as _inventory_from_results,
 )
 from websecure.core.endpoint_prioritizer import EndpointPrioritizer as _EndpointPrioritizer
 from websecure.core.evidence_chain import EvidenceChainBuilder as _EvidenceChainBuilder
@@ -1215,13 +1214,16 @@ def _fingerprint_technology(url, results, session):
                 add_result("tech_profile", results["tech_profile"])
 
             # Birleşik teknoloji envanteri — CVE korelasyonunun tüketeceği TEK ağız.
-            # HTTP fingerprint ürünleri (versiyon ayıklanmış) + nmap servis
-            # versiyonları/CPE'leri tek DetectedProduct modelinde toplanır.
+            # HTTP fingerprint ürünleri "detected_products" akümülatörüne yazılır;
+            # JS kütüphane / DB / cloud detektörleri tarama sırasında aynı listeye
+            # ekler. inventory_from_results bunları + nmap servis versiyon/CPE'lerini
+            # tek DetectedProduct modelinde toplar (Faz 1 CVE motoru sonda yeniden
+            # çağırıp tüm kaynakları birleştirir).
             try:
-                _inv = _TechInventory()
-                _inv.add_many(list(getattr(_tech_profile, "products", []) or []))
-                _ingest_nmap_ports(
-                    _inv, results.get("nmap") or results.get("port_scan") or [])
+                _acc = results.setdefault("detected_products", [])
+                for _p in getattr(_tech_profile, "products", []) or []:
+                    _acc.append(_p.to_dict())
+                _inv = _inventory_from_results(results)
                 results["tech_inventory"] = _inv.to_dict()
                 _logger.info(
                     "[PlanB/B5] Teknoloji envanteri: %d ürün (%d versiyonlu), %d CPE",

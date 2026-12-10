@@ -16,6 +16,7 @@ from urllib.parse import urljoin, urlparse
 
 from websecure.core.reporting import add_result
 from websecure.core.concurrency import ContextThreadPoolExecutor
+from websecure.core.tech_inventory import DetectedProduct, CAT_JS_LIBRARY
 
 
 def redact_secret(value: str) -> str:
@@ -283,6 +284,29 @@ SENSITIVE_EXTENSIONS = {
 
 
 # ---------------------------------------------------------------------------
+# JS library version fingerprints (Faz 0 — feeds the CVE-correlation engine).
+# Conservative, low-FP patterns only: a version banner comment or a versioned
+# filename (jquery-3.4.1.min.js) or a library's own version property. Outdated
+# jQuery/Angular/Bootstrap/lodash are among the biggest real-world CVE sources.
+# ---------------------------------------------------------------------------
+_JS_LIB_SIGNATURES: List[Tuple[Any, str]] = [
+    (re.compile(r"/\*!?\s*jQuery\s+(?:JavaScript Library\s+)?v?(\d+\.\d+\.\d+)", re.I), "jQuery"),
+    (re.compile(r"jQuery\.fn\.jquery\s*=\s*[\"'](\d+\.\d+\.\d+)", re.I), "jQuery"),
+    (re.compile(r"\bjquery[.\-](\d+\.\d+\.\d+)(?:\.min|\.slim)?\.js", re.I), "jQuery"),
+    (re.compile(r"Bootstrap\s+v(\d+\.\d+\.\d+)", re.I), "Bootstrap"),
+    (re.compile(r"\bbootstrap[.\-](\d+\.\d+\.\d+)(?:\.min)?\.(?:js|css)", re.I), "Bootstrap"),
+    (re.compile(r"angular\.version\s*=\s*\{\s*full:\s*[\"'](\d+\.\d+\.\d+)", re.I), "AngularJS"),
+    (re.compile(r"\bangular[.\-](\d+\.\d+\.\d+)(?:\.min)?\.js", re.I), "AngularJS"),
+    (re.compile(r"Vue\.js\s+v(\d+\.\d+\.\d+)", re.I), "Vue.js"),
+    (re.compile(r"\bvue[.\-](\d+\.\d+\.\d+)(?:\.min)?\.js", re.I), "Vue.js"),
+    (re.compile(r"\breact(?:-dom)?[.\-](\d+\.\d+\.\d+)(?:\.min)?\.js", re.I), "React"),
+    (re.compile(r"\blodash[.\-](\d+\.\d+\.\d+)(?:\.min)?\.js", re.I), "lodash"),
+    (re.compile(r"\bmoment[.\-](\d+\.\d+\.\d+)(?:\.min)?\.js", re.I), "moment.js"),
+    (re.compile(r"//!\s*moment\.js[\s\S]{0,60}?version\s*[:=]?\s*[\"']?(\d+\.\d+\.\d+)", re.I), "moment.js"),
+]
+
+
+# ---------------------------------------------------------------------------
 # Main scanner
 # ---------------------------------------------------------------------------
 
@@ -294,6 +318,7 @@ class JSAnalyzer:
         self.results = results if results is not None else {}
         self.debug = debug
         self._visited_js: Set[str] = set()
+        self._seen_libs: Set[Tuple[str, str]] = set()
 
     # ------------------------------------------------------------------
     def run(self, url: str, **kwargs) -> List[Dict[str, Any]]:
@@ -708,6 +733,9 @@ class JSAnalyzer:
                 })
                 secret_count += 1
 
+        # --- JS kütüphane sürüm parmak izi (Faz 0 → CVE korelasyonu) ---
+        findings.extend(self._detect_js_libraries(js_url, content))
+
         # --- Source Map analizi ---
         source_map_findings = self._analyse_source_map(js_url, content)
         findings.extend(source_map_findings)
@@ -717,6 +745,43 @@ class JSAnalyzer:
             f"{secret_count} secrets, {len(source_map_findings)} sourcemap"
         )
         return findings
+
+    def _detect_js_libraries(self, js_url: str, content: str) -> List[Dict[str, Any]]:
+        """
+        Fingerprint client-side library *versions* (jQuery/Bootstrap/Angular/
+        Vue/React/lodash/moment) and feed them into the unified inventory
+        (``results["detected_products"]``) so the CVE engine can match e.g.
+        jQuery 1.12.4 → known XSS/prototype-pollution CVEs. Detection only —
+        severity Info; the CVE phase decides whether a version is vulnerable.
+        """
+        out: List[Dict[str, Any]] = []
+        acc = (self.results.setdefault("detected_products", [])
+               if isinstance(self.results, dict) else None)
+        for rx, lib in _JS_LIB_SIGNATURES:
+            m = rx.search(content or "")
+            if not m:
+                continue
+            version = m.group(1)
+            key = (lib.lower(), version)
+            if key in self._seen_libs:
+                continue
+            self._seen_libs.add(key)
+            prod = DetectedProduct(
+                name=lib, category=CAT_JS_LIBRARY, version=version, source="js",
+                confidence=0.8, evidence=f"{lib} {version} @ {js_url}"[:200])
+            if isinstance(acc, list):
+                acc.append(prod.to_dict())
+            out.append({
+                "type": "JS Library Detected",
+                "severity": "Info",
+                "url": js_url,
+                "parameter": lib,
+                "detail": f"{lib} {version} detected (CPE: {prod.cpe or 'n/a'})",
+                "evidence": {"library": lib, "version": version,
+                             "cpe": prod.cpe, "location": js_url},
+                "source": "js_analyzer",
+            })
+        return out
 
     def _analyse_source_map(self, js_url: str, content: str) -> List[Dict[str, Any]]:
         """

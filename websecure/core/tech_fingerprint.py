@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .tech_inventory import (
     DetectedProduct, TechInventory, ingest_server_header, ingest_powered_by,
-    parse_version, CAT_CMS, CAT_FRAMEWORK,
+    parse_version, CAT_CMS, CAT_FRAMEWORK, CAT_DATABASE,
 )
 
 _logger = logging.getLogger(__name__)
@@ -352,6 +352,14 @@ class TechFingerprinter:
         (re.compile(r"""<meta[^>]+generator['"][^>]+content=['"]\s*Joomla!?\s*-?\s*([0-9][0-9.]*)""", re.I), "Joomla"),
     ]
 
+    # DB version from error/banner leakage (high-precision, low-FP: the DB name
+    # and version must sit adjacent — avoids matching unrelated numbers).
+    _DB_VERSION_RES: List[Tuple[Any, str]] = [
+        (re.compile(r"(\d+\.\d+\.\d+)-MariaDB", re.I), "MariaDB"),
+        (re.compile(r"\bMySQL\b[^\n<]{0,15}?(\d+\.\d+\.\d+)", re.I), "MySQL"),
+        (re.compile(r"\bPostgreSQL\s+(\d+\.\d+(?:\.\d+)?)", re.I), "PostgreSQL"),
+    ]
+
     def _detect_versions(self, profile: TechProfile, hdrs: Dict[str, str], body: str) -> None:
         """
         Extract concrete *versions* (not just names) from headers and body and
@@ -388,6 +396,14 @@ class TechFingerprinter:
                 inv.add(DetectedProduct(
                     name=label, category=CAT_CMS, version=m.group(1), source="body",
                     confidence=0.85, evidence=m.group(0)[:200]))
+
+        # DB version from error/banner leakage.
+        for rx, label in self._DB_VERSION_RES:
+            m = rx.search(body or "")
+            if m:
+                inv.add(DetectedProduct(
+                    name=label, category=CAT_DATABASE, version=m.group(1),
+                    source="body", confidence=0.6, evidence=m.group(0)[:120]))
 
         profile.products = inv.products()
         profile.versions = {p.name: p.version for p in profile.products if p.version}
