@@ -19,16 +19,10 @@ from websecure.scanners.base import BaseScanner
 # ---------------------------------------------------------------------------
 from websecure.core.exceptions import (
     WebSecureError,
-    ScanError,
-    ProbeError,
-    BaselineError,
-    PayloadError,
     NetworkError,
     ConnectionRefusedError,
     RequestTimeoutError,
     SSLHandshakeError,
-    ParseError,
-    ConfigError,
     wrap_requests_error,
 )
 
@@ -38,9 +32,9 @@ from websecure.core.exceptions import (
 try:
     from websecure.db import get_db, Database
     from websecure.db import (
-        Scan, Finding, Tenant, Project, ScoreRecord,
+        Scan, Finding, Tenant, ScoreRecord,
         ScanRepository, FindingRepository, TenantRepository,
-        ProjectRepository, FPRuleRepository, ScoreRepository,
+        FPRuleRepository, ScoreRepository,
     )
     _HAS_DB = True
 except Exception:
@@ -71,13 +65,7 @@ except Exception:
     _HAS_MARKETPLACE = False
 
 try:
-    from websecure.core.async_runner import AsyncScanRunner, AsyncScanTask
-    _HAS_ASYNC = True
-except Exception:
-    _HAS_ASYNC = False
-
-try:
-    from websecure.api import get_api_server, APIServer
+    from websecure.api import APIServer
     _HAS_API = True
 except Exception:
     _HAS_API = False
@@ -92,23 +80,19 @@ __all__ = [
     "BaseScanner",
     # Exceptions
     "WebSecureError",
-    "ScanError", "ProbeError", "BaselineError", "PayloadError",
     "NetworkError", "ConnectionRefusedError", "RequestTimeoutError", "SSLHandshakeError",
-    "ParseError", "ConfigError",
     "wrap_requests_error",
     # DB
     "get_db", "Database",
-    "Scan", "Finding", "Tenant", "Project", "ScoreRecord",
+    "Scan", "Finding", "Tenant", "ScoreRecord",
     "ScanRepository", "FindingRepository", "TenantRepository",
-    "ProjectRepository", "FPRuleRepository", "ScoreRepository",
+    "FPRuleRepository", "ScoreRepository",
     # Analytics
     "get_fp_learner", "FPLearner", "FPRule",
     "get_score_tracker", "ScoreTracker", "ScoreCalculator",
     "get_correlation_engine", "CorrelationEngine",
     # Plugin
     "get_marketplace", "PluginMarketplace", "BasePlugin",
-    # Async
-    "AsyncScanRunner", "AsyncScanTask",
     # API
-    "get_api_server", "APIServer",
+    "APIServer",
 ]

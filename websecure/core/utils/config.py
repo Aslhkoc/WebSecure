@@ -196,21 +196,7 @@ def _apply_defaults(cfg: Dict[str, Any]) -> None:
     lg.setdefault("level", "INFO")
     lg.setdefault("structured", True)
 
-def get_active_profile(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    settings = cfg.get("settings", {})
-    profile = settings.get("scan_profile", "stealth")
-    profiles = settings.get("profiles", {})
-    return profiles.get(profile, {})
 
-def validate_and_normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    if not isinstance(cfg, dict):
-        raise ValueError("Config must be a dictionary")
-    
-    # Simple migration/normalization logic
-    if "target" in cfg:
-        cfg["target"] = cfg["target"].strip()
-        
-    return cfg
 
 def ensure_wordlists(cfg: Dict[str, Any]) -> Dict[str, Any]:
     wl = cfg.setdefault("wordlists", {})

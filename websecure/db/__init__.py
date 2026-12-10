@@ -6,7 +6,7 @@ Merkezi SQLite bulgu veritabanı — Adım 20.
 Bileşenler
 ----------
 database   : Bağlantı havuzu, şema, migration
-repository : CRUD repository'ler (Tenant, Project, Scan, Finding, Score)
+repository : CRUD repository'ler (Tenant, Scan, Finding, Score)
 
 Hızlı Kullanım
 --------------
@@ -37,14 +37,14 @@ findings = find_repo.list_by_scan("abc123")
 """
 from websecure.db.database import Database, get_db
 from websecure.db.repository import (
-    Tenant, Project, Scan, Finding, FPRule, ScoreRecord,
-    TenantRepository, ProjectRepository, ScanRepository,
+    Tenant, Scan, Finding, FPRule, ScoreRecord,
+    TenantRepository, ScanRepository,
     FindingRepository, FPRuleRepository, ScoreRepository,
 )
 
 __all__ = [
     "Database", "get_db",
-    "Tenant", "Project", "Scan", "Finding", "FPRule", "ScoreRecord",
-    "TenantRepository", "ProjectRepository", "ScanRepository",
+    "Tenant", "Scan", "Finding", "FPRule", "ScoreRecord",
+    "TenantRepository", "ScanRepository",
     "FindingRepository", "FPRuleRepository", "ScoreRepository",
 ]

@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler
 import re as _re
 from collections import Counter as _Counter
 from urllib.parse import parse_qsl, urlparse, urlunparse
-from typing import Dict, Any, List, Optional, Tuple, Mapping
+from typing import Dict, Any, List, Optional, Tuple
 
 _logger = logging.getLogger(__name__)
 
@@ -84,68 +84,11 @@ def silence_insecure_request_warnings() -> None:
         _logger.debug(f"[core.utils.net] {type(_fix_e).__name__}: {_fix_e!r}")
 
 # ========================== URL & Scheme ==========================
-class SchemeDetectionResult:
-    def __init__(self, scheme: str, final_url: str, reason: str):
-        self.scheme = scheme
-        self.final_url = final_url
-        self.reason = reason
 
-def detect_canonical_scheme(u: str, timeout: int = 6) -> SchemeDetectionResult:
-    # Simplified logic extracted from original
-    # Note: Full IDN normalization logic should be imported from text.py if needed, 
-    # but for basic net operations we use standard urlparse
-    if "://" not in u:
-        u = "http://" + u # temporary for parsing
-        
-    p = urlparse(u)
-    host = p.hostname or p.path
-    path = p.path if p.hostname else "/"
-    
-    # Try HTTPS (Head)
-    try:
-        if requests:
-            target = f"https://{host}{path}"
-            r = requests.head(target, timeout=timeout, verify=False, allow_redirects=True)
-            if r.status_code < 400:
-                return SchemeDetectionResult("https", r.url, "HTTPS Accessible")
-    except Exception as exc:
-        _logger.debug(f"[core.utils.net] {type(exc).__name__}: {exc!r}")
 
-    # Try HTTP (Head)
-    try:
-        if requests:
-            target = f"http://{host}{path}"
-            r = requests.head(target, timeout=timeout, allow_redirects=True)
-            if r.status_code < 400:
-                if urlparse(r.url).scheme == "https":
-                    return SchemeDetectionResult("https", r.url, "HTTP Redirects to HTTPS")
-                return SchemeDetectionResult("http", r.url, "HTTP Accessible")
-    except Exception as exc:
-        _logger.debug(f"[core.utils.net] {type(exc).__name__}: {exc!r}")
-        
-    return SchemeDetectionResult("http", f"http://{host}{path}", "Fallback")
 
-def apply_detected_scheme(u: str, timeout: int = 6) -> str:
-    res = detect_canonical_scheme(u, timeout=timeout)
-    return res.final_url
-
-def http_to_ws(url: str) -> str:
-    if not url: return url
-    if url.startswith("https://"): return "wss://" + url[len("https://"):]
-    if url.startswith("http://"): return "ws://" + url[len("http://"):]
-    return url
 
 # ========================== POC Generators ==========================
-def make_curl_poc(method: str, url: str, headers: Mapping[str, Any] = None, body: Any = None) -> str:
-    m = (method or "GET").upper()
-    cmds = [f"curl -i -sS -X {m}"]
-    if headers:
-        for k, v in headers.items():
-            cmds.append(f"-H '{k}: {v}'")
-    if body:
-        cmds.append(f"--data '{body}'")
-    cmds.append(f"'{url}'")
-    return " ".join(cmds)
 
 def allowed_http_methods(cfg: Optional[dict] = None, unauthenticated: bool = False) -> List[str]:
     """İzin verilen HTTP metotları.
@@ -287,9 +230,6 @@ def is_streaming_endpoint(url: str) -> bool:
         return True
     return False
 
-
-def resolve_canonical_base(url: str) -> str:
-    return normalize_url(url)
 
 # ========================== Missing Helpers for Crawler ==========================
 def canonicalize_url(url: str) -> str:

@@ -12,9 +12,9 @@ routes  : REST endpoint tanımları
 Hızlı Kullanım
 --------------
 ```python
-from websecure.api import APIServer, get_api_server
+from websecure.api import APIServer
 
-server = get_api_server(port=8080)
+server = APIServer(port=8080)
 server.start()
 # GET  /api/v1/scans
 # POST /api/v1/scans
@@ -24,9 +24,8 @@ server.start()
 # GET  /api/v1/health
 ```
 """
-from websecure.api.server import APIServer, get_api_server
+from websecure.api.server import APIServer
 
 __all__ = [
     "APIServer",
-    "get_api_server",
 ]

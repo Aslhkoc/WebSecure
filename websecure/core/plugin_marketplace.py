@@ -336,16 +336,6 @@ class PluginMarketplace:
             logger.error(f"[Marketplace] {plugin_name} çalıştırma hatası: {exc}")
             return []
 
-    def run_all(
-        self,
-        target: str,
-        options: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, List[Dict[str, Any]]]:
-        """Aktif tüm plugin'leri çalıştır."""
-        results: Dict[str, List[Dict[str, Any]]] = {}
-        for meta in self.list_plugins(enabled_only=True):
-            results[meta.name] = self.run(meta.name, target, options)
-        return results
 
     def _get_instance_class(
         self,

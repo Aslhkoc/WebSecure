@@ -206,22 +206,6 @@ def collect_all_wordlists(base_dirs: Optional[List[str]] = None) -> Dict[str, An
     }
 
 
-def get_best_wordlist(category: str = "discovery") -> str:
-    """
-    Returns the path of the best available wordlist for a given category.
-    Falls back gracefully if external suites not installed.
-    Suitable for single-wordlist tools (nmap NSE, nuclei, etc.).
-    """
-    data = collect_all_wordlists()
-    curated = data.get("curated", {})
-    candidates = curated.get(category, [])
-    if candidates:
-        return candidates[0]
-    # Fallback: first file in all
-    all_files = data.get("all", [])
-    return all_files[0] if all_files else ""
-
-
 def get_tech_extensions(tech_stack: List[str]) -> str:
     """
     Given detected technologies, return comma-separated file extensions

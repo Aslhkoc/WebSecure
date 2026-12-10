@@ -15,16 +15,10 @@ _logger = _logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 from websecure.core.exceptions import (  # noqa: E402
     WebSecureError,
-    ScanError,
-    ProbeError,
-    BaselineError,
-    PayloadError,
     NetworkError,
     ConnectionRefusedError,
     RequestTimeoutError,
     SSLHandshakeError,
-    ParseError,
-    ConfigError,
     wrap_requests_error,
 )
 
@@ -55,18 +49,10 @@ except Exception as _e:
     _logger.debug(f"[core] plugin_marketplace yüklenemedi (opsiyonel): {_e!r}")
     get_marketplace = PluginMarketplace = BasePlugin = None  # type: ignore[assignment,misc]
 
-try:
-    from websecure.core.async_runner import AsyncScanRunner, AsyncScanTask
-except Exception as _e:
-    _logger.debug(f"[core] async_runner yüklenemedi (opsiyonel): {_e!r}")
-    AsyncScanRunner = AsyncScanTask = None  # type: ignore[assignment,misc]
-
 __all__ = [
     # Exception hiyerarşisi
     "WebSecureError",
-    "ScanError", "ProbeError", "BaselineError", "PayloadError",
     "NetworkError", "ConnectionRefusedError", "RequestTimeoutError", "SSLHandshakeError",
-    "ParseError", "ConfigError",
     "wrap_requests_error",
     # FP Öğrenme
     "get_fp_learner", "FPLearner", "FPRule",
@@ -76,6 +62,4 @@ __all__ = [
     "get_correlation_engine", "CorrelationEngine",
     # Plugin
     "get_marketplace", "PluginMarketplace", "BasePlugin",
-    # Async
-    "AsyncScanRunner", "AsyncScanTask",
 ]

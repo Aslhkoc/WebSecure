@@ -512,30 +512,9 @@ class APIServer:
 
 
 # ---------------------------------------------------------------------------
-# Singleton
-# ---------------------------------------------------------------------------
-
-_server_instance: Optional[APIServer] = None
-
-
-def get_api_server(
-    host: str = "127.0.0.1",
-    port: int = 8888,
-    no_auth: bool = False,
-    db=None,
-) -> APIServer:
-    """Global APIServer singleton'ını döndür."""
-    global _server_instance
-    if _server_instance is None:
-        _server_instance = APIServer(host=host, port=port, no_auth=no_auth, db=db)
-    return _server_instance
-
-
-# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
 __all__ = [
     "APIServer",
-    "get_api_server",
 ]

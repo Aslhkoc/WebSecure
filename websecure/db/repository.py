@@ -1,7 +1,7 @@
 """
 websecure.db.repository
 ~~~~~~~~~~~~~~~~~~~~~~~~
-SQLite CRUD repository'leri — Tenant, Project, Scan, Finding, FPRule, Score.
+SQLite CRUD repository'leri — Tenant, Scan, Finding, FPRule, Score.
 
 SOLID
 -----
@@ -47,15 +47,6 @@ class Tenant:
     api_key: str = field(default_factory=lambda: hashlib.sha256(uuid.uuid4().bytes).hexdigest()[:32])
     created_at: str = field(default_factory=_now)
     settings: Dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class Project:
-    id: str = field(default_factory=_new_id)
-    tenant_id: str = ""
-    name: str = ""
-    description: str = ""
-    created_at: str = field(default_factory=_now)
 
 
 @dataclass
@@ -192,40 +183,6 @@ class TenantRepository(_BaseRepository):
             settings=json.loads(row["settings"] or "{}"),
         )
 
-
-# ---------------------------------------------------------------------------
-# ProjectRepository
-# ---------------------------------------------------------------------------
-
-class ProjectRepository(_BaseRepository):
-    def create(self, project: Project) -> Project:
-        with self._db.connection() as conn:
-            conn.execute(
-                "INSERT INTO projects(id, tenant_id, name, description, created_at) VALUES (?,?,?,?,?)",
-                (project.id, project.tenant_id, project.name, project.description, project.created_at),
-            )
-        return project
-
-    def get(self, project_id: str) -> Optional[Project]:
-        with self._db.connection() as conn:
-            row = conn.execute("SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
-        return self._row_to_project(row) if row else None
-
-
-    def delete(self, project_id: str) -> bool:
-        with self._db.connection() as conn:
-            c = conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
-        return c.rowcount > 0
-
-    @staticmethod
-    def _row_to_project(row) -> Project:
-        return Project(
-            id=row["id"],
-            tenant_id=row["tenant_id"],
-            name=row["name"],
-            description=row["description"],
-            created_at=row["created_at"],
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -541,7 +498,7 @@ class ScoreRepository(_BaseRepository):
 # ---------------------------------------------------------------------------
 
 __all__ = [
-    "Tenant", "Project", "Scan", "Finding", "FPRule", "ScoreRecord",
-    "TenantRepository", "ProjectRepository", "ScanRepository",
+    "Tenant", "Scan", "Finding", "FPRule", "ScoreRecord",
+    "TenantRepository", "ScanRepository",
     "FindingRepository", "FPRuleRepository", "ScoreRepository",
 ]

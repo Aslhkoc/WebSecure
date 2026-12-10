@@ -87,10 +87,6 @@ _JS_API_RE = re.compile(
     re.I,
 )
 _SCRIPT_SRC_RE = re.compile(r'''<script[^>]+src=['"]([^'"]+\.js[^'"]*)['"]''', re.I)
-_FORM_RE = re.compile(r'<form(.*?)>(.*?)</form>', re.I | re.S)
-_INPUT_RE = re.compile(
-    r'<(?:input|textarea|select)[^>]*name=["\']([^"\']+)["\'][^>]*>', re.I
-)
 
 # URL segment classifiers for template deduplication
 _SEG_ID_RE = re.compile(r'^\d+$')
@@ -304,26 +300,13 @@ class HTTPCrawler(CrawlerBase):
                 result.js_files.append(js_url)
 
     def _extract_forms(self, html: str, base_url: str, result: CrawlResult) -> None:
-        for fm in _FORM_RE.finditer(html):
-            attrs, body = fm.group(1), fm.group(2)
-            action_m = re.search(r'action=["\']([^"\']*)["\']', attrs, re.I)
-            method_m = re.search(r'method=["\']([^"\']*)["\']', attrs, re.I)
-            action = urljoin(base_url, action_m.group(1)) if action_m else base_url
-            method = method_m.group(1).upper() if method_m else "GET"
-            inputs = [{"name": inp.group(1), "type": "text"}
-                      for inp in _INPUT_RE.finditer(body)]
-            if inputs:
-                try:
-                    from websecure.core.analysis import infer_form_method as _ifm
-                    method = _ifm(action, inputs, method)
-                except Exception:
-                    pass
-                result.forms.append({
-                    "action": action,
-                    "method": method,
-                    "inputs": inputs,
-                    "source_url": base_url,
-                })
+        # Tek form çıkarıcı: analysis.extract_forms (BeautifulSoup; gerçek alan tipleri —
+        # hidden CSRF / password / email — korunur). Eski regex sürümü tüm alanları
+        # "text" sayıyordu ve <select>'i yanlış kesiyordu.
+        from websecure.core.analysis import extract_forms
+        for form in extract_forms(html, base_url):
+            form["source_url"] = base_url
+            result.forms.append(form)
 
 
 # ---------------------------------------------------------------------------

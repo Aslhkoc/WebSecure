@@ -625,11 +625,7 @@ class OASTClient:
             except Exception as exc:
                 _logger.debug("[OAST] is_oob_live registrasyon denemesi hata: %r", exc)
             finally:
-                try:
-                    loop.run_until_complete(loop.shutdown_asyncgens())
-                except Exception:
-                    pass
-                loop.close()
+                _close_loop(loop, client)
 
         try:
             with ContextThreadPoolExecutor(max_workers=1) as ex:
@@ -657,6 +653,23 @@ class OASTClient:
     @property
     def iosat(self) -> IOSATClient: return self._client
 
+def _close_loop(loop, client=None) -> None:
+    """Olay döngüsünü kapatmadan önce istemcinin bu döngüye bağlı httpx bağlantısını
+    kapatır (aclose) — her senkron sarmalayıcı yeni döngü açtığından, aksi halde her
+    çağrıda bir AsyncClient açık kalıp sızıyordu."""
+    try:
+        aclose = getattr(client, "aclose", None)
+        if callable(aclose):
+            loop.run_until_complete(aclose())
+    except Exception as exc:
+        _logger.debug("[OAST] istemci kapatma hatası: %r", exc)
+    try:
+        loop.run_until_complete(loop.shutdown_asyncgens())
+    except Exception:
+        pass
+    loop.close()
+
+
 def poll_events_sync(client: IOSATClient, tokens: Sequence[str], timeout: Optional[int] = None) -> List[Dict[str, Any]]:
     def _run():
         loop = asyncio.new_event_loop()
@@ -669,7 +682,7 @@ def poll_events_sync(client: IOSATClient, tokens: Sequence[str], timeout: Option
         except Exception:
             return []
         finally:
-            loop.close()
+            _close_loop(loop, client)
             
     with ContextThreadPoolExecutor(max_workers=1) as ex:
         return ex.submit(_run).result()
@@ -777,8 +790,10 @@ def run_oast_on_target(
         def _runner():
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
-            loop.run_until_complete(_async_inject())
-            loop.close()
+            try:
+                loop.run_until_complete(_async_inject())
+            finally:
+                _close_loop(loop, client)
         ex.submit(_runner).result()
 
     # Wait for DNS propagation before polling (interactsh callbacks typically arrive in 3-15s)

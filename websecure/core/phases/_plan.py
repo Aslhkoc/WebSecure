@@ -645,11 +645,6 @@ def run_plan_if_needed(ctx: Any):
     except Exception as _fix_e2:
         _logger.debug(f"[core.phases.__init__] {type(_fix_e2).__name__}: {_fix_e2!r}")
 
-    # faz6: önceki "Inject AsyncScanRunner into ctx" bloğu KALDIRILDI — ctx["async_runner"]
-    # her taramada kuruluyordu ama HİÇBİR scanner okumuyordu (0 tüketici, faz5'te doğrulandı);
-    # yanıltıcı ölü-wiring + boşuna instantiation idi. async_runner modülü public-API facade
-    # olarak korunur; gerçek paralel-probe wiring'i ayrı eforda yapılacak ([[orphan_yetenekler_audit]]).
-
     plan = build_plan(ctx)
     if not plan:
         add_result("meta", {"stage": "plan", "status": "empty_plan"})

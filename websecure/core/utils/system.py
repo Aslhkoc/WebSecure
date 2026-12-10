@@ -330,13 +330,6 @@ def setup_webdriver(proxy: str = None, shared: bool = True):
         logging.warning(f"WebDriver init failed: {e}")
         return None
 
-def ensure_dir(path: str) -> str:
-    os.makedirs(path, exist_ok=True)
-    return path
-
-_CURRENT_IDENTITY: Dict[str, Any] = {}
-_IDENTITY_LOCK = threading.Lock()
-
 
 def effective_proxy(config: Any) -> Optional[str]:
     """Taramanın GERÇEK çıkış proxy'si — tek kaynak (oturum, dış araçlar, tarayıcı, bütçe).
@@ -368,10 +361,7 @@ def effective_proxy(config: Any) -> Optional[str]:
 
 
 def current_identity(config: Optional[dict] = None) -> Dict[str, Any]:
-    """Return the current identity dict. Falls back to config proxy when not explicitly set."""
-    with _IDENTITY_LOCK:
-        if _CURRENT_IDENTITY:
-            return dict(_CURRENT_IDENTITY)
+    """Taramanın çıkış kimliği (şimdilik yalnız proxy_url) — config/çalışma-anı kararından."""
     if config and isinstance(config, dict):
         if "_tor_proxy" in config:  # çalışma-anı kararı statik config'i geçersiz kılar
             px = effective_proxy(config)
@@ -382,8 +372,3 @@ def current_identity(config: Optional[dict] = None) -> Dict[str, Any]:
     return {}
 
 
-def set_identity(identity: Dict[str, Any]) -> None:
-    """Replace the current identity (thread-safe write)."""
-    with _IDENTITY_LOCK:
-        _CURRENT_IDENTITY.clear()
-        _CURRENT_IDENTITY.update(identity)

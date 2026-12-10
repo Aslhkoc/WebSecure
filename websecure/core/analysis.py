@@ -16,12 +16,11 @@ import time
 import json
 import random
 import logging
-import base64
 from pathlib import Path
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Any, Dict, List, Optional, Set, Tuple, Protocol, runtime_checkable
-from urllib.parse import urlparse, urljoin, parse_qsl
+from urllib.parse import urljoin
 
 import requests
 
@@ -32,7 +31,6 @@ except ImportError:
     BeautifulSoup = None
 
 # WebSecure Imports
-from websecure.core.utils import normalize_url
 from websecure.core.reporting import add_result
 
 _logger = logging.getLogger(__name__)
@@ -80,43 +78,41 @@ def infer_form_method(action: str, inputs, declared_method: str = "GET") -> str:
     return dm
 
 
-def detect_get_parameters_and_forms(url: str, driver=None, debug: bool = False, *, fetcher: Optional[callable] = None) -> Tuple[str, List[str], List[Dict[str, Any]]]:
-    # Canonicalize
-    url = normalize_url(url)
-    parsed = urlparse(url)
-    get_params = [k for k, _ in parse_qsl(parsed.query, keep_blank_values=True)]
+def extract_forms(html: str, base_url: str) -> List[Dict[str, Any]]:
+    """HTML'deki formları çıkarır (canlı HTTP gezgini + form-enjeksiyon testleri).
 
-    html = ""
-    if callable(fetcher): html = fetcher(url) or ""
-    elif driver:
-        driver.get(url)
-        html = getattr(driver, "page_source", "")
-
-    forms = []
-    if html and BeautifulSoup:
-        soup = BeautifulSoup(html, "html.parser")
-        for idx, form in enumerate(soup.find_all("form")):
-            inputs_meta = []
-            for inp in form.find_all(["input", "textarea", "select", "button"]):
-                inputs_meta.append({
-                    "tag": inp.name,
-                    "name": inp.get("name"),
-                    "type": inp.get("type", "text"),
-                    "value": inp.get("value", "")
-                })
-            # Resolve relative actions to absolute — otherwise a form with
-            # action="/auth/login" is stored without a host and scanners cannot
-            # submit to it (form fuzzing silently no-ops on relative actions).
-            _raw_action = form.get("action")
-            _action = urljoin(url, _raw_action) if _raw_action else url
-            forms.append({
-                "index": idx,
-                "action": _action,
-                "method": infer_form_method(_action, inputs_meta, form.get("method")),
-                "inputs": inputs_meta
+    Her alan için gerçek ``type``/``value`` korunur (hidden CSRF, password, email…);
+    yalnız ``name``'i olan alanlar alınır (gönderilemeyen alan fuzz edilemez).
+    Göreli ``action`` mutlak URL'ye çevrilir; ``method`` yoksa infer_form_method
+    (password/e-posta/auth-action → POST) karar verir.
+    """
+    forms: List[Dict[str, Any]] = []
+    if not html or BeautifulSoup is None:
+        return forms
+    soup = BeautifulSoup(html, "html.parser")
+    for idx, form in enumerate(soup.find_all("form")):
+        inputs_meta = []
+        for inp in form.find_all(["input", "textarea", "select"]):
+            name = inp.get("name")
+            if not name:
+                continue
+            inputs_meta.append({
+                "tag": inp.name,
+                "name": name,
+                "type": (inp.get("type") or ("text" if inp.name != "select" else "select")).lower(),
+                "value": inp.get("value", ""),
             })
-
-    return url, get_params, forms
+        if not inputs_meta:
+            continue
+        _raw_action = form.get("action")
+        _action = urljoin(base_url, _raw_action) if _raw_action else base_url
+        forms.append({
+            "index": idx,
+            "action": _action,
+            "method": infer_form_method(_action, inputs_meta, form.get("method") or "GET"),
+            "inputs": inputs_meta,
+        })
+    return forms
 
 # ============================================================================
 # SECTION 4: WAF DETECTION & EVASION (formerly waf.py)
@@ -332,31 +328,31 @@ def read_captcha_config(config: Dict[str, Any]) -> CaptchaConfig:
 
 
 @runtime_checkable
-class ImageCaptchaSolver(Protocol):
-    def solve(self, img_bytes: bytes, cfg: CaptchaConfig) -> Optional[str]: ...
+class CaptchaTokenSolver(Protocol):
+    """CaptchaBypassMiddleware'in kullandığı token çözücü arayüzü (site_key + sayfa URL'si → token)."""
+    def solve_recaptcha(self, site_key: str, site_url: str, cfg: CaptchaConfig) -> Optional[str]: ...
+    def solve_recaptcha_v3(self, site_key: str, site_url: str, cfg: CaptchaConfig) -> Optional[str]: ...
+    def solve_hcaptcha(self, site_key: str, site_url: str, cfg: CaptchaConfig) -> Optional[str]: ...
+    def solve_turnstile(self, site_key: str, site_url: str, cfg: CaptchaConfig) -> Optional[str]: ...
 
-@runtime_checkable
-class RecaptchaV2Solver(Protocol):
-    def solve(self, site_key: str, site_url: str, cfg: CaptchaConfig) -> Optional[str]: ...
 
-
-class NoneProvider(ImageCaptchaSolver, RecaptchaV2Solver):
-    def solve(self, *a, **k) -> Optional[str]:
+class NoneProvider:
+    """provider='none' — hiçbir CAPTCHA çözülmez (middleware isteği olduğu gibi bırakır)."""
+    def solve_recaptcha(self, *a, **k) -> Optional[str]:
         return None
 
-
+    solve_recaptcha_v3 = solve_hcaptcha = solve_turnstile = solve_recaptcha
 
 
 # ---------------------------------------------------------------------------
 # 2captcha Provider (resim + reCAPTCHA v2/v3 + hCaptcha + Turnstile)
 # ---------------------------------------------------------------------------
 
-class TwoCaptchaProvider(ImageCaptchaSolver):
+class TwoCaptchaProvider(CaptchaTokenSolver):
     """
     2captcha.com API entegrasyonu.
 
     Desteklenen tipler:
-      - Resim CAPTCHA  -> solve(img_bytes, cfg)
       - reCAPTCHA v2   -> solve_recaptcha(site_key, site_url, cfg)
       - reCAPTCHA v3   -> solve_recaptcha_v3(site_key, site_url, cfg)
       - hCaptcha       -> solve_hcaptcha(site_key, site_url, cfg)
@@ -384,28 +380,6 @@ class TwoCaptchaProvider(ImageCaptchaSolver):
                 _logger.debug(f"[CaptchaSolver] Poll request failed: {exc!r}")
         return None
 
-    def solve(self, img_bytes: bytes, cfg: CaptchaConfig) -> Optional[str]:
-        """Resim CAPTCHA çözme."""
-        if not cfg.api_key:
-            return None
-        try:
-            r = requests.post(
-                f"{cfg.two_captcha_base}/in.php",
-                data={
-                    "key": cfg.api_key,
-                    "method": "base64",
-                    "body": base64.b64encode(img_bytes).decode("ascii"),
-                    "json": 1,
-                },
-                timeout=30,
-            )
-            d = r.json()
-            if d.get("status") != 1:
-                return None
-            return self._poll_result(cfg.api_key, str(d["request"]), cfg, cfg.two_captcha_base)
-        except requests.exceptions.RequestException as exc:
-            _logger.debug(f"[CaptchaSolver] Image captcha solve request failed: {exc!r}")
-            return None
 
     def solve_recaptcha(self, site_key: str, site_url: str, cfg: CaptchaConfig) -> Optional[str]:
         """reCAPTCHA v2 token çözme."""
@@ -503,7 +477,7 @@ class TwoCaptchaProvider(ImageCaptchaSolver):
 # CapSolver Provider (resim + reCAPTCHA v2/v3 + hCaptcha + Turnstile + Funcaptcha)
 # ---------------------------------------------------------------------------
 
-class CapSolverProvider(ImageCaptchaSolver):
+class CapSolverProvider(CaptchaTokenSolver):
     """
     CapSolver API entegrasyonu (api.capsolver.com).
 
@@ -512,7 +486,6 @@ class CapSolverProvider(ImageCaptchaSolver):
       POST /getTaskResult -> {"status": "ready", "solution": {...}}
 
     Desteklenen tipler:
-      - Resim CAPTCHA       -> ImageToTextTask
       - reCAPTCHA v2        -> ReCaptchaV2TaskProxyless
       - reCAPTCHA v3        -> ReCaptchaV3TaskProxyless
       - hCaptcha            -> HCaptchaTaskProxyless
@@ -556,18 +529,6 @@ class CapSolverProvider(ImageCaptchaSolver):
                 _logger.debug(f"[CapSolver] getTaskResult request failed: {exc!r}")
         return None
 
-    def solve(self, img_bytes: bytes, cfg: CaptchaConfig) -> Optional[str]:
-        """Resim CAPTCHA çözme."""
-        if not cfg.api_key:
-            return None
-        task_id = self._create_task(cfg, {
-            "type": "ImageToTextTask",
-            "body": base64.b64encode(img_bytes).decode("ascii"),
-        })
-        if not task_id:
-            return None
-        sol = self._get_result(cfg, task_id)
-        return sol.get("text") if sol else None
 
     def solve_recaptcha(self, site_key: str, site_url: str, cfg: CaptchaConfig) -> Optional[str]:
         """reCAPTCHA v2 token çözme."""
@@ -638,7 +599,7 @@ class CapSolverProvider(ImageCaptchaSolver):
 # Provider seçici ve yardımcı fonksiyonlar
 # ---------------------------------------------------------------------------
 
-def _select_solver(cfg: CaptchaConfig):
+def _select_solver(cfg: CaptchaConfig) -> CaptchaTokenSolver:
     if cfg.provider == "2captcha":
         return TwoCaptchaProvider()
     if cfg.provider == "capsolver":
@@ -816,18 +777,15 @@ class CaptchaBypassMiddleware:
         solver = _select_solver(cfg)
         ctype  = challenge.challenge_type
 
-        if ctype == "recaptcha_v3" and hasattr(solver, "solve_recaptcha_v3"):
-            return solver.solve_recaptcha_v3(challenge.site_key or "", challenge.page_url, cfg)
-
-        if ctype in ("recaptcha_v2", "cloudflare_iuam") and hasattr(solver, "solve_recaptcha"):
-            return solver.solve_recaptcha(challenge.site_key or "", challenge.page_url, cfg)
-
-        if ctype == "hcaptcha" and hasattr(solver, "solve_hcaptcha"):
-            return solver.solve_hcaptcha(challenge.site_key or "", challenge.page_url, cfg)
-
-        if ctype == "turnstile" and hasattr(solver, "solve_turnstile"):
-            return solver.solve_turnstile(challenge.site_key or "", challenge.page_url, cfg)
-
+        key, url = challenge.site_key or "", challenge.page_url
+        if ctype == "recaptcha_v3":
+            return solver.solve_recaptcha_v3(key, url, cfg)
+        if ctype in ("recaptcha_v2", "cloudflare_iuam"):
+            return solver.solve_recaptcha(key, url, cfg)
+        if ctype == "hcaptcha":
+            return solver.solve_hcaptcha(key, url, cfg)
+        if ctype == "turnstile":
+            return solver.solve_turnstile(key, url, cfg)
         return None
 
     def _inject_token(

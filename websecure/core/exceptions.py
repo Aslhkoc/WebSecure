@@ -62,26 +62,6 @@ class WebSecureError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Scan errors — tarama zamanı hataları
-# ---------------------------------------------------------------------------
-
-class ScanError(WebSecureError):
-    """Bir tarama adımı başarısız oldu."""
-
-
-class ProbeError(ScanError):
-    """Tek bir HTTP probe isteği başarısız oldu."""
-
-
-class BaselineError(ScanError):
-    """Baseline response alınamadı; tarama devam edemez."""
-
-
-class PayloadError(ScanError):
-    """Payload injection veya mutasyon başarısız oldu."""
-
-
-# ---------------------------------------------------------------------------
 # Network errors — ağ katmanı hataları
 # ---------------------------------------------------------------------------
 
@@ -99,22 +79,6 @@ class RequestTimeoutError(NetworkError, _ReqTimeout):
 
 class SSLHandshakeError(NetworkError, _ReqSSL):
     """SSL/TLS el sıkışması başarısız oldu."""
-
-
-# ---------------------------------------------------------------------------
-# Parse errors — yanıt ayrıştırma hataları
-# ---------------------------------------------------------------------------
-
-class ParseError(WebSecureError):
-    """HTTP yanıtı veya HTML/JSON ayrıştırılamadı."""
-
-
-# ---------------------------------------------------------------------------
-# Config errors — yapılandırma hataları
-# ---------------------------------------------------------------------------
-
-class ConfigError(WebSecureError):
-    """Yapılandırma dosyası veya parametresi geçersiz."""
 
 
 # ---------------------------------------------------------------------------
@@ -158,15 +122,9 @@ def wrap_requests_error(
 
 __all__ = [
     "WebSecureError",
-    "ScanError",
-    "ProbeError",
-    "BaselineError",
-    "PayloadError",
     "NetworkError",
     "ConnectionRefusedError",
     "RequestTimeoutError",
     "SSLHandshakeError",
-    "ParseError",
-    "ConfigError",
     "wrap_requests_error",
 ]
