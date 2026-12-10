@@ -54,7 +54,6 @@ for _rel in [
     "config.schema.json",
     "websecure/wordlists",
     "websecure/config",            # YAML profiller + exploit playbook'ları
-    "websecure/reporters/templates",
 ]:
     datas += _collect(_rel)
 
@@ -72,7 +71,7 @@ hiddenimports = [
 #               exe hiç PDF üretemez, yalnız HTML'e düşer.
 hiddenimports += [
     "curl_cffi", "cloudscraper", "socks",
-    "bs4", "lxml", "tldextract", "cryptography", "jinja2",
+    "bs4", "lxml", "tldextract", "cryptography",
     "cvss", "regex", "httpx", "h2", "yaml", "rich",
     "jsonschema", "reportlab",
 ]

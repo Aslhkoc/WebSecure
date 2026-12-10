@@ -1,11 +1,10 @@
-"""Rapor hattı: finalize_reports, perform_reporting, flush ve entegrasyon gönderimi.
+"""Rapor hattı: perform_reporting, flush ve entegrasyon gönderimi.
 
 websecure.core.reporting paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
 
 import json
 import os
-import pathlib
 from pathlib import Path
 from typing import Dict
 from typing import List
@@ -16,11 +15,11 @@ from websecure.core.reporting._state import (
     BANNER_FILE,
     _logger,
     _safe_host_for_filename,
-    log_err,
     log_info,
     log_warn,
 )
 from websecure.core.reporting._findings import (
+    _canonical_report_findings,
     _coerce_final,
     _diff_findings,
     _severity_rank,
@@ -34,7 +33,6 @@ from websecure.core.reporting._ingest import (
 from websecure.core.reporting._gates import (
     _apply_ci_gates,
     reconcile_behavioral_waf,
-    should_fail_ci,
 )
 from websecure.core.reporting._formats import (
     _generate_charts,
@@ -45,7 +43,6 @@ from websecure.core.reporting._formats import (
     build_proofs,
     build_summary,
     to_junit,
-    to_sarif,
 )
 from websecure.core.reporting._markdown import (
     _e_autofill,
@@ -64,203 +61,6 @@ from websecure.core.reporting._compliance import (
 )
 
 
-def finalize_reports(ctx: dict, cfg: dict) -> dict:
-    """
-    2.4/2.5 uyumlu finalize:
-      - reporting.output_dir + formats dikkate alınır
-      - JSON/MD/HTML/SARIF üretir (mevcut render fonksiyonlarını kullanır)
-      - CI eşiği uygular ve 'ci.exit_on_violation' True ise SystemExit(1) fırlatır
-    """
-    rep_cfg = (cfg.get("reporting") or {}) if isinstance(cfg, dict) else {}
-    
-    # [Fix] Resolve raw output dir to Project Root to avoid split output/ folders
-    raw_out = rep_cfg.get("output_dir") or cfg.get("output_dir") or "output"
-    
-    # Robustly find Project Root (parent of 'websecure' package)
-    try:
-        current_file = pathlib.Path(__file__).resolve()
-        # If we are in websecure/core/reporting.py, root is 2 levels up from 'websecure'
-        # Structure: ProjectRoot/websecure/core/reporting.py
-        # Parents: [0]core, [1]websecure, [2]ProjectRoot
-        if "websecure" in current_file.parts:
-            # Find the index of 'websecure' and go one up
-            idx = len(current_file.parts) - 1 - current_file.parts[::-1].index("websecure")
-            root_dir = str(pathlib.Path(*current_file.parts[:idx]))
-        else:
-            # Fallback for weird installs
-            root_dir = os.getcwd()
-
-        if os.path.isabs(raw_out):
-            out_dir = raw_out
-        else:
-            out_dir = os.path.join(root_dir, raw_out)
-    except (OSError, ValueError, AttributeError) as exc:
-        log_warn(f"[reporting] Output dir resolution failed, falling back to relative CWD: {exc!r}")
-        out_dir = raw_out # Fallback to relative CWD
-
-
-    results = {}
-    if isinstance(ctx, dict):
-        r = ctx.get("results")
-        if isinstance(r, dict):
-            results = dict(r)
-        elif isinstance(r, list):
-            results = {"final": r}
-        meta = ctx.get("meta") or {}
-        if meta:
-            results["meta"] = meta
-        if "metrics" in ctx and isinstance(ctx["metrics"], dict):
-            results["metrics"] = dict(ctx["metrics"])
-
-    # _buckets'tan eksik bucket'ları results'a ekle (add_result() ile yazılanlar)
-    try:
-        buckets = get_results()
-        for bkey, bval in buckets.items():
-            if bval and bkey not in results:
-                results[bkey] = bval
-            elif bval and isinstance(results.get(bkey), list):
-                # Var olan listeyi _buckets ile birleştir (tekrar olmadan)
-                # Content-based fingerprint — id() compares object identity, not content
-                def _fp(x):
-                    try:
-                        return json.dumps(x, sort_keys=True, default=str)
-                    except Exception:
-                        return str(x)
-                existing = {_fp(x) for x in results[bkey]}
-                results[bkey] = results[bkey] + [x for x in bval if _fp(x) not in existing]
-    except Exception as _be:
-        log_warn(f"[reporting] _buckets merge atlandı: {_be!r}")
-
-    # [Fix] Ensure 'nmap' key is populated for HTML dashboard BEFORE reporting
-    # Check if we have port data in known keys
-    if "nmap" not in results:
-         results["nmap"] = results.get("port_scan") or results.get("ports") or []
-         # Normalize to list of dicts if needed
-         if isinstance(results["nmap"], dict) and "open_ports" in results["nmap"]:
-              results["nmap"] = results["nmap"]["open_ports"]
-
-    # [WS3] BANNER: Show exact report path to user
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-        abs_p = os.path.abspath(out_dir)
-        html_p = os.path.join(abs_p, "report.html")
-        print("\n" + "#"*70)
-        print(" RAPOR OLUŞTURULUYOR / REPORT GENERATION")
-        print("#"*70)
-        print(f" [+] Dizin: {abs_p}")
-        print(f" [+] Dosya: {html_p}")
-        print("#"*70 + "\n")
-    except Exception as e:
-        print(f"[!] Rapor dizini oluşturma hatası: {e}")
-
-
-    # [Fix] Ensure 'tls' key is populated from 'ssl' or certificate data
-    if "tls" not in results:
-         results["tls"] = results.get("ssl") or {}
-
-    # [Fix-1] Davranışsal WAF mutabakatı — imza dedektörü tarama başında WAF'ı
-    # kaçırmış olabilir; biriken 403-ban oranı yüksekse waf kovasını düzelt.
-    # TÜM rapor formatlarından önce çalışmalı (HTML/MD/SARIF aynı results'tan okur).
-    try:
-        reconcile_behavioral_waf(results)
-    except Exception as _waf_rec_exc:
-        log_warn(f"[reporting] behavioral WAF reconcile skipped: {_waf_rec_exc!r}")
-
-    # Attack-attempt telemetry → results (per-input "denenen payloadlar" log)
-    _attach_runtime_telemetry(results)
-
-    # Ensure output dir exists
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-
-    # 1. Generate Charts
-    try:
-        charts = _generate_charts(results, out_dir)
-        results["charts"] = charts
-    except Exception as e:
-        log_warn(f"Chart generation failed: {e}")
-
-    # 2. Generate HTML Report
-    out = {"written": {}, "final_results": results}
-    try:
-        # render_html_dashboard defined in this module via merged html_dashboard
-        # [Fix] Force HTML generation even if config is vague
-        html_content = render_html_dashboard(results)
-        
-        # Ensure 'html' format is respected if explicitly disabled, but default to True
-        should_gen = True
-        rep_formats = rep_cfg.get("formats")
-        if isinstance(rep_formats, list) and "html" not in rep_formats:
-             should_gen = False
-             
-        report_path = os.path.join(out_dir, "report.html")  # define before conditional
-        if should_gen:
-            with open(report_path, "w", encoding="utf-8") as f:
-                f.write(html_content)
-            print(f"\n\033[92m[+] HTML Report Generated: {report_path}\033[0m")
-            print("\033[90m    (Contains detailed findings, evidence, Nmap results, SSL info)\033[0m")
-            # Add to written artifacts
-            out["written"]["html"] = report_path
-    except Exception as e:
-        log_err(f"HTML Report generation failed: {e}")
-
-    # [Phase 7] PDF Report Generation
-    try:
-        rep_formats = rep_cfg.get("formats", ["html"])
-        if "pdf" in rep_formats or rep_cfg.get("pdf", {}).get("enabled", False):
-            pdf_path = os.path.join(out_dir, "report.pdf")
-            _pdf_ok = False
-            try:
-                from websecure.reporters.pdf import PDFReporter
-                reporter = PDFReporter()
-                _pdf_ok = reporter.generate(results, cfg, pdf_path)
-            except Exception as _pdf_exc:  # ImportError dahil tüm hatalar -> fallback
-                log_warn(f"[reporting] PDFReporter unavailable ({_pdf_exc!r}), falling back to PDFReportBuilder")
-            if not _pdf_ok:
-                # Fallback: PDFReportBuilder (inline WeasyPrint/reportlab/HTML)
-                try:
-                    findings_for_pdf = _coerce_final(results)
-                    owasp_m = results.get("owasp_mapping") if isinstance(results, dict) else None
-                    compliance_r = results.get("compliance_report") if isinstance(results, dict) else None
-                    _pdf_builder = PDFReportBuilder()
-                    actual_path = _pdf_builder.build(findings_for_pdf, pdf_path, owasp_m, compliance_r)
-                    _pdf_ok = bool(actual_path)
-                    pdf_path = actual_path or pdf_path
-                except Exception as _fb_exc:
-                    log_warn(f"[reporting] PDFReportBuilder fallback failed: {_fb_exc!r}")
-            if _pdf_ok:
-                out["written"]["pdf"] = pdf_path
-                print(f"\n\033[92m[+] PDF Report Generated: {pdf_path}\033[0m")
-    except Exception as e:
-        log_warn(f"PDF report generation failed: {e}")
-
-    # [Addendum] Ek rapor: auth-kapsam deltası + public-surface + egress sağlık özeti.
-    # Ana rapora ek olarak output/report_addendum.{md,json} üretir (hiçbir ana
-    # formatı etkilemez; hata halinde sessizce atlanır).
-    try:
-        _add = finalize_addendum(results, cfg)
-        if isinstance(_add, dict):
-            out.setdefault("written", {}).update(_add.get("written", {}))
-    except Exception as _add_exc:
-        log_warn(f"[reporting] addendum üretimi atlandı: {_add_exc!r}")
-
-    # [CI/Quality Gate]
-    ci_cfg = (cfg.get("ci") or {}) if isinstance(cfg, dict) else {}
-    exit_on = bool(ci_cfg.get("exit_on_violation", False))
-    fail_on_sev = ci_cfg.get("fail_on", [])
-    
-    fail = False
-    if fail_on_sev and results:
-         try:
-            fail = should_fail_ci(cfg, results)
-         except Exception as exc:
-            log_warn(f"[reporting] CI gate evaluation failed: {exc!r}")
-            fail = False
-
-    if exit_on and fail:
-        raise SystemExit(1)
-
-    return out.get("written", out) if isinstance(out, dict) else {"output_dir": out_dir}
 def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
     """Top-level reporting: write JSON, MD/HTML/SARIF/JUnit, charts, proofs, summary."""
     # Output directory & formats
@@ -464,9 +264,11 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
 
     # SARIF
     if "sarif" in fmts:
-        sarif_obj = to_sarif(results, tool_name="WebSecure")
+        # Tek SARIF üreticisi: integrations/sarif.SARIFReport (kararlı parmak izi,
+        # CWE bağlantısı, dedup) — summary/HTML ile AYNI kanonik bulgu kümesi.
+        from websecure.core.report_generator import export_sarif
         sarif_path = os.path.join(out_dir, "report.sarif.json")
-        _json_dump(sarif_path, sarif_obj)
+        export_sarif({"findings": _canonical_report_findings(results)}, sarif_path)
         written["sarif"] = sarif_path
 
     # JUnit
@@ -476,6 +278,32 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
         junit_path = os.path.join(out_dir, "report.junit.xml")
         _write(junit_path, junit_xml)
         written["junit"] = junit_path
+
+    # PDF — yönetici özeti (WeasyPrint → reportlab → HTML fallback zinciri).
+    # Eskiden yalnız hiç çağrılmayan finalize_reports'ta vardı: config 'pdf'
+    # formatını istese de PDF hiç üretilmiyordu.
+    if "pdf" in fmts:
+        try:
+            pdf_path = PDFReportBuilder().build(
+                _coerce_final(results),
+                os.path.join(out_dir, "report.pdf"),
+                results.get("owasp_mapping") if isinstance(results, dict) else None,
+                results.get("compliance_report") if isinstance(results, dict) else None,
+            )
+            if pdf_path:
+                written["pdf"] = pdf_path
+                print(f"\n\033[92m[+] PDF Raporu: {pdf_path}\033[0m")
+        except Exception as _pdf_exc:
+            log_warn(f"[reporting] PDF raporu üretilemedi: {_pdf_exc!r}")
+
+    # Ek rapor: auth-kapsam deltası (401/403/429) + public-surface + egress sağlığı
+    # → report_addendum.{md,json}. reporting.auth_gap / public_surface bayraklarıyla.
+    if (rep_cfg.get("auth_gap") or {}).get("enabled", True) or \
+            (rep_cfg.get("public_surface") or {}).get("enabled", True):
+        try:
+            written.update(finalize_addendum(results, cfg).get("written", {}))
+        except Exception as _add_exc:
+            log_warn(f"[reporting] Ek rapor (addendum) atlandı: {_add_exc!r}")
 
     # Delta (optional) + Vulnerability Trend Analysis
     delta_cfg = rep_cfg.get("delta") or {}

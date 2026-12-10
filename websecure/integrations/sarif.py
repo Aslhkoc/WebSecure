@@ -21,7 +21,6 @@ from typing import Any, Dict, List, Optional, Set
 
 from websecure.integrations.base import (
     ToolFinding,
-    ToolResult,
     ToolSeverity,
 )
 from websecure import __version__
@@ -264,36 +263,6 @@ class SARIFReport:
         logger.info(f"[SARIF] Rapor kaydedildi: {p}  ({len(self._results)} bulgu)")
         return p
 
-    def to_json(self, indent: int = 2) -> str:
-        """SARIF dökümanını JSON string olarak döndür."""
-        return json.dumps(self.build(), indent=indent, ensure_ascii=False)
-
-    # ------------------------------------------------------------------
-    # İstatistik
-    # ------------------------------------------------------------------ #
-
-    def stats(self) -> Dict[str, int]:
-        """Önem seviyesine göre bulgu sayıları."""
-        counts: Dict[str, int] = {
-            "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0,
-        }
-        for sr in self._results:
-            if sr.level == "error":
-                # critical / high ayrımı rule properties'den
-                rule = self._rules.get(sr.rule_id)
-                if rule and rule.severity == ToolSeverity.CRITICAL:
-                    counts["critical"] += 1
-                else:
-                    counts["high"] += 1
-            elif sr.level == "warning":
-                counts["medium"] += 1
-            elif sr.level == "note":
-                counts["low"] += 1
-            else:
-                counts["info"] += 1
-        counts["total"] = len(self._results)
-        return counts
-
     # ------------------------------------------------------------------
     # Yardımcılar
     # ------------------------------------------------------------------
@@ -316,47 +285,6 @@ class SARIFReport:
 
 
 # ---------------------------------------------------------------------------
-# SARIFNormalizer — ToolResult -> SARIF (tek adım)
-# ---------------------------------------------------------------------------
-
-class SARIFNormalizer:
-    """
-    Birden fazla ToolResult'u tek bir SARIF raporuna dönüştürür.
-
-    Kullanım
-    --------
-    ```python
-    norm = SARIFNormalizer()
-    norm.ingest(nuclei_result)
-    norm.ingest(dalfox_result)
-    norm.save("report.sarif.json")
-    ```
-    """
-
-    def __init__(self) -> None:
-        self._report = SARIFReport()
-        self._tool_counts: Dict[str, int] = {}
-
-    def ingest(self, result: ToolResult) -> int:
-        """ToolResult'u SARIF raporuna ekle."""
-        added = self._report.add_findings(result.findings)
-        self._tool_counts[result.tool] = added
-        return added
-
-
-    def save(self, path: str | Path) -> Path:
-        return self._report.save(path)
-
-    def build(self) -> Dict[str, Any]:
-        return self._report.build()
-
-    def stats(self) -> Dict[str, Any]:
-        s = self._report.stats()
-        s["by_tool"] = dict(self._tool_counts)
-        return s
-
-
-# ---------------------------------------------------------------------------
 # Yardımcı fonksiyonlar
 # ---------------------------------------------------------------------------
 
@@ -368,6 +296,16 @@ def _make_rule_id(tool: str, title: str) -> str:
     # is consistent regardless of the original casing (e.g. "XSS" vs "xss").
     safe_title = "".join(c if c.isalnum() else "_" for c in title.lower()[:30])
     return f"WS/{tool.upper()}/{safe_title}_{short}"
+
+
+def _cvss_float(v: Any) -> Optional[float]:
+    """CVSS değeri sayı, sayısal dizge veya {'score': ..} sözlüğü olabilir."""
+    if isinstance(v, dict):
+        v = v.get("score") or v.get("base_score")
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _native_to_tool_finding(data: Dict[str, Any], tool: str) -> ToolFinding:
@@ -385,16 +323,22 @@ def _native_to_tool_finding(data: Dict[str, Any], tool: str) -> ToolFinding:
     sev_str = data.get("severity", "info")
     sev = ToolSeverity.from_str(sev_str)
 
+    # enrich_cvss_cwe CWE/CVSS'i bulgunun üst seviyesine yazar; evidence içi eski yol.
+    def _as_list(v: Any) -> List[str]:
+        if not v:
+            return []
+        return [str(x) for x in v] if isinstance(v, (list, tuple)) else [str(v)]
+
     return ToolFinding(
         title=data.get("type", "Unknown"),
         severity=sev,
         url=data.get("url", ""),
         tool=data.get("source", tool),
-        description=data.get("detail", ""),
+        description=data.get("detail") or data.get("description") or "",
         evidence=ev_text,
-        cve_ids=ev.get("cve", []) if isinstance(ev, dict) else [],
-        cwe_ids=ev.get("cwe", []) if isinstance(ev, dict) else [],
-        cvss_score=ev.get("cvss") if isinstance(ev, dict) else None,
+        cve_ids=_as_list(ev.get("cve")),
+        cwe_ids=_as_list(data.get("cwe") or ev.get("cwe")),
+        cvss_score=_cvss_float(data.get("cvss_score") or data.get("cvss") or ev.get("cvss")),
         confidence=data.get("confidence", "medium"),
         verified=data.get("verified", False),
         tags=data.get("tags", []),
@@ -432,30 +376,6 @@ def findings_to_sarif(
     return report.build()
 
 
-def merge_tool_results_to_sarif(
-    results: List[ToolResult],
-    output_path: Optional[str | Path] = None,
-) -> Dict[str, Any]:
-    """
-    Birden fazla ToolResult'u tek SARIF raporuna birleştiren kısayol.
-
-    Parametreler
-    ------------
-    results     : ToolResult listesi
-    output_path : Belirtilirse dosyaya yazar
-
-    Döndürür
-    --------
-    SARIF dökümanı dict.
-    """
-    norm = SARIFNormalizer()
-    for r in results:
-        norm.ingest(r)
-    if output_path:
-        norm.save(output_path)
-    return norm.build()
-
-
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -464,7 +384,5 @@ __all__ = [
     "SARIFRule",
     "SARIFResult",
     "SARIFReport",
-    "SARIFNormalizer",
     "findings_to_sarif",
-    "merge_tool_results_to_sarif",
 ]

@@ -408,10 +408,6 @@ def _severity_rank(s: str) -> int:
     return order.get(s, 0)
 
 
-# ===================== CI Yardımcıları (public) =====================
-# should_fail_ci is defined at the top of this module (canonical, TR+EN aware).
-
-
 def summarize_by_severity(results: Dict) -> Dict[str, int]:
     counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Informational": 0}
     items = []
@@ -527,41 +523,3 @@ def _iter_findings(results: Dict) -> list[Dict]:
                 # tekil skaler/tuple vs. — normalize ederek geçir
                 _push(bucket, arr)
     return items
-
-# CWE mapping for known vulnerability types — used in SARIF rule tags
-_CWE_MAP: Dict[str, str] = {
-    "SQL Injection":              "CWE-89",
-    "SQLi":                       "CWE-89",
-    "Reflected XSS":              "CWE-79",
-    "Stored XSS":                 "CWE-79",
-    "DOM XSS":                    "CWE-79",
-    "XSS":                        "CWE-79",
-    "OS Command Injection":       "CWE-78",
-    "CMDI":                       "CWE-78",
-    "Path Traversal":             "CWE-22",
-    "LFI":                        "CWE-22",
-    "SSRF":                       "CWE-918",
-    "XXE":                        "CWE-611",
-    "SSTI":                       "CWE-94",
-    "Open Redirect":              "CWE-601",
-    "CSRF":                       "CWE-352",
-    "IDOR":                       "CWE-639",
-    "Insecure Deserialization":   "CWE-502",
-    "Broken Authentication":      "CWE-287",
-    "Sensitive Data Exposure":    "CWE-200",
-    "Security Misconfiguration":  "CWE-16",
-    "JWT":                        "CWE-347",
-    "NoSQLi":                     "CWE-943",
-    "Race Condition":             "CWE-362",
-    "Request Smuggling":          "CWE-444",
-    "CRLF Injection":             "CWE-93",
-    "Prototype Pollution":        "CWE-1321",
-}
-
-def _cwe_for(rule_id: str) -> Optional[str]:
-    """Return the CWE ID for a rule, matching on substring."""
-    rid_upper = rule_id.upper()
-    for key, cwe in _CWE_MAP.items():
-        if key.upper() in rid_upper or rid_upper in key.upper():
-            return cwe
-    return None

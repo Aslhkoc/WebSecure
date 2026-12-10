@@ -11,7 +11,6 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
-from urllib.parse import urlparse
 from websecure.core.reporting._state import (
     get_counters,
 )
@@ -19,7 +18,6 @@ from websecure.core.reporting._findings import (
     _canonical_report_findings,
     _coerce_final,
     _count_status,
-    _cwe_for,
     _dedupe_findings,
     _norm_sev_en,
     _norm_sev_tr,
@@ -457,135 +455,6 @@ def _write_evidence_bundle(results: Dict, out_dir: str) -> Optional[str]:
     mf.write_bytes(mdata)
     return str(ev_dir) if copied > 0 else None
 
-def to_sarif(results: Dict, tool_name: str = "WebSec") -> Dict:
-    # SAYIM BİRLİĞİ: summary.json/report.html ile AYNI kanonik kümeyi kullan — ham
-    # _iter_findings recon kovalarını (nmap port/discovery/subdomain/passive) ve
-    # tekrarları da SARIF'a yazıp sayıyı şişiriyordu.
-    items = _canonical_report_findings(results)
-    rule_ids = sorted(set(str(i.get("type") or i.get("title") or "finding") for i in items))
-
-    def _make_rule(rid: str) -> Dict:
-        cwe = _cwe_for(rid)
-        rule: Dict = {
-            "id":               rid,
-            "name":             rid.replace(" ", "").replace("(", "").replace(")", ""),
-            "shortDescription": {"text": rid},
-            "fullDescription":  {"text": f"WebSecure detected: {rid}"},
-            "help": {
-                "text":     f"Vulnerability: {rid}" + (f" ({cwe})" if cwe else ""),
-                "markdown": f"**{rid}**" + (f"\n\nCWE: [{cwe}](https://cwe.mitre.org/data/definitions/{cwe[4:]}.html)" if cwe else ""),
-            },
-            "properties": {
-                "tags": ([cwe] if cwe else []) + ["security", "websecure"],
-            },
-        }
-        if cwe:
-            rule["relationships"] = [{
-                "target": {
-                    "id":    cwe,
-                    "index": 0,
-                    "toolComponent": {"name": "CWE", "index": 0},
-                },
-                "kinds": ["superset"],
-            }]
-        return rule
-
-    rules = [_make_rule(rid) for rid in rule_ids]
-
-    def _sev_to_level(s: str) -> str:
-        s = (s or "").lower()
-        if s in ("Critical", "High", "high", "critical"): return "error"
-        if s in ("Medium", "medium"): return "warning"
-        return "note"
-
-    sarif_results = []
-    for it in items:
-        rid   = str(it.get("type") or it.get("title") or "finding")
-        msg   = it.get("description") or it.get("evidence") or it.get("title") or rid
-        loc   = it.get("url") or it.get("location") or "n/a"
-        param = it.get("param") or ""
-        sev   = it.get("severity") or "Info"
-
-        # Parse URL for logicalLocation
-        try:
-            _parsed = urlparse(loc)
-            logical_name = _parsed.path or loc
-        except Exception:
-            logical_name = loc
-
-        entry: Dict = {
-            "ruleId":  rid,
-            "level":   _sev_to_level(sev),
-            "message": {
-                "text": (
-                    f"{msg}"
-                    + (f" | param: {param}" if param else "")
-                    + (f" | severity: {sev}" if sev else "")
-                )
-            },
-            "locations": [{
-                "physicalLocation": {
-                    "artifactLocation": {
-                        "uri":         loc,
-                        "uriBaseId":   "%SRCROOT%",
-                        "description": {"text": f"Vulnerable endpoint: {loc}"},
-                    },
-                    "region": {
-                        "startLine":   1,
-                        "startColumn": 1,
-                        "message":     {"text": f"Parameter: {param}" if param else "Endpoint"},
-                    },
-                },
-                "logicalLocations": [{
-                    "name":             logical_name,
-                    "fullyQualifiedName": loc,
-                    "kind":             "url",
-                }],
-            }],
-            "fingerprints": {
-                "primaryLocationLineHash/v1": str(hash(f"{rid}:{loc}:{param}") & 0xFFFFFFFF),
-            },
-            "properties": {
-                "severity":    sev,
-                "param":       param,
-                "payload":     str(it.get("payload") or ""),
-                "confidence":  str(it.get("confidence") or ""),
-                "cwe":         _cwe_for(rid) or "",
-            },
-        }
-        sarif_results.append(entry)
-
-    return {
-        "version": "2.1.0",
-        "$schema": "https://schemastore.azurewebsites.net/schemas/json/sarif-2.1.0-rtm.5.json",
-        "runs": [{
-            "tool": {
-                "driver": {
-                    "name":             tool_name,
-                    "version":          "2.5.0",
-                    "informationUri":   "https://github.com/Aslhkoc/WebSecure",
-                    "rules":            rules,
-                    "supportedTaxonomies": [{
-                        "name":  "CWE",
-                        "index": 0,
-                        "guid":  "1B24E81E-B1B6-4F89-B3A9-E6CCCDCEA79E",
-                    }],
-                }
-            },
-            "results":  sarif_results,
-            "taxonomies": [{
-                "name":             "CWE",
-                "version":          "4.13",
-                "releaseDateUtc":   "2023-10-26",
-                "guid":             "1B24E81E-B1B6-4F89-B3A9-E6CCCDCEA79E",
-                "informationUri":   "https://cwe.mitre.org",
-                "taxa":             [],
-                "isComprehensive":  False,
-            }],
-        }]
-    }
-
-
 def to_junit(results: Dict, suite_name: str = "websec") -> str:
     import xml.sax.saxutils as sx
     # SAYIM BİRLİĞİ: summary.json/report.html/SARIF ile AYNI kanonik küme (recon ve
@@ -611,14 +480,3 @@ def to_junit(results: Dict, suite_name: str = "websec") -> str:
         parts.append("  </testcase>")
     parts.append("</testsuite>")
     return "\n".join(parts)
-
-
-def export_sarif(results: dict, out_path: str) -> None:
-    """SARIF exporter — kanonik report_generator.export_sarif'e delege eder.
-
-    FORMAT TUTARLILIĞI (FAZ15): bu fonksiyon eskiden AYRI bir minimal SARIF üretiyordu
-    (integrations/sarif'in fingerprint-dedup + CWE-linking zenginliği OLMADAN) =
-    ikinci, sapan bir SARIF yolu. Çağıran yok (aktif yol report_generator.export_sarif)
-    ama olası dış importlar için tek-kaynağa bağlandı → her SARIF aynı üreticiden çıkar."""
-    from websecure.core.report_generator import export_sarif as _gen_export_sarif
-    _gen_export_sarif(results, out_path)

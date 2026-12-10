@@ -1,10 +1,9 @@
-"""Doğrulama ve kapılar: verify_and_score, davranışsal WAF uzlaştırma, CI fail kuralları.
+"""Doğrulama ve kapılar: verify_and_score, davranışsal WAF uzlaştırma, CI kapısı (_apply_ci_gates).
 
 websecure.core.reporting paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
 
 import json
-import logging as _ci_logging
 import os
 import re
 from typing import Any
@@ -18,7 +17,6 @@ from websecure.core.reporting._state import (
 from websecure.core.reporting._findings import (
     _coerce_final,
     _dedupe_findings,
-    _norm_sev_tr,
     _severity_rank,
 )
 from websecure.core.reporting._formats import (
@@ -26,53 +24,6 @@ from websecure.core.reporting._formats import (
 )
 
 
-_ci_logger = _ci_logging.getLogger("websecure.core.reporting")
-
-def should_fail_ci(cfg: dict, results: dict) -> bool:
-    """
-    CI Quality Gate Logic.
-    Determines if the scan should fail based on configuration and results.
-    """
-    ci_cfg = cfg.get("ci") or {}
-    fail_on = ci_cfg.get("fail_on") or []
-    if not fail_on:
-        return False
-    normalized_fail = [s.strip().lower() for s in fail_on if isinstance(s, str)]
-    if not normalized_fail:
-        return False
-    counts: dict[str, int] = {}
-    if "summary" in results and "counts" in results["summary"]:
-        raw = results["summary"]["counts"]
-        for k, v in (raw or {}).items():
-            canonical = _norm_sev_tr(str(k)).lower()
-            counts[canonical] = counts.get(canonical, 0) + int(v or 0)
-    elif "findings" in results:
-        _findings = results["findings"]
-        _findings_iter = (
-            _findings.items() if isinstance(_findings, dict)
-            else enumerate(_findings) if isinstance(_findings, list)
-            else []
-        )
-        for _cat, items in _findings_iter:
-            if not isinstance(items, (list, tuple)):
-                items = [items]
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                canonical = _norm_sev_tr(item.get("severity")).lower()
-                counts[canonical] = counts.get(canonical, 0) + 1
-
-    for severity, count in counts.items():
-        if count > 0:
-            if "any" in normalized_fail:
-                _ci_logger.error(f"CI Failure: {count} bulgu tespit edildi (kural: 'any')")
-                return True
-            if severity in normalized_fail:
-                _ci_logger.error(
-                    f"CI Failure: {count} bulgu — severity '{severity}' eşiği aşıldı"
-                )
-                return True
-    return False
 
 # add_result (full implementation) is defined below at line ~534 with normalization + redaction + alerts.
 # _GLOBAL_RESULTS is kept in sync by that implementation.

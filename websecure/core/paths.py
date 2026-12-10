@@ -91,7 +91,7 @@ def bundle_root() -> Path:
 
 def package_root() -> Path:
     """``websecure/`` paket dizini — ``wordlists/``, ``config/`` (profiller +
-    playbook'lar) ve ``reporters/templates/`` bunun altındadır.
+    playbook'lar) bunun altındadır.
 
     Dondurulmuş modda data dosyaları ``websecure/`` alt ağacıyla birlikte
     paketlenir; yoksa bundle köküne düşülür.

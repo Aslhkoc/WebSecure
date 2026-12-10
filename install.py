@@ -68,7 +68,6 @@ PACKAGES = [
     ("lxml>=5.2.2",             "lxml",            True,  "XML/HTML kütüphanesi"),
     ("tldextract>=5.1.2",       "tldextract",      True,  "Alan adı ayrıştırıcı"),
     ("cryptography>=42.0.0",    "cryptography",    True,  "RSA/AES (OAST şifreleme)"),
-    ("jinja2>=3.1.0",           "jinja2",          True,  "Şablon motoru"),
     ("cvss>=3.2",               "cvss",            True,  "CVSS skorlama"),
     ("regex>=2024.4.16",        "regex",           True,  "Gelişmiş regex"),
     ("PyYAML>=6.0",             "yaml",            True,  "YAML tarama profilleri + exploit playbook'ları"),

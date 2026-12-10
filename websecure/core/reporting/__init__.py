@@ -11,7 +11,7 @@ yalnız dış API'yi yeniden dışa aktarır (from websecure.core.reporting impo
   _formats     Çıktı biçimleri: JSON/SARIF/JUnit, kanıt (proof) ve evidence bundle, özet, grafikler.
   _markdown    Markdown rapor parçaları: port/TLS tabloları, taranan alanlar, exploit playbook, E-faz raporu.
   _compliance  ADIM 13 raporlama: OWASP Top 10 eşleme, compliance, trend analizi, remediation rehberi, PDF.
-  _pipeline    Rapor hattı: finalize_reports, perform_reporting, flush ve entegrasyon gönderimi.
+  _pipeline    Rapor hattı: perform_reporting, flush ve entegrasyon gönderimi.
 """
 from __future__ import annotations
 
@@ -66,16 +66,13 @@ from websecure.core.reporting._ingest import (
     get_bucket_results,
 )
 from websecure.core.reporting._gates import (
-    should_fail_ci,
     verify_and_score,
     reconcile_behavioral_waf,
 )
 from websecure.core.reporting._formats import (
     build_proofs,
     build_summary,
-    to_sarif,
     to_junit,
-    export_sarif,
 )
 from websecure.core.reporting._markdown import (
     _render_ports,
@@ -96,7 +93,6 @@ from websecure.core.reporting._compliance import (
     html_esc,
 )
 from websecure.core.reporting._pipeline import (
-    finalize_reports,
     perform_reporting,
     flush,
 )
@@ -151,14 +147,11 @@ __all__ = [
     '_console_alert',
     'get_results',
     'get_bucket_results',
-    'should_fail_ci',
     'verify_and_score',
     'reconcile_behavioral_waf',
     'build_proofs',
     'build_summary',
-    'to_sarif',
     'to_junit',
-    'export_sarif',
     '_render_ports',
     '_render_ssl_table',
     'render_markdown_report',
@@ -173,7 +166,6 @@ __all__ = [
     'RemediationGuideGenerator',
     'PDFReportBuilder',
     'html_esc',
-    'finalize_reports',
     'perform_reporting',
     'flush',
     'redact_sensitive',

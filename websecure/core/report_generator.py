@@ -1,153 +1,48 @@
 """
 websecure.core.report_generator
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Rapor oluşturma ve dışa aktarma yardımcıları.
-finalize_reports(), SARIF, JUnit, Markdown ve PDF işlevleri
-reporting.py'den bu modüle taşındı.
+Dosyaya SARIF / JUnit dışa aktarma — her format için TEK üretici:
 
-FAZ 4.1: reporting.py'den ayrıştırıldı.
-Geriye dönük uyumluluk: reporting.py bu modülden import edip re-export eder.
+* SARIF  → integrations/sarif.SARIFReport (kararlı parmak izi, CWE bağlantısı, dedup)
+* JUnit  → core.reporting.to_junit (summary/HTML ile aynı kanonik bulgu kümesi)
+
+Eskiden her iki fonksiyonda da paket-içi import başarısız olursa devreye giren
+ikinci, sapan minimal üreticiler vardı (pratikte hiç çalışmayan kopya kod).
 """
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# SARIF dışa aktarma
-# ---------------------------------------------------------------------------
+def _findings_of(results: Any) -> List[Dict]:
+    if isinstance(results, dict):
+        return results.get("findings") or results.get("final") or []
+    return results if isinstance(results, list) else []
+
 
 def export_sarif(results: Dict[str, Any], out_path: str) -> None:
-    """
-    SARIF 2.1.0 formatında rapor dosyası yazar.
-    `results` dict'inde 'findings' veya 'final' listesi beklenir.
-
-    integrations/sarif.SARIFReport'a delege eder (fingerprint, CWE linking, dedup dahil).
-    İmport başarısız olursa minimal SARIF fallback kullanılır.
-    """
-    findings: List[Dict] = []
-    if isinstance(results, dict):
-        findings = results.get("findings") or results.get("final") or []
-
+    """SARIF 2.1.0 raporu yazar. ``results`` içinde 'findings' veya 'final' listesi beklenir."""
+    from websecure.integrations.sarif import findings_to_sarif
     try:
-        from websecure.integrations.sarif import findings_to_sarif as _findings_to_sarif
-        _findings_to_sarif(findings, output_path=out_path, tool_source="websecure")
+        findings_to_sarif(_findings_of(results), output_path=out_path, tool_source="websecure")
         logger.info(f"[report_generator] SARIF raporu yazıldı: {out_path}")
-        return
-    except ImportError:
-        pass
-    except Exception as exc:
-        logger.warning(f"[report_generator] SARIF integration hatası, fallback kullanılıyor: {exc!r}")
+    except (OSError, ValueError, TypeError) as exc:
+        logger.error(f"[report_generator] SARIF yazılamadı ({out_path!r}): {exc!r}")
 
-    # Fallback: minimal SARIF 2.1.0
-    run: Dict[str, Any] = {
-        "tool": {
-            "driver": {
-                "name": "WebSecure",
-                "informationUri": "https://example.invalid",
-            }
-        },
-        "results": [],
-    }
-    for it in findings:
-        rule_id = it.get("cwe") or it.get("type") or "generic"
-        msg = it.get("message") or it.get("title") or it.get("type") or "finding"
-        # P10: include physicalLocation so SARIF viewers can link results to source
-        url_str = str(it.get("url") or "")
-        sarif_result: Dict[str, Any] = {
-            "ruleId": str(rule_id),
-            "message": {"text": str(msg)},
-        }
-        if url_str:
-            sarif_result["locations"] = [{
-                "physicalLocation": {
-                    "artifactLocation": {"uri": url_str},
-                }
-            }]
-        run["results"].append(sarif_result)
 
-    sarif = {
-        "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
-        "version": "2.1.0",
-        "runs": [run],
-    }
+def export_junit(results: Dict[str, Any], out_path: str, suite_name: str = "WebSecure") -> None:
+    """JUnit XML raporu yazar (core.reporting.to_junit)."""
+    from websecure.core.reporting import to_junit
     try:
-        with open(out_path, "w", encoding="utf-8") as fh:
-            json.dump(sarif, fh, indent=2, ensure_ascii=False)
-        logger.info(f"[report_generator] SARIF raporu yazıldı (fallback): {out_path}")
-    except OSError as exc:
-        logger.error(f"[report_generator] SARIF fallback dosyası yazılamadı ({out_path!r}): {exc!r}")
-
-
-# ---------------------------------------------------------------------------
-# JUnit XML dışa aktarma
-# ---------------------------------------------------------------------------
-
-def _xml_escape(s: str) -> str:
-    return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") \
-        .replace('"', "&quot;").replace("'", "&apos;")
-
-
-def export_junit(
-    results: Dict[str, Any],
-    out_path: str,
-    suite_name: str = "WebSecure",
-) -> None:
-    """
-    JUnit XML formatında rapor dosyası yazar.
-
-    reporting.to_junit()'e delege eder.
-    İmport başarısız olursa kendi minimal impl'ini kullanır.
-    """
-    try:
-        from websecure.core.reporting import to_junit as _to_junit
-        xml_str = _to_junit(results, suite_name=suite_name)
+        xml_str = to_junit(results, suite_name=suite_name)
         with open(out_path, "w", encoding="utf-8") as fh:
             fh.write(xml_str)
         logger.info(f"[report_generator] JUnit XML raporu yazıldı: {out_path}")
-        return
-    except ImportError:
-        pass
-    except Exception as exc:
-        logger.warning(f"[report_generator] JUnit integration hatası, fallback kullanılıyor: {exc!r}")
-
-    # Fallback: own minimal impl
-    items: List[Dict] = []
-    if isinstance(results, dict):
-        items = results.get("final") or results.get("findings") or []
-    elif isinstance(results, list):
-        items = results
-
-    lines = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        f'<testsuite name="{_xml_escape(suite_name)}" tests="{len(items)}">',
-    ]
-    for it in items:
-        sev = str(it.get("severity") or "Info")
-        name = f"{sev}:{it.get('type') or 'GEN'}"
-        lines.append(f'  <testcase classname="websecure" name="{_xml_escape(name)}">')
-        sev_lower = sev.lower()
-        if any(s in sev_lower for s in ("critical", "high", "medium")):
-            reason = str(it.get("reason") or it.get("message") or name)
-            lines.append(f'    <failure message="{_xml_escape(reason)}"/>')
-        lines.append("  </testcase>")
-    lines.append("</testsuite>")
-
-    try:
-        with open(out_path, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines))
-        logger.info(f"[report_generator] JUnit XML raporu yazıldı (fallback): {out_path}")
-    except OSError as exc:
-        logger.error(f"[report_generator] JUnit fallback dosyası yazılamadı ({out_path!r}): {exc!r}")
-
-
-# ---------------------------------------------------------------------------
-# finalize_reports — raporlama entry point'i
-# ---------------------------------------------------------------------------
+    except (OSError, ValueError, TypeError) as exc:
+        logger.error(f"[report_generator] JUnit yazılamadı ({out_path!r}): {exc!r}")
 
 
 __all__ = [

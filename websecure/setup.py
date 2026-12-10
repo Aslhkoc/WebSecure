@@ -37,7 +37,6 @@ if __name__ == "__main__":
             "lxml>=5.2.2",
             "tldextract>=5.1.2",
             "cryptography>=42.0.0",
-            "jinja2>=3.1.0",
             "cvss>=3.2",
             "pyyaml>=6.0",        # scan profiles + playbooks (ProfileLoader)
         ],
@@ -50,7 +49,7 @@ if __name__ == "__main__":
             "js": ["playwright>=1.46.0"],
             "selenium": ["selenium>=4.23.1", "webdriver-manager>=4.0.2"],
             "speed": ["python-Levenshtein>=0.25.0"],
-            "pdf": ["weasyprint>=61.0"],
+            "pdf": ["weasyprint>=61.0", "reportlab>=4.0.0"],
             # WAF bypass: curl_cffi en kritik bileşen (JA3/JA4 TLS taklidi)
             "bypass": [
                 "curl-cffi>=0.6.0",

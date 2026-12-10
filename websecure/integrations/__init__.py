@@ -35,8 +35,8 @@ Araçlar (11 araç tam entegreli)
 SARIF
 -----
 ```python
-from websecure.integrations import merge_tool_results_to_sarif
-merge_tool_results_to_sarif(results.values(), output_path="report.sarif.json")
+from websecure.integrations import findings_to_sarif
+findings_to_sarif(findings, output_path="report.sarif.json")
 ```
 """
 from __future__ import annotations
@@ -60,10 +60,8 @@ from websecure.integrations.base import (
 # SARIF normalizasyon
 # ---------------------------------------------------------------------------
 from websecure.integrations.sarif import (
-    SARIFNormalizer,
     SARIFReport,
     findings_to_sarif,
-    merge_tool_results_to_sarif,
 )
 
 # ---------------------------------------------------------------------------
@@ -149,9 +147,7 @@ __all__ = [
     "ToolStatus",
     # SARIF
     "SARIFReport",
-    "SARIFNormalizer",
     "findings_to_sarif",
-    "merge_tool_results_to_sarif",
     # Araçlar
     "NucleiWrapper",
     "FFUFWrapper",

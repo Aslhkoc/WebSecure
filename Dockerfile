@@ -74,7 +74,6 @@ RUN pip install --no-cache-dir \
         cryptography \
         pyOpenSSL \
         sslyze \
-        jinja2 \
         cvss \
         pyyaml \
         rich \

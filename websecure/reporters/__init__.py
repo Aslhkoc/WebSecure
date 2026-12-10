@@ -1,7 +1,7 @@
 """
 websecure.reporters
 ~~~~~~~~~~~~~~~~~~~~
-Rapor renderer paketi (markdown / html_dashboard / pdf).
+Rapor renderer paketi (markdown / html_dashboard). PDF: core.reporting.PDFReportBuilder.
 
 Format'lar arası ORTAK severity yardımcıları burada TEK KAYNAK olarak tutulur;
 eskiden markdown (_norm_sev_tr/_norm_sev_en/_sev_rank) ve html_dashboard (iki ayrı
