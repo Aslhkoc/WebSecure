@@ -203,6 +203,8 @@ def _cmd_scan(ns: argparse.Namespace, cfg: Dict[str, Any]) -> int:
         profile = getattr(ns, "profile", None) or cfg.get("profile")
         if profile:
             new_argv += ["--profile", profile]
+        if getattr(ns, "monitor", False):
+            new_argv.append("--monitor")
 
         sys.argv = new_argv
 
@@ -299,6 +301,8 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--tui",      action="store_true",    help="TUI modunu etkinleştir",     default=True)
     scan_p.add_argument("--no-tui",   action="store_true",    help="TUI'yi devre dışı bırak")
     scan_p.add_argument("--on-finding-webhook", metavar="URL", help="Her bulguda webhook tetikle")
+    scan_p.add_argument("--monitor",  action="store_true",
+                        help="Masaüstü canlı izleme penceresi aç (terminale ek)")
 
     # --------------------------------------------------------
     # init

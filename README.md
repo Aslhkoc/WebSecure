@@ -85,6 +85,10 @@ python -m websecure --target https://hedef.com --profile stealth
 # Tüm soruları atla, varsayılanlarla çalış (CI için)
 python -m websecure --target https://hedef.com --batch
 
+# Terminale ek olarak masaüstü canlı izleme penceresi aç
+# (arka planda akan kod; önde fazlar, denenen parametre/payload'lar, bulgular)
+python -m websecure --target https://hedef.com --monitor
+
 # Tüm seçenekler
 python -m websecure --help
 ```

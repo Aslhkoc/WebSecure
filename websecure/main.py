@@ -372,6 +372,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "compliance, api_only, authenticated (+ YAML özel profiller)")
     p.add_argument("--debug", action="store_true",
                    help="Detaylı hata ayıklama çıktılarını (DEBUG logs) göster")
+    p.add_argument("--monitor", action="store_true",
+                   help="Terminale EK olarak masaüstü canlı izleme penceresi aç "
+                        "(arka planda akan kod, önde fazlar/denenen payload'lar/bulgular)")
     p.add_argument("--wizard", action="store_true", help="Kurulum sihirbazını çalıştır")
     return p
 
@@ -505,6 +508,9 @@ def _startup_phase(cfg: dict) -> None:
 
 def _apply_cli_args(cfg: dict, args) -> None:
     """Apply parsed CLI flags to the config dict (headless, attack mode, OAST, etc.)."""
+    # Masaüstü izleme penceresi (live_monitor.monitor_window_requested okur)
+    if getattr(args, "monitor", False):
+        _os.environ["WEBSECURE_MONITOR_WINDOW"] = "1"
     # Offensive mode
     off = cfg.setdefault("offensive", {}) if isinstance(cfg, dict) else {}
     if args.attack or args.attack_unsafe or off.get("enabled") is True:

@@ -74,6 +74,8 @@ hiddenimports += [
     "bs4", "lxml", "tldextract", "cryptography",
     "cvss", "regex", "httpx", "h2", "yaml", "rich",
     "jsonschema", "reportlab",
+    # --monitor masaüstü izleme penceresi (core/monitor_window.py, stdlib tkinter)
+    "tkinter", "tkinter.font",
 ]
 
 # Native/ağır veya runtime'da indirilen — bilerek hariç (kod zarifçe degrade eder).
@@ -82,7 +84,7 @@ hiddenimports += [
 #    bile PyInstaller'ın transitif çekmesini engeller (exe ~200MB küçülür, frozen
 #    torch/CUDA init çökmesi önlenir).
 excludes = [
-    "playwright", "weasyprint", "tkinter",
+    "playwright", "weasyprint",
     "torch", "torchvision", "torchaudio",
     "sentence_transformers", "transformers", "sklearn", "scipy", "pandas",
 ]

@@ -26,6 +26,13 @@ def _run() -> None:
         except Exception:
             pass
 
+    # Masaüstü izleme penceresi alt süreci (live_monitor --monitor bunu başlatır):
+    # frozen exe'de "-m" olmadığından aynı exe bu bayrakla pencere olarak açılır.
+    from websecure.core.monitor_window import FROZEN_FLAG
+    if len(sys.argv) > 1 and sys.argv[1] == FROZEN_FLAG:
+        from websecure.core.monitor_window import main as _monitor_main
+        sys.exit(_monitor_main(sys.argv[1:]))
+
     from websecure.main import main
     main()
 

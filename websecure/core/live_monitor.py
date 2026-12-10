@@ -270,20 +270,21 @@ class LineView(MonitorView):
                     f"Findings: {totals['findings']}  IP Rotations: {totals['rotations']}{self._RS}\n")
 
 
-class PanelView(MonitorView):
-    """Yerinde güncellenen tek terminal paneli (rich.Live). Thread-safe."""
+class MonitorState:
+    """Canlı izleme DURUMU — terminal paneli (PanelView) ve masaüstü penceresi
+    (core.monitor_window) aynı sınıfı kullanır (SRP: durum ≠ çizim). Thread-safe.
+
+    Olay yöntemleri isteğe bağlı ``at`` (time.monotonic tabanlı an) alır: pencere
+    süreci olayları dosyadan sonradan okuduğunda gerçek zamanlamayı korur.
+    """
 
     _RATE_WINDOW_S = 10.0
-    _MAX_FINDINGS_SHOWN = 6
-    _MAX_DONE_SHOWN = 4
-    _MAX_FEED_SHOWN = 8          # canlı akışta görünen son deneme sayısı (sabit; birikmez)
 
-    def __init__(self, console: Any, log_path: Optional[Path]) -> None:
-        self._console = console
+    def __init__(self, feed_max: int = 8) -> None:
         self._lock = threading.RLock()
         self._info = ScanInfo()
         self._t0 = time.monotonic()
-        self._running: Dict[str, Dict[str, Any]] = {}       # pid -> {title, t0, last}
+        self._running: Dict[str, Dict[str, Any]] = {}       # pid -> {title, t0, last, payload}
         self._done: List[Tuple[str, str, float]] = []      # (başlık, durum, süre)
         self._findings: List[Dict[str, Any]] = []
         self._finding_index: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
@@ -291,10 +292,99 @@ class PanelView(MonitorView):
         self._events: Deque[str] = deque(maxlen=1)
         # Son denemeler (eski görünür-Chrome'un yerini alan canlı akış). Halka tampon:
         # bellek ve ekran boyu sabit; tam geçmiş istek günlüğü dosyasındadır.
-        self._feed: Deque[Dict[str, Any]] = deque(maxlen=self._MAX_FEED_SHOWN)
+        self._feed: Deque[Dict[str, Any]] = deque(maxlen=max(1, int(feed_max)))
         self._req_times: Deque[float] = deque()
         self._requests = 0
         self._blocked = 0
+
+    @staticmethod
+    def _now(at: Optional[float]) -> float:
+        return time.monotonic() if at is None else float(at)
+
+    def set_info(self, info: ScanInfo, at: Optional[float] = None) -> None:
+        with self._lock:
+            self._info = info
+            self._t0 = self._now(at)
+
+    def phase_started(self, pid: str, title: str, at: Optional[float] = None) -> None:
+        with self._lock:
+            self._running[pid] = {"title": title, "t0": self._now(at), "last": "", "payload": ""}
+
+    def phase_finished(self, pid: str, status: str, at: Optional[float] = None) -> None:
+        with self._lock:
+            st = self._running.pop(pid, None)
+            if st is not None:
+                self._done.append((st["title"], status, self._now(at) - st["t0"]))
+
+    def request(self, n, method, url, phase, param, payload, at: Optional[float] = None) -> None:
+        now = self._now(at)
+        with self._lock:
+            self._requests = n
+            self._req_times.append(now)
+            while self._req_times and now - self._req_times[0] > self._RATE_WINDOW_S:
+                self._req_times.popleft()
+            doing = f"{method} {_path_of(url)}" + (f"  ({param})" if param else "")
+            tried = _printable(payload) if payload else ""
+            st = self._running.get(phase or "")
+            if st is None and len(self._running) == 1:   # faz adı eşleşmezse tek çalışan faza yaz
+                st = next(iter(self._running.values()))
+            if st is not None:
+                st["last"] = doing
+                st["payload"] = tried
+            self._feed.append({
+                "ts": time.strftime("%H:%M:%S"), "n": n,
+                "phase": st["title"] if st is not None else (phase or "-"),
+                "method": (method or "").upper(), "path": _path_of(url),
+                "param": _printable(param, 40) if param else "", "payload": tried,
+            })
+
+    def event(self, kind: str, text: str, at: Optional[float] = None) -> None:
+        with self._lock:
+            if kind == "ban":
+                self._blocked += 1
+            label = {"rotation": "IP değişti", "ban": "Engellendi", "resume": "Kaldığı yerden"}.get(kind, kind)
+            self._events.append(f"{time.strftime('%H:%M:%S')} {label}: {_short(text, 70)}")
+
+    def finding(self, n: int, bucket: str, item: Dict[str, Any], at: Optional[float] = None) -> None:
+        sev = _sev_key(str(item.get("severity") or ""))
+        with self._lock:
+            rec = {
+                "t": self._now(at) - self._t0,
+                "sev": sev,
+                "type": str(item.get("type") or bucket),
+                "where": _path_of(str(item.get("url") or item.get("target") or "")),
+                "param": str(item.get("parameter") or item.get("param") or ""),
+            }
+            key = (sev, rec["type"], rec["where"], rec["param"])
+            # Aynı açık birden çok kez kaydedilebilir (kova/araç tekrarı) → tek satır, ×N.
+            prev = self._finding_index.get(key)
+            if prev is not None:
+                prev["count"] += 1
+                return
+            rec["count"] = 1
+            self._finding_index[key] = rec
+            self._findings.append(rec)
+            self._sev_counts[sev] += 1
+
+    def rate(self, now: Optional[float] = None) -> float:
+        """Son pencere (10 sn) içindeki istek/sn; istek gelmese de pencere kayar."""
+        now = self._now(now)
+        with self._lock:
+            while self._req_times and now - self._req_times[0] > self._RATE_WINDOW_S:
+                self._req_times.popleft()
+            return len(self._req_times) / self._RATE_WINDOW_S
+
+
+class PanelView(MonitorState, MonitorView):
+    """Yerinde güncellenen tek terminal paneli (rich.Live). Thread-safe."""
+
+    _MAX_FINDINGS_SHOWN = 6
+    _MAX_DONE_SHOWN = 4
+    _MAX_FEED_SHOWN = 8          # canlı akışta görünen son deneme sayısı (sabit; birikmez)
+
+    def __init__(self, console: Any, log_path: Optional[Path]) -> None:
+        MonitorState.__init__(self, feed_max=self._MAX_FEED_SHOWN)
+        self._console = console
         self._log_path = log_path
         self._log_fh: Any = None
         self._live: Any = None
@@ -309,9 +399,7 @@ class PanelView(MonitorView):
     # -- yaşam döngüsü -----------------------------------------------------
     def begin(self, info: ScanInfo) -> None:
         from rich.live import Live
-        with self._lock:
-            self._info = info
-            self._t0 = time.monotonic()
+        self.set_info(info)
         # Diğer modüllerin print/log çıktısı panelin ÜSTÜNE akar (redirect), panel sabit kalır.
         self._live = Live(get_renderable=self._render, console=self._console,
                           refresh_per_second=4, transient=True,
@@ -357,76 +445,20 @@ class PanelView(MonitorView):
             self._log_fh = None
         self._print_final(totals)
 
-    # -- olaylar -------------------------------------------------------------
-    def phase_started(self, pid: str, title: str) -> None:
-        with self._lock:
-            self._running[pid] = {"title": title, "t0": time.monotonic(), "last": ""}
-
-    def phase_finished(self, pid: str, status: str) -> None:
-        with self._lock:
-            st = self._running.pop(pid, None)
-            if st is not None:
-                self._done.append((st["title"], status, time.monotonic() - st["t0"]))
-
-    def request(self, n, method, url, phase, param, payload) -> None:
-        now = time.monotonic()
+    # -- olaylar (durum MonitorState'te; burada yalnız istek günlüğü) ---------
+    def request(self, n, method, url, phase, param, payload, at: Optional[float] = None) -> None:
+        MonitorState.request(self, n, method, url, phase, param, payload, at)
         line = f"{time.strftime('%H:%M:%S')} #{n:06d} [{phase or '-'}] {method} {url}"
         if param:
             line += f"  param={param}"
         if payload:
             line += f"  payload={payload!r}"
         with self._lock:
-            self._requests = n
-            self._req_times.append(now)
-            while self._req_times and now - self._req_times[0] > self._RATE_WINDOW_S:
-                self._req_times.popleft()
-            doing = f"{method} {_path_of(url)}" + (f"  ({param})" if param else "")
-            tried = _printable(payload) if payload else ""
-            st = self._running.get(phase or "")
-            if st is None and len(self._running) == 1:   # faz adı eşleşmezse tek çalışan faza yaz
-                st = next(iter(self._running.values()))
-            if st is not None:
-                st["last"] = doing
-                st["payload"] = tried
-            self._feed.append({
-                "ts": time.strftime("%H:%M:%S"), "n": n,
-                "phase": st["title"] if st is not None else (phase or "-"),
-                "method": (method or "").upper(), "path": _path_of(url),
-                "param": _printable(param, 40) if param else "", "payload": tried,
-            })
             if self._log_fh is not None:
                 try:
                     self._log_fh.write(line + "\n")
                 except (OSError, ValueError):
                     self._log_fh = None
-
-    def event(self, kind: str, text: str) -> None:
-        with self._lock:
-            if kind == "ban":
-                self._blocked += 1
-            label = {"rotation": "IP değişti", "ban": "Engellendi", "resume": "Kaldığı yerden"}.get(kind, kind)
-            self._events.append(f"{time.strftime('%H:%M:%S')} {label}: {_short(text, 70)}")
-
-    def finding(self, n: int, bucket: str, item: Dict[str, Any]) -> None:
-        sev = _sev_key(str(item.get("severity") or ""))
-        rec = {
-            "t": time.monotonic() - self._t0,
-            "sev": sev,
-            "type": str(item.get("type") or bucket),
-            "where": _path_of(str(item.get("url") or item.get("target") or "")),
-            "param": str(item.get("parameter") or item.get("param") or ""),
-        }
-        key = (sev, rec["type"], rec["where"], rec["param"])
-        with self._lock:
-            # Aynı açık birden çok kez kaydedilebilir (kova/araç tekrarı) → tek satır, ×N.
-            prev = self._finding_index.get(key)
-            if prev is not None:
-                prev["count"] += 1
-                return
-            rec["count"] = 1
-            self._finding_index[key] = rec
-            self._findings.append(rec)
-            self._sev_counts[sev] += 1
 
     def note(self, bucket: str, text: str) -> None:
         """Bilgi kayıtları panelde gösterilmez (rapora girer)."""
@@ -641,6 +673,139 @@ class PanelView(MonitorView):
                                   border_style=T.GREEN, padding=(0, 1)))
 
 
+class EventStreamView(MonitorView):
+    """Olayları JSON satırları olarak dosyaya yazar → masaüstü izleme penceresi
+    (core.monitor_window, AYRI süreç) bu dosyayı izler.
+
+    Dosya tabanlı aktarımın nedeni: pencere taramadan bağımsız yaşar (tarama
+    bitince açık kalır, pencere kapanınca tarama etkilenmez) ve geç açılsa bile
+    taramayı baştan yeniden oynatır. Yazma hatası taramayı ASLA bozmaz.
+    """
+
+    _MAX_FIELD = 400            # payload/URL alan tavanı (dosya ve pencere hafif kalsın)
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+        self._fh: Any = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._fh = open(path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+        except OSError as exc:
+            _logger.debug("[LiveMonitor] olay akışı açılamadı %s: %r", path, exc)
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def _emit(self, rec: Dict[str, Any]) -> None:
+        import json
+        rec["w"] = time.time()
+        with self._lock:
+            if self._fh is None:
+                return
+            try:
+                self._fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+            except (OSError, ValueError, TypeError):
+                self._fh = None
+
+    def _cut(self, v: Any) -> str:
+        return _short(str(v or ""), self._MAX_FIELD)
+
+    def begin(self, info: ScanInfo) -> None:
+        self._emit({"e": "begin", "target": info.target, "profile": info.profile,
+                    "auth": info.authenticated, "tor": info.tor,
+                    "phases": [list(p) for p in info.phases]})
+        try:
+            from websecure.core.monitor_window import launch
+            launch(self._path)
+        except Exception as exc:          # ekran yok / tkinter yok → tarama sürer
+            _logger.debug("[LiveMonitor] izleme penceresi açılamadı: %r", exc)
+
+    def phase_started(self, pid: str, title: str) -> None:
+        self._emit({"e": "ps", "pid": pid, "title": title})
+
+    def phase_finished(self, pid: str, status: str) -> None:
+        self._emit({"e": "pf", "pid": pid, "status": status})
+
+    def request(self, n, method, url, phase, param, payload) -> None:
+        self._emit({"e": "rq", "n": n, "m": method, "u": self._cut(url), "ph": phase,
+                    "pa": self._cut(param), "pl": self._cut(payload)})
+
+    def event(self, kind: str, text: str) -> None:
+        self._emit({"e": "ev", "k": kind, "x": self._cut(text)})
+
+    def finding(self, n: int, bucket: str, item: Dict[str, Any]) -> None:
+        self._emit({"e": "fd", "n": n, "b": bucket, "item": {
+            k: self._cut(item.get(k)) for k in ("severity", "type", "url", "target", "parameter", "param")
+            if item.get(k)}})
+
+    def note(self, bucket: str, text: str) -> None:
+        """Bilgi kayıtları pencerede gösterilmez."""
+
+    def alert(self, item: Dict[str, Any]) -> None:
+        """Bulgu zaten finding olayıyla gider."""
+
+    def finish(self, totals: Dict[str, int]) -> None:
+        self._emit({"e": "fin", "totals": dict(totals)})
+        with self._lock:
+            fh, self._fh = self._fh, None
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+class TeeView(MonitorView):
+    """Olayları birincil görünüme (terminal) ve ek görünümlere (pencere akışı)
+    dağıtır. Ek görünümdeki hata birincili ve taramayı etkilemez (Composite)."""
+
+    def __init__(self, primary: MonitorView, *extras: MonitorView) -> None:
+        self.primary = primary
+        self._extras = list(extras)
+
+    def _fan(self, name: str, *args: Any) -> None:
+        getattr(self.primary, name)(*args)
+        for v in self._extras:
+            try:
+                getattr(v, name)(*args)
+            except Exception as exc:
+                _logger.debug("[LiveMonitor] ek görünüm %s.%s hatası: %r", type(v).__name__, name, exc)
+
+    def begin(self, info: ScanInfo) -> None:
+        self._fan("begin", info)
+
+    def phase_started(self, pid: str, title: str) -> None:
+        self._fan("phase_started", pid, title)
+
+    def phase_finished(self, pid: str, status: str) -> None:
+        self._fan("phase_finished", pid, status)
+
+    def request(self, n, method, url, phase, param, payload) -> None:
+        self._fan("request", n, method, url, phase, param, payload)
+
+    def event(self, kind: str, text: str) -> None:
+        self._fan("event", kind, text)
+
+    def finding(self, n: int, bucket: str, item: Dict[str, Any]) -> None:
+        self._fan("finding", n, bucket, item)
+
+    def note(self, bucket: str, text: str) -> None:
+        self._fan("note", bucket, text)
+
+    def alert(self, item: Dict[str, Any]) -> None:
+        self._fan("alert", item)
+
+    def finish(self, totals: Dict[str, int]) -> None:
+        self._fan("finish", totals)
+
+
+def monitor_window_requested() -> bool:
+    """--monitor (main) → WEBSECURE_MONITOR_WINDOW=1: masaüstü izleme penceresi."""
+    return os.environ.get("WEBSECURE_MONITOR_WINDOW", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 # ---------------------------------------------------------------------------
 # Olay merkezi
 # ---------------------------------------------------------------------------
@@ -669,6 +834,13 @@ class LiveMonitor:
         except Exception as exc:              # panel kurulamadıysa satır görünümüne düş
             _logger.debug("[LiveMonitor] panel başlatılamadı, satır görünümü: %r", exc)
             view = LineView()
+        if monitor_window_requested():        # --monitor: terminale EK masaüstü penceresi
+            stream = EventStreamView(_event_stream_path(info.target))
+            try:
+                stream.begin(info)
+                view = TeeView(view, stream)
+            except Exception as exc:
+                _logger.debug("[LiveMonitor] izleme akışı başlatılamadı: %r", exc)
         self._view = view
         self._active = True
         if not self._atexit_set:           # Ctrl+C / beklenmeyen çıkışta panel açık kalmasın
@@ -681,7 +853,8 @@ class LiveMonitor:
             return
         self._active = False
         totals = self._totals()
-        was_panel = isinstance(self._view, PanelView)
+        primary = self._view.primary if isinstance(self._view, TeeView) else self._view
+        was_panel = isinstance(primary, PanelView)
         try:
             self._view.finish(totals)
         finally:
@@ -774,15 +947,25 @@ def _choose_view(target: str, *, debug: bool) -> MonitorView:
     return PanelView(console, _request_log_path(target))
 
 
+def _scan_log_file(prefix: str, target: str, ext: str) -> Path:
+    """output/logs/<prefix>_<hedef>_<zaman>.<ext> — dosya adına güvenli hedef."""
+    from websecure.core.paths import output_dir
+    host = (urlparse(target).netloc or target or "scan").replace(":", "_")
+    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in host)[:60]
+    return output_dir() / "logs" / f"{prefix}_{safe}_{time.strftime('%Y%m%d_%H%M%S')}.{ext}"
+
+
 def _request_log_path(target: str) -> Optional[Path]:
     try:
-        from websecure.core.paths import output_dir
-        host = (urlparse(target).netloc or target or "scan").replace(":", "_")
-        safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in host)[:60]
-        return output_dir() / "logs" / f"requests_{safe}_{time.strftime('%Y%m%d_%H%M%S')}.log"
+        return _scan_log_file("requests", target, "log")
     except Exception as exc:
         _logger.debug("[LiveMonitor] istek günlüğü yolu kurulamadı: %r", exc)
         return None
+
+
+def _event_stream_path(target: str) -> Path:
+    """İzleme penceresi olay dosyası: output/logs/monitor_<hedef>_<zaman>.jsonl."""
+    return _scan_log_file("monitor", target, "jsonl")
 
 
 def scan_info_from_ctx(ctx: Any, phases: Iterable[Tuple[str, str]]) -> ScanInfo:
