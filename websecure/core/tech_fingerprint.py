@@ -23,6 +23,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from .tech_inventory import (
+    DetectedProduct, TechInventory, ingest_server_header, ingest_powered_by,
+    parse_version, CAT_CMS, CAT_FRAMEWORK,
+)
+
 _logger = logging.getLogger(__name__)
 
 
@@ -142,6 +147,10 @@ class TechProfile:
     sqli_dialects: List[str] = field(default_factory=list)   # ["mysql", "mssql", ...]
     ssti_engines: List[str] = field(default_factory=list)     # ["jinja2", "twig", ...]
     xss_contexts: List[str] = field(default_factory=list)     # ["html", "attr", "script"]
+
+    # Version intelligence (feeds the CVE-correlation engine)
+    versions: Dict[str, str] = field(default_factory=dict)    # product -> version
+    products: List[Any] = field(default_factory=list)         # List[DetectedProduct]
 
 
     def top_technologies(self, n: int = 5) -> List[str]:
@@ -279,6 +288,7 @@ class TechFingerprinter:
         self._detect_db_from_body(profile, body)
         self._detect_waf(profile, hdrs)
         self._derive_stack(profile)
+        self._detect_versions(profile, hdrs, body)
 
         _logger.info(
             f"[Fingerprint] {url} → "
@@ -333,6 +343,56 @@ class TechFingerprinter:
                 profile.waf = waf
                 self._add_tech(profile, f"WAF:{waf}", 0.90)
                 return
+
+    # CMS/generator version signatures (body <meta generator> + X-Generator)
+    _CMS_VERSION_RES: List[Tuple[Any, str]] = [
+        (re.compile(r"""<meta[^>]+generator['"][^>]+content=['"]\s*WordPress\s+([0-9][0-9.]*)""", re.I), "WordPress"),
+        (re.compile(r"""<meta[^>]+content=['"]\s*WordPress\s+([0-9][0-9.]*)""", re.I), "WordPress"),
+        (re.compile(r"""<meta[^>]+generator['"][^>]+content=['"]\s*Drupal\s+([0-9][0-9.]*)""", re.I), "Drupal"),
+        (re.compile(r"""<meta[^>]+generator['"][^>]+content=['"]\s*Joomla!?\s*-?\s*([0-9][0-9.]*)""", re.I), "Joomla"),
+    ]
+
+    def _detect_versions(self, profile: TechProfile, hdrs: Dict[str, str], body: str) -> None:
+        """
+        Extract concrete *versions* (not just names) from headers and body and
+        build a :class:`TechInventory`.  This is what makes CVE correlation
+        possible on the web layer — ``Server: Apache/2.4.49`` → Apache 2.4.49.
+        The inventory is attached to ``profile.products`` so the CVE engine can
+        consume it alongside nmap's service versions.
+        """
+        inv = TechInventory()
+        ingest_server_header(inv, hdrs.get("server"))
+        ingest_powered_by(inv, hdrs.get("x-powered-by"))
+
+        # Explicit ASP.NET version headers.
+        for h, label in (("x-aspnet-version", "ASP.NET"),
+                         ("x-aspnetmvc-version", "ASP.NET MVC")):
+            v = parse_version(hdrs.get(h))
+            if v:
+                inv.add(DetectedProduct(
+                    name=label, category=CAT_FRAMEWORK, version=v, source="header",
+                    confidence=0.9, evidence=f"{h}: {hdrs.get(h)}"[:300]))
+
+        # X-Generator header (Drupal/Joomla/other CMS sometimes expose version).
+        gen = (hdrs.get("x-generator") or "").strip()
+        gv = parse_version(gen)
+        if gen and gv:
+            inv.add(DetectedProduct(
+                name=gen.split()[0], category=CAT_CMS, version=gv, source="header",
+                confidence=0.8, evidence=f"X-Generator: {gen}"[:300]))
+
+        # CMS version from body <meta generator>.
+        for rx, label in self._CMS_VERSION_RES:
+            m = rx.search(body or "")
+            if m:
+                inv.add(DetectedProduct(
+                    name=label, category=CAT_CMS, version=m.group(1), source="body",
+                    confidence=0.85, evidence=m.group(0)[:200]))
+
+        profile.products = inv.products()
+        profile.versions = {p.name: p.version for p in profile.products if p.version}
+        if profile.versions:
+            _logger.info("[Fingerprint] versions: %s", profile.versions)
 
     def _derive_stack(self, profile: TechProfile) -> None:
         """Derive higher-level attributes and payload recommendations from detected techs."""

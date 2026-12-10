@@ -28,6 +28,10 @@ from websecure.core.reporting import verify_and_score
 
 # Plan B — Nessus-style response behaviour analysis components
 from websecure.core.tech_fingerprint import TechFingerprinter as _TechFingerprinter
+from websecure.core.tech_inventory import (
+    TechInventory as _TechInventory,
+    ingest_nmap_ports as _ingest_nmap_ports,
+)
 from websecure.core.endpoint_prioritizer import EndpointPrioritizer as _EndpointPrioritizer
 from websecure.core.evidence_chain import EvidenceChainBuilder as _EvidenceChainBuilder
 _PLAN_B_AVAILABLE = True
@@ -1205,9 +1209,28 @@ def _fingerprint_technology(url, results, session):
                 "waf": _tech_profile.waf,
                 "sqli_dialects": _tech_profile.sqli_dialects,
                 "ssti_engines": _tech_profile.ssti_engines,
+                "versions": getattr(_tech_profile, "versions", {}),
             }
             if callable(globals().get("add_result")):
                 add_result("tech_profile", results["tech_profile"])
+
+            # Birleşik teknoloji envanteri — CVE korelasyonunun tüketeceği TEK ağız.
+            # HTTP fingerprint ürünleri (versiyon ayıklanmış) + nmap servis
+            # versiyonları/CPE'leri tek DetectedProduct modelinde toplanır.
+            try:
+                _inv = _TechInventory()
+                _inv.add_many(list(getattr(_tech_profile, "products", []) or []))
+                _ingest_nmap_ports(
+                    _inv, results.get("nmap") or results.get("port_scan") or [])
+                results["tech_inventory"] = _inv.to_dict()
+                _logger.info(
+                    "[PlanB/B5] Teknoloji envanteri: %d ürün (%d versiyonlu), %d CPE",
+                    results["tech_inventory"]["count"],
+                    results["tech_inventory"]["versioned"],
+                    len(results["tech_inventory"]["cpes"]),
+                )
+            except Exception as _inv_exc:
+                _logger.debug("[PlanB/B5] envanter kurulamadı: %r", _inv_exc)
             _logger.info(
                 f"[PlanB/B5] Tech: {_tech_profile.top_technologies(3)} | "
                 f"SQLi: {_tech_profile.sqli_dialects} | "
