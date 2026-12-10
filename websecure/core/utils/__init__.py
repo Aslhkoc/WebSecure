@@ -11,6 +11,7 @@ from .net import (
     same_origin,
     same_site,
     registrable_domain,
+    is_public_dns_name,
     is_junk_url,
     is_streaming_endpoint,
     is_static_asset,
@@ -58,7 +59,7 @@ __all__ = [
     # net
     "silence_insecure_request_warnings", "allowed_http_methods", "build_raw_http_request",
     "build_response_head", "normalize_url",
-    "canonicalize_url", "same_origin", "same_site", "registrable_domain", "is_junk_url",
+    "canonicalize_url", "same_origin", "same_site", "registrable_domain", "is_public_dns_name", "is_junk_url",
     "is_streaming_endpoint", "is_static_asset",
     "validate_url",
     # helpers

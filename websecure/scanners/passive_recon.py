@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Se
 
 from .base import BaseScanner
 from websecure.core.reporting import add_result as _add_result
-from websecure.core.utils.net import is_junk_url, is_static_asset, registrable_domain
+from websecure.core.utils.net import is_junk_url, is_public_dns_name, is_static_asset, registrable_domain
 from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
@@ -648,30 +648,6 @@ class APISchemaDiscovery(BaseScanner):
 # Hedef-adı türevli pasif keşif için ortak yardımcılar (kapsam + DNS-over-HTTPS)
 # ---------------------------------------------------------------------------
 
-# Genel DNS'te sahibi olamayan (RFC 2606/6761/8375 + yaygın iç ağ) son ekler.
-_NON_PUBLIC_SUFFIXES = (
-    ".localhost", ".local", ".localdomain", ".internal", ".lan", ".home.arpa",
-    ".test", ".example", ".invalid",
-)
-
-
-def _is_public_dns_name(host: str) -> bool:
-    """Host, genel DNS'te kayıtlı olabilecek bir alan adı mı?
-
-    IP literal, localhost, tek-etiketli ve ayrılmış-TLD host'lar için addan
-    türetilen keşif (kova adı tahmini, SPF/DMARC/DKIM) anlamsızdır: ``127.0.0.1``
-    → ``127.s3.amazonaws.com`` başkasına ait bir kovayı hedefe bağlar (FP).
-    """
-    h = (host or "").strip().strip("[]").rstrip(".").lower()
-    if "." not in h:
-        return False
-    try:
-        ipaddress.ip_address(h)
-        return False
-    except ValueError:
-        return not h.endswith(_NON_PUBLIC_SUFFIXES)
-
-
 # DNS-over-HTTPS JSON API'leri. Taramanın kendi oturumu kullanılır → Tor modunda
 # DNS de Tor'dan geçer (dig/nslookup alt süreci veya socket.gethostbyname socket
 # yamasını atlayıp sızdırırdı), platformdan/dil ayarından bağımsızdır ve NXDOMAIN'i
@@ -789,7 +765,7 @@ class CloudBucketScanner(BaseScanner):
     def scan(self, host: str, page_text: str = "") -> List[Dict[str, Any]]:
         referenced = self._referenced(page_text)
         candidates = set(referenced)
-        if _is_public_dns_name(host):
+        if is_public_dns_name(host):
             candidates |= self._guessed(host)
         else:
             logger.debug(f"[CloudBucket] {host!r} genel alan adı değil — isim tahmini atlandı")
@@ -908,7 +884,7 @@ class ShodanScanner(BaseScanner):
             ip_obj = None
         if ip_obj is not None and not ip_obj.is_global:
             return []                            # özel/loopback IP: Shodan'da veri yok
-        if ip_obj is None and not _is_public_dns_name(host):
+        if ip_obj is None and not is_public_dns_name(host):
             return []
 
         findings: List[Dict[str, Any]] = []
@@ -1008,7 +984,7 @@ class GitHubDorkScanner(BaseScanner):
             logger.info("[GitHub] GITHUB_TOKEN yok — kod-arama API'si auth zorunlu kılar, "
                         "GitHub dork atlanıyor. Ücretsiz token: github.com/settings/tokens")
             return []
-        if not _is_public_dns_name(domain):
+        if not is_public_dns_name(domain):
             return []                # "127.0.0.1" password → rastgele depolar (FP seli)
 
         import time as _time
@@ -1092,7 +1068,7 @@ class WaybackScanner(BaseScanner):
     def scan(self, target: str) -> List[Dict[str, Any]]:
         p = urlparse(target if "://" in str(target) else f"https://{target}")
         host = (p.hostname or "").lower()
-        if not _is_public_dns_name(host):
+        if not is_public_dns_name(host):
             logger.debug(f"[Wayback] {host!r} genel alan adı değil — atlandı")
             return []
         archived = self._fetch(registrable_domain(host))
@@ -1187,7 +1163,7 @@ class CloudDetector(BaseScanner):
     def scan(self, url: str) -> List[Dict[str, Any]]:
         host = (urlparse(url).hostname or "").lower()
         detected = self._from_headers(url)
-        cnames = (_doh_records(self.session, host, "CNAME") or []) if _is_public_dns_name(host) else []
+        cnames = (_doh_records(self.session, host, "CNAME") or []) if is_public_dns_name(host) else []
         for cname in cnames:
             detected.update(provider for suffix, provider in self._CNAME_PROVIDERS.items()
                             if cname == suffix or cname.endswith("." + suffix))
@@ -1231,7 +1207,7 @@ class EmailHarvester(BaseScanner):
         return self.scan(target, kwargs.get("domain") or urlparse(target).hostname or target)
 
     def scan(self, target_url: str, domain: str) -> List[Dict[str, Any]]:
-        if not _is_public_dns_name(domain):
+        if not is_public_dns_name(domain):
             return []                # IP/localhost: e-postayı hedefe atfedecek alan adı yok
         apex = registrable_domain(domain)
         parsed = urlparse(target_url)
@@ -1379,7 +1355,7 @@ class EmailSecurityScanner(BaseScanner):
         return self.scan(kwargs.get("domain") or urlparse(target).hostname or target)
 
     def scan(self, domain: str) -> List[Dict[str, Any]]:
-        if not _is_public_dns_name(domain):
+        if not is_public_dns_name(domain):
             logger.debug(f"[EmailSecurity] {domain!r} genel alan adı değil — atlandı")
             return []
         apex = registrable_domain(domain)

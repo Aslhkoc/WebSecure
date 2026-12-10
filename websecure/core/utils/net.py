@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import logging
 from http.server import BaseHTTPRequestHandler
@@ -273,6 +274,32 @@ def registrable_domain(host: str) -> str:
     if len(labels[-1]) == 2 and labels[-2] in _MULTI_PART_SLD:
         return ".".join(labels[-3:])
     return ".".join(labels[-2:])
+
+
+# Genel DNS'te sahibi olamayan (RFC 2606/6761/8375 + yaygın iç ağ) son ekler.
+NON_PUBLIC_SUFFIXES = (
+    ".localhost", ".local", ".localdomain", ".internal", ".lan", ".home.arpa",
+    ".test", ".example", ".invalid",
+)
+
+
+def is_public_dns_name(host: str) -> bool:
+    """Host, genel DNS'te kayıtlı olabilecek bir alan adı mı?
+
+    IP literal, localhost, tek-etiketli ve ayrılmış-TLD host'lar için addan
+    türetilen keşif (subdomain enum, crt.sh, takeover, kova adı tahmini,
+    SPF/DMARC/DKIM) anlamsızdır ve boşuna çalışır ya da FP üretir:
+    ``127.0.0.1`` → ``127.s3.amazonaws.com`` başkasına ait kovayı hedefe bağlar.
+    Tüm ad-türevli keşif adımlarının TEK kapısı.
+    """
+    h = (host or "").strip().strip("[]").rstrip(".").lower()
+    if "." not in h:
+        return False
+    try:
+        ipaddress.ip_address(h)
+        return False
+    except ValueError:
+        return not h.endswith(NON_PUBLIC_SUFFIXES)
 
 
 def same_site(url_a: str, url_b: str) -> bool:

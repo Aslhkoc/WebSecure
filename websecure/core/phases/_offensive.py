@@ -736,8 +736,38 @@ def _runner_scanners_tls(ctx) -> None:
     if not mod or not hasattr(mod, "scan_tls"):
         return
     base_url = (getattr(ctx, "url", None) or getattr(ctx, "base_url", None) or "")
-    # scanners.tls.scan_tls(url, results=...)
-    mod.scan_tls(base_url, results=getattr(ctx, "results", {}))
+    tls_url = _tls_endpoint(base_url)
+    if not tls_url:
+        # http:// hedefte TLS paketi düz-HTTP portuna (80/3000…) el sıkışması
+        # dener → tüm sertifika/protokol/cipher/BEAST/ROBOT turu boşuna çalışır.
+        add_result("meta", {"stage": "tls", "status": "skipped:no-tls-listener"})
+        return
+    mod.scan_tls(tls_url, results=getattr(ctx, "results", {}))
+
+
+def _tls_endpoint(base_url: str, timeout: float = 5.0) -> str:
+    """TLS taramasının hedefi: https:// ise kendisi; http:// ise aynı host'ta
+    443'te TLS dinliyorsa ``https://host`` (http→https yönlendiren siteler),
+    dinlemiyorsa boş (TLS fazı uygulanmaz)."""
+    import socket
+    import ssl
+    from urllib.parse import urlparse as _urlparse
+    p = _urlparse(base_url or "")
+    if p.scheme == "https":
+        return base_url
+    host = p.hostname
+    if p.scheme != "http" or not host:
+        return ""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, 443), timeout=timeout) as raw:
+            with ctx.wrap_socket(raw, server_hostname=host):
+                pass
+    except (OSError, ssl.SSLError, ValueError):
+        return ""
+    return f"https://{host}" if ":" not in host else f"https://[{host}]"
 
 # ----------------------------- Plan oluşturucu -----------------------------
 
@@ -1080,12 +1110,23 @@ def _runner_subdomain_takeover(ctx) -> None:
         add_result("meta", {"stage": "subdomain_takeover", "status": "skipped:module-not-found"})
         return
     url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
+    from urllib.parse import urlparse as _urlparse
+    from websecure.core.utils.net import is_public_dns_name
+    if not is_public_dns_name(_urlparse(url if "://" in url else f"//{url}").hostname or ""):
+        add_result("meta", {"stage": "subdomain_takeover", "status": "skipped:not-public-dns-name"})
+        return
     sess = getattr(ctx, "session", None)
     results = _ensure_results_bucket(ctx)
     try:
+        # Keşif fazının ('subdomain') gerçekten bulduğu alt alanlar: eskiden hiç
+        # geçirilmiyordu → takeover yalnız tahmini önekleri deniyordu.
+        from websecure.core.reporting import get_results as _get_results
+        subs = [str(it.get("subdomain") or "").strip()
+                for it in (_get_results().get("subdomains") or []) if isinstance(it, dict)]
+        subs = [s for s in subs if s]
         run_fn = getattr(mod, "run", None)
         if callable(run_fn):
-            run_fn(url, session=sess, results=results, debug=False)
+            run_fn(url, session=sess, results=results, debug=False, subdomains=subs)
     except Exception as e:
         _logger.warning(f"[phases] Subdomain Takeover runner error: {e}")
         _report_phase_error("subdomain_takeover", "phases._runner_subdomain_takeover", e)

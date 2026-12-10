@@ -28,6 +28,7 @@ except ImportError:
 
 from websecure.scanners.base import BaseScanner
 from websecure.core.concurrency import ContextThreadPoolExecutor
+from websecure.core.utils.net import is_public_dns_name
 
 logger = logging.getLogger(__name__)
 
@@ -677,6 +678,18 @@ class SubdomainScanner(BaseScanner):
         domain = _extract_domain(target)
         if not domain:
             logger.warning("[Subdomain] Geçerli domain çıkarılamadı.")
+            return []
+        if not is_public_dns_name(domain):
+            # IP / localhost / ayrılmış TLD: crt.sh, HackerTarget, '{word}.127.0.0.1'
+            # DNS-brute, zone transfer, ASN — hepsi boşuna çalışır (bulgu üretemez).
+            logger.info(f"[Subdomain] {domain} bir IP/yerel ad — subdomain keşfi atlanıyor")
+            if stream:
+                try:
+                    from websecure.core.reporting import add_result as _meta
+                    _meta("meta", {"stage": "subdomain", "status": "skipped:not-public-dns-name",
+                                   "target": domain})
+                except Exception as _m_exc:  # pragma: no cover
+                    logger.debug(f"[Subdomain] meta yazılamadı: {_m_exc!r}")
             return []
 
         # Lazy import so standalone use (stream=False) keeps zero reporting coupling.

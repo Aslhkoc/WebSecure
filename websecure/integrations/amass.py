@@ -13,7 +13,6 @@ Amass subdomain + ASN keşif entegrasyonu.
 """
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import os
@@ -27,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
+from websecure.core.utils.net import is_public_dns_name
 from websecure.integrations.base import (
     ToolFinding,
     ToolIntegration,
@@ -41,18 +41,6 @@ logger = logging.getLogger(__name__)
 
 # Windows: alt sürecin YENİ konsol penceresi açmasını engelle (POSIX'te 0 = etkisiz).
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-
-
-def _is_ip_or_local(host: str) -> bool:
-    """IP adresi / localhost: alt alan adı keşfinin anlamı yok (amass/subfinder atlanır)."""
-    h = (host or "").strip().strip("[]").lower()
-    if h in ("localhost",) or h.endswith(".localhost"):
-        return True
-    try:
-        ipaddress.ip_address(h)
-        return True
-    except ValueError:
-        return False
 
 
 class AmassEngine:
@@ -186,7 +174,7 @@ class AmassWrapper(ToolIntegration):
                 stderr=f"Geçersiz hedef domain: {target!r}",
             )
 
-        if _is_ip_or_local(domain):
+        if not is_public_dns_name(domain):
             logger.info(f"[Amass] {domain} bir IP/yerel ad — alt alan adı keşfi atlanıyor")
             return ToolResult(tool=self.tool_name, target=target, status=ToolStatus.SKIPPED,
                               stderr="hedef IP/yerel ad: subdomain keşfi uygulanmaz")
@@ -508,7 +496,7 @@ class SubfinderIntegration(ToolIntegration):
             return ToolResult(tool=self.tool_name, target=target,
                               status=ToolStatus.ERROR, stderr="Invalid domain")
 
-        if _is_ip_or_local(domain):
+        if not is_public_dns_name(domain):
             logger.info(f"[subfinder] {domain} bir IP/yerel ad — alt alan adı keşfi atlanıyor")
             return ToolResult(tool=self.tool_name, target=target, status=ToolStatus.SKIPPED,
                               stderr="hedef IP/yerel ad: subdomain keşfi uygulanmaz")

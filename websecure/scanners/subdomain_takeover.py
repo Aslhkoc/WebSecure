@@ -15,9 +15,10 @@ import re
 import socket
 import subprocess
 import urllib.parse
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from websecure.scanners.base import BaseScanner
+from websecure.core.utils.net import is_public_dns_name
 
 logger = logging.getLogger(__name__)
 
@@ -192,10 +193,21 @@ class CNAMEDanglingChecker(BaseScanner):
     def run(self, target: str, subdomains: Optional[List[str]] = None, **kwargs) -> List[Dict]:
         results: List[Dict] = []
         parsed  = urllib.parse.urlparse(target)
-        domain  = (parsed.netloc or parsed.path).split(":")[0]
+        domain  = (parsed.hostname or parsed.path.split("/")[0] or "").split(":")[0].lower()
+        # IP / localhost / ayrılmış TLD: CNAME'i olamaz, '{www}.127.0.0.1' adayları
+        # anlamsız — tüm CNAME/NXDOMAIN/HTTP turu boşuna çalışırdı.
+        if not is_public_dns_name(domain):
+            return results
 
-        # Test target domain + common subdomains
-        candidates = [domain] + (subdomains or []) + self._gen_subdomains(domain)
+        # Önce hedefin kendisi, sonra keşif fazının GERÇEKTEN bulduğu subdomain'ler
+        # (bütçe [:50] tahmin listesine harcanmasın), en son tahmini önekler.
+        seen: Set[str] = set()
+        candidates: List[str] = []
+        for c in [domain] + list(subdomains or []) + self._gen_subdomains(domain):
+            c = (c or "").strip().lower().rstrip(".")
+            if c and c not in seen and is_public_dns_name(c):
+                seen.add(c)
+                candidates.append(c)
 
         for candidate in candidates[:50]:
             cname = _resolve_cname(candidate)
