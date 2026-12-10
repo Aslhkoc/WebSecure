@@ -526,6 +526,40 @@ class NmapWrapper(ToolIntegration):
             args += ["--spoof-mac", "0"]      # rastgele MAC (yalnızca aynı LAN'da etkili)
         return args
 
+    @staticmethod
+    def _sanitize_extra_args(extra_args: Optional[List[str]]) -> List[str]:
+        """extra_args'tan tarama GÜCÜNÜ DÜŞÜREN / modun zaten sahip olduğu bayrakları ayıkla.
+
+        Mod (aggressive/deep...) zamanlama şablonunu (-T4), tarama türünü (-sS/-sT),
+        -sV/-sC/-A/-O'yu KENDİSİ belirler. Config `nmap.arguments` bunları tekrar
+        eklerse sorun olur: nmap SON zamanlama şablonunu kullandığından, eklenen
+        bir `-T3` modun `-T4`'ünü sessizce düşürür (tam gücü kırar). Bu yüzden
+        extra_args yalnızca EK bayraklar içindir; mod-sahipli bayraklar süzülür.
+        Kullanıcı gerçekten yavaş tarama istiyorsa `scan_profile`/mode ile seçmeli.
+        """
+        if not extra_args:
+            return []
+        _owned_exact = {"-sV", "-sC", "-A", "-O", "-sS", "-sT", "-sU",
+                        "--version-all", "--osscan-guess", "-Pn", "--unprivileged"}
+        out: List[str] = []
+        skip_next = False
+        for tok in extra_args:
+            if skip_next:
+                skip_next = False
+                continue
+            t = str(tok).strip()
+            # Zamanlama şablonu (-T0..-T5) → modun tam-güç zamanlamasını ezmesin
+            if len(t) == 3 and t.startswith("-T") and t[2].isdigit():
+                continue
+            if t in _owned_exact:
+                continue
+            # --version-intensity N → mod zaten 9 veriyor; ayıkla (değerini de atla)
+            if t == "--version-intensity":
+                skip_next = True
+                continue
+            out.append(t)
+        return out
+
     def _resolve_binary(self, name: str) -> None:
         """Ortak çözüm (tam yol → tools/ → PATH) + yalnız nmap'e özgü kurulum konumları
         (Windows Program Files / registry, Linux/macOS standart dizinleri)."""
@@ -834,8 +868,9 @@ class NmapWrapper(ToolIntegration):
                 "--unprivileged",
             ]
 
-        if extra_args:
-            phase2.extend(extra_args)
+        _extra = self._sanitize_extra_args(extra_args)
+        if _extra:
+            phase2.extend(_extra)
 
         phase2.extend(self._obfuscation_args(raw))
         self._inject_proxy(phase2, proxy)
@@ -1014,8 +1049,9 @@ class NmapWrapper(ToolIntegration):
                 "--unprivileged",
             ]
 
-        if extra_args:
-            phase2.extend(extra_args)
+        _extra = self._sanitize_extra_args(extra_args)
+        if _extra:
+            phase2.extend(_extra)
 
         self._inject_proxy(phase2, proxy)
         _, xml2, _, _ = _run_nmap(self.binary, phase2, target, timeout=timeout)
@@ -1081,8 +1117,9 @@ class NmapWrapper(ToolIntegration):
         ]
         if on_windows and not raw:
             phase2 += ["--unprivileged"]
-        if extra_args:
-            phase2.extend(extra_args)
+        _extra = self._sanitize_extra_args(extra_args)
+        if _extra:
+            phase2.extend(_extra)
 
         phase2.extend(self._obfuscation_args(raw))
         self._inject_proxy(phase2, proxy)

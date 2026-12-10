@@ -580,22 +580,10 @@
     "decoys": 8,
     "spoof_mac": false,
     "_decoys_note": "Raw-socket (Admin+Npcap) varken N sahte IP + gercek IP ile tarar. UYARI: gercek IP'yi GIZLEMEZ, sadece decoy'lar arasinda karistirir; hedef yine gercek IP'yi gorur. -sT/Tor modunda calismaz. 0 = kapali.",
-    "ports": [
-      80,
-      443,
-      22,
-      21,
-      8080,
-      8443,
-      3306,
-      5432,
-      3389
-    ],
-    "arguments": [
-      "-sV",
-      "-T3",
-      "-sC"
-    ]
+    "ports": [],
+    "arguments": [],
+    "_arguments_note": "EK bayraklar için (additive). Boş = integration'ın tam-güç profili. Buraya -T0..-T5/-sV/-sC/-A/-O/-sS/-sT yazmayın: integration bunları _sanitize_extra_args ile süzer (eklenen -T3 modun -T4'ünü düşürürdü).",
+    "_ports_note": "Boş = TAM GÜÇ port keşfi (aggressive→top-1000, deep/full→65535). Belirli port listesi yalnız hedefi daraltmak istenirse; boş bırakmak max güçtür."
   },
   "feroxbuster": {
     "enabled": true,
