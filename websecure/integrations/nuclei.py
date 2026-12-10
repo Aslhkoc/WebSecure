@@ -354,6 +354,7 @@ class NucleiWrapper(ToolIntegration):
         custom_templates: Optional[str] = None,
         auto_update: bool = False,
         deduplicate_fps: Optional[Set[str]] = None,
+        ids: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Nuclei ile hedefi tara, WebSecure native bulgu listesi döndür.
@@ -416,6 +417,7 @@ class NucleiWrapper(ToolIntegration):
                 interactsh_url=interactsh_url,
                 extra_args=extra_args,
                 profile=_profile_key,
+                ids=ids,
             )
 
             logger.info(
@@ -505,6 +507,7 @@ class NucleiWrapper(ToolIntegration):
         interactsh_url: Optional[str],
         extra_args: Optional[List[str]],
         profile: str,
+        ids: Optional[str] = None,
     ) -> List[str]:
         """Nuclei komut satırını oluşturur (v2/v3 uyumlu)."""
         v3 = self.get_version_major() >= 3
@@ -533,8 +536,12 @@ class NucleiWrapper(ToolIntegration):
             "-mhe", "50",                           # max host errors
         ]
 
-        # Şablon seçimi: custom dizin veya tag bazlı
-        if templates and Path(templates).exists():
+        # Şablon seçimi: HEDEFLİ CVE doğrulaması (-id) > custom dizin > tag bazlı.
+        # ids verildiğinde YALNIZ o template-id'leri koşar (CVE doğrulama: hassas
+        # ve ucuz — tüm cve tag setini taramaz).
+        if ids:
+            cmd.extend(["-id", ids])
+        elif templates and Path(templates).exists():
             cmd.extend(["-t", templates])
         else:
             active_tags: Set[str] = set((tags or _DEFAULT_TAGS).split(","))

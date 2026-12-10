@@ -382,7 +382,11 @@
       "http_timeout": 12,
       "budget_seconds": 60,
       "max_products": 50,
-      "cache_ttl_days": 7
+      "cache_ttl_days": 7,
+      "verify": true,
+      "active_verify": true,
+      "verify_timeout": 180,
+      "max_verify_ids": 30
     },
     "ffuf": {
       "enabled": true

@@ -769,6 +769,7 @@ def _run_scan_phases(
     _record_coverage(results)
     _fingerprint_technology(url, results, session)
     _correlate_cve(url, results, session, cfg)
+    _verify_and_exploit_cve(url, results, session, cfg)
     _prioritize_endpoints(url, results)
     # ===================== SKORLAMA + RAPORLAMA (EN SON) =====================
     # Tüm taramalar (pasif/aktif/offensive/fuzz/OAST) bittikten SONRA tek
@@ -1320,6 +1321,100 @@ def _correlate_cve(url, results, session, config):
     results["cve_findings"] = cve_findings
     _logger.info("[CVE] %d bileşen → %d CVE bulgusu", len(matches), total)
     print(f"[CVE] {total} bilinen açık (CVE) tespit edildi ({len(matches)} bileşende).")
+
+
+def _verify_and_exploit_cve(url, results, session, cfg):
+    """
+    Faz 2 — tentative CVE'leri AKTİF doğrula ve exploit'e yönlendir.
+      1. nuclei (pasif çapraz-referans + hedefli ``-id`` aktif koşu) ile
+         tentative CVE'leri 'confirmed'a çevirir (gerçek PoC kanıtı).
+      2. Her confirmed CVE için exploit önerisi üretir.
+      3. exploitation.enabled açıksa, eşlenebilen confirmed CVE'leri mevcut
+         ExploitOrchestrator'a (exploit_from_results) yönlendirir.
+    """
+    cve_findings = results.get("cve_findings") or []
+    if not cve_findings:
+        return
+    try:
+        cve_cfg = ((cfg.get("offensive") or {}).get("cve") or {}) \
+            if isinstance(cfg, dict) else {}
+    except Exception:
+        cve_cfg = {}
+    if not cve_cfg.get("verify", True):
+        return
+    active = bool(cve_cfg.get("active_verify", True))
+
+    wrapper = None
+    if active:
+        try:
+            from websecure.integrations.nuclei import NucleiWrapper
+            wrapper = NucleiWrapper()
+        except Exception as exc:
+            _logger.debug("[CVE-verify] nuclei wrapper kurulamadı: %r", exc)
+
+    from websecure.core.cve_verifier import CVEVerifier, map_cve_to_vuln_type
+    try:
+        _profile = str((cfg.get("scan") or {}).get("profile", "normal")) \
+            if isinstance(cfg, dict) else "normal"
+    except Exception:
+        _profile = "normal"
+    verifier = CVEVerifier(
+        nuclei_wrapper=wrapper, active=active,
+        timeout=int(cve_cfg.get("verify_timeout", 180) or 180),
+        max_active_ids=int(cve_cfg.get("max_verify_ids", 30) or 30),
+        profile=_profile)
+
+    summary = verifier.verify(cve_findings, url,
+                              nuclei_findings=results.get("nuclei") or [])
+    confirmed = summary["confirmed"]
+    results["cve_confirmed"] = confirmed
+
+    for f in confirmed:
+        ev = f.get("evidence") or {}
+        if callable(globals().get("add_result")):
+            add_result("offensive", f)   # confirmed → rapora girsin
+            add_result("cve", {
+                "type": "Exploit Recommendation (confirmed CVE)",
+                "severity": f.get("severity", "Medium"),
+                "url": url,
+                "parameter": f.get("parameter", ""),
+                "detail": f"{ev.get('cve_id','')} doğrulandı — " + (
+                    f"{f.get('exploit_hint')} sınıfı exploit uygulanabilir"
+                    if f.get("exploit_hint") else "exploit için referanslara bakın"),
+                "confidence": "confirmed",
+                "evidence": {
+                    "cve_id": ev.get("cve_id"),
+                    "verification": ev.get("verification"),
+                    "references": ev.get("references", []),
+                    "exploit_hint": f.get("exploit_hint", ""),
+                },
+                "source": "cve_verifier",
+            })
+    _logger.info("[CVE-verify] %d confirmed CVE", summary["count"])
+    if confirmed:
+        print(f"[CVE] {summary['count']} CVE aktif olarak DOĞRULANDI (nuclei).")
+
+    # Opsiyonel otomatik exploit — yalnız exploitation.enabled açıkken.
+    try:
+        exploitation_on = bool((cfg.get("exploitation") or {}).get("enabled")) \
+            if isinstance(cfg, dict) else False
+    except Exception:
+        exploitation_on = False
+    if exploitation_on and confirmed:
+        exploitable = []
+        for f in confirmed:
+            vt = f.get("exploit_hint") or map_cve_to_vuln_type(f.get("detail", ""))
+            if vt:
+                exploitable.append({**f, "vuln_type": vt})
+        if exploitable:
+            try:
+                from websecure.core.exploit_orchestrator import exploit_from_results
+                exploit_from_results(
+                    scan_results={"findings": exploitable, "target": url}, cfg=cfg)
+                _logger.info("[CVE-verify] %d confirmed CVE exploit denemesine gönderildi",
+                             len(exploitable))
+            except Exception as exc:
+                _logger.debug("[CVE-verify] exploit yönlendirme hata: %r", exc)
 
 
 def _prioritize_endpoints(url, results):
