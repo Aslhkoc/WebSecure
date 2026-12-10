@@ -108,17 +108,33 @@ def _content_discovery_tor_cap() -> int:
         return _CONTENT_DISCOVERY_TOR_CAP_DEFAULT
 
 
+def active_scan_profile() -> str:
+    """Etkin tarama profili (core.http.set_power_flags env'e yansıtır); yoksa ''."""
+    return (os.environ.get("WEBSECURE_SCAN_PROFILE") or "").strip().lower()
+
+
+def stealth_full_coverage() -> bool:
+    """Stealth profili: agresifle AYNI kapsam, fark yalnız gizlilik.
+
+    True iken içerik-keşfi Tor tavanı uygulanmaz; wordlist kapsamı agresifle
+    eşittir, süre Tor hızına göre uzar (kullanıcı kararı 2026-12-10).
+    """
+    return active_scan_profile() == "stealth"
+
+
 def content_discovery_timeout(default):
     """Subprocess budget for content-discovery fuzzers (ffuf/feroxbuster).
 
     Off Tor → identical to effective_timeout() (full power, ×factor in no_timeout).
     On Tor → capped to a realistic ceiling so the fuzzer can't burn ~34 min covering
-    almost nothing and stalling the sequential pipeline. Returned value is always
-    >= 60s. Only ffuf/feroxbuster use this; nmap (full power) / sqlmap (firm budget)
-    / nuclei keep their own budgets untouched.
+    almost nothing and stalling the sequential pipeline — EXCEPT in the stealth
+    profile, which must keep the same coverage as aggressive (only privacy differs):
+    there the cap is not applied. Returned value is always >= 60s. Only ffuf/
+    feroxbuster use this; nmap (full power) / sqlmap (firm budget) / nuclei keep
+    their own budgets untouched.
     """
     eff = effective_timeout(default)
-    if not tor_active_mode():
+    if not tor_active_mode() or stealth_full_coverage():
         return eff
     try:
         return max(60, min(int(eff), _content_discovery_tor_cap()))

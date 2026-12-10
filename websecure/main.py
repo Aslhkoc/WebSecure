@@ -597,7 +597,9 @@ def _select_profile(cfg: dict, args) -> tuple[str, dict]:
         from websecure.core.scan_profile import apply_profile_by_name  # noqa: PLC0415
         try:
             from websecure.core.profiles import get_registry as _get_reg  # noqa: PLC0415
+            from websecure.core.profiles import normalize_profile_name as _norm_prof  # noqa: PLC0415
             _valid_profiles = set(_get_reg().list())
+            profile = _norm_prof(profile)  # 'bugbounty'/'api-only'/'default' → kayıtlı ad
         except Exception:
             _valid_profiles = {"aggressive", "stealth"}
         if profile not in _valid_profiles:

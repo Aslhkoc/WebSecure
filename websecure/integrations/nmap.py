@@ -45,6 +45,35 @@ logger = logging.getLogger(__name__)
 # Kritik UDP portları — root ile taranır
 _UDP_PORTS = "53,67,68,69,111,123,137,138,161,162,500,514,520,1900,4500,5353,11211"
 
+# Tam-güç NSE script seti — hem aggressive hem stealth kullanır (stealth, aynı
+# kapsamı evasion/gizlilik bayraklarıyla sarar; kapsam düşmez — kullanıcı kararı
+# 2026-12-10: "sadece agresif ve stealth tam güçte; fark yalnız gizlilik").
+_FULL_NSE_SCRIPTS = (
+    "default,auth,discovery,vuln,exploit,malware,safe,brute,"
+    "banner,ssl-cert,ssl-enum-ciphers,ssl-heartbleed,ssl-dh-params,"
+    "ssl-poodle,ssl-ccs-injection,ssl-date,sslv2,sslv2-drown,"
+    "http-title,http-headers,http-methods,http-auth-finder,"
+    "http-server-header,http-robots.txt,http-git,http-shellshock,"
+    "http-vuln-cve2017-5638,http-vuln-cve2015-1635,"
+    "http-backup-finder,http-default-accounts,http-open-proxy,"
+    "http-put,http-config-backup,http-phpmyadmin-dir-traversal,"
+    "http-wordpress-users,http-unsafe-output-escaping,http-csrf,"
+    "ssh-auth-methods,ssh-hostkey,ssh-brute,ssh2-enum-algos,"
+    "ftp-anon,ftp-bounce,ftp-brute,ftp-vsftpd-backdoor,ftp-proftpd-backdoor,"
+    "smtp-commands,smtp-open-relay,smtp-enum-users,smtp-vuln-cve2010-4344,"
+    "smb-os-discovery,smb-security-mode,smb-enum-shares,smb-enum-users,"
+    "smb-vuln-ms17-010,smb-vuln-ms08-067,smb2-security-mode,"
+    "mysql-info,mysql-empty-password,mysql-databases,mysql-users,"
+    "mysql-vuln-cve2012-2122,mysql-brute,"
+    "ms-sql-info,ms-sql-empty-password,ms-sql-config,ms-sql-xp-cmdshell,"
+    "rdp-enum-encryption,rdp-vuln-ms12-020,rdp-brute,"
+    "dns-recursion,dns-zone-transfer,dns-brute,dns-cache-snoop,"
+    "snmp-info,snmp-sysdescr,snmp-brute,snmp-interfaces,"
+    "mongodb-info,mongodb-databases,redis-info,redis-brute,"
+    "vnc-info,vnc-brute,ldap-brute,ldap-rootdse,"
+    "telnet-brute,telnet-ntlm-info"
+)
+
 # Faz-2 detayı eksik kalırsa Faz-1 portlarına temel servis adı vermek için (merge-fix)
 _COMMON_TCP_SERVICES = {
     21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 53: "domain", 80: "http",
@@ -810,31 +839,7 @@ class NmapWrapper(ToolIntegration):
         print(f"\033[36;1m[Nmap AGRESİF]\033[0m Faz-2 — Derin analiz ({len(open_ports)} port)...")
         ports_str = ",".join(map(str, sorted(open_ports)))
 
-        _AGRESSIVE_SCRIPTS = (
-            "default,auth,discovery,vuln,exploit,malware,safe,brute,"
-            "banner,ssl-cert,ssl-enum-ciphers,ssl-heartbleed,ssl-dh-params,"
-            "ssl-poodle,ssl-ccs-injection,ssl-date,sslv2,sslv2-drown,"
-            "http-title,http-headers,http-methods,http-auth-finder,"
-            "http-server-header,http-robots.txt,http-git,http-shellshock,"
-            "http-vuln-cve2017-5638,http-vuln-cve2015-1635,"
-            "http-backup-finder,http-default-accounts,http-open-proxy,"
-            "http-put,http-config-backup,http-phpmyadmin-dir-traversal,"
-            "http-wordpress-users,http-unsafe-output-escaping,http-csrf,"
-            "ssh-auth-methods,ssh-hostkey,ssh-brute,ssh2-enum-algos,"
-            "ftp-anon,ftp-bounce,ftp-brute,ftp-vsftpd-backdoor,ftp-proftpd-backdoor,"
-            "smtp-commands,smtp-open-relay,smtp-enum-users,smtp-vuln-cve2010-4344,"
-            "smb-os-discovery,smb-security-mode,smb-enum-shares,smb-enum-users,"
-            "smb-vuln-ms17-010,smb-vuln-ms08-067,smb2-security-mode,"
-            "mysql-info,mysql-empty-password,mysql-databases,mysql-users,"
-            "mysql-vuln-cve2012-2122,mysql-brute,"
-            "ms-sql-info,ms-sql-empty-password,ms-sql-config,ms-sql-xp-cmdshell,"
-            "rdp-enum-encryption,rdp-vuln-ms12-020,rdp-brute,"
-            "dns-recursion,dns-zone-transfer,dns-brute,dns-cache-snoop,"
-            "snmp-info,snmp-sysdescr,snmp-brute,snmp-interfaces,"
-            "mongodb-info,mongodb-databases,redis-info,redis-brute,"
-            "vnc-info,vnc-brute,ldap-brute,ldap-rootdse,"
-            "telnet-brute,telnet-ntlm-info"
-        )
+        _AGRESSIVE_SCRIPTS = _FULL_NSE_SCRIPTS
 
         if raw:
             # Tam güç: SYN + versiyon 9 + tüm NSE + OS tespiti (Linux/macOS)
@@ -1015,36 +1020,43 @@ class NmapWrapper(ToolIntegration):
         print(f"\033[35m[Nmap STEALTH Faz-1]\033[0m {len(open_ports)} port -> "
               f"{','.join(map(str, sorted(open_ports)[:30]))}")
 
-        # --- FAZ 2: Sessiz servis analizi ---
-        print(f"\033[35;1m[Nmap STEALTH]\033[0m Faz-2 — Sessiz servis analizi ({len(open_ports)} port)...")
+        # --- FAZ 2: TAM servis + script analizi (agresifle AYNI kapsam) ---
+        # Kullanıcı kararı (2026-12-10): stealth tam güçte çalışır, agresiften tek
+        # farkı GİZLİLİK'tir. Bu yüzden Faz-2 kapsamı (versiyon yoğunluğu 9 + tüm
+        # NSE script seti + OS tespiti) agresifle BİREBİR aynıdır; stealth sadece
+        # evasion katmanını (frag/decoy/yavaş zamanlama) ÜSTÜNE ekler.
+        print(f"\033[35;1m[Nmap STEALTH]\033[0m Faz-2 — Tam servis/script analizi ({len(open_ports)} port, evasion ile)...")
         ports_str = ",".join(map(str, sorted(open_ports)))
 
         if raw:
-            # SYN + T2 (scriptler için T1 çok yavaş) + frag + minimal script
             phase2 = [
-                "-sS", "-Pn", "-T2",
-                "-sV", "--version-intensity", "3",  # Hafif versiyon tespiti — az probe
-                "--script", "(default or safe or banner) and not (broadcast or targets-sniffer)",  # safe + banner = bilgi ama gürültüsüz
-                "--script-args", "http.useragent=Mozilla/5.0",
-                "--script-timeout", "45s",
-                "--host-timeout", "900s",
+                "-sS", "-Pn", "-T2",                        # SYN + polite timing (iz azaltma)
+                "-sV", "--version-intensity", "9", "--version-all",  # TAM versiyon tespiti
+                "--script", _FULL_NSE_SCRIPTS,              # agresifle aynı tam NSE seti
+                "--script-args",
+                "http.useragent=Mozilla/5.0,brute.firstonly=true,"
+                "vulns.showall=true,unsafe=1",
+                "--script-timeout", "90s",
+                "--host-timeout", "1800s",                  # tam script + yavaş timing için geniş
                 "-p", ports_str,
             ]
-            # Fragmentasyon/decoy SADECE evasion Faz-1'i bozMADIYSA. Bozduysa (doğrulama
-            # probu gerekmişse) aynı teknikler Faz-2 servis/versiyon tespitini de
-            # düşürür → boş banner/servis kalır. O durumda evasion'sız tara.
+            if not on_windows:
+                phase2[3:3] = ["-O", "--osscan-guess", "-A"]  # OS tespiti (agresifle aynı)
+            # Evasion (gizlilik katmanı) SADECE Faz-1'i bozMADIYSA — bozduysa aynı
+            # teknikler servis/versiyon tespitini de düşürür → kapsam kaybı olur.
             if not _evasion_broke:
                 phase2[1:1] = ["-f", "-f", "--data-length", "40", "-D", "RND:3,ME"]
         else:
-            # TCP connect stealth: T2 + scan-delay + minimal script
             phase2 = [
                 "-sT", "-Pn", "-T2",
-                "-sV", "--version-intensity", "3",
-                "--script", "(default or safe or banner) and not (broadcast or targets-sniffer)",
-                "--script-args", "http.useragent=Mozilla/5.0",
-                "--scan-delay", "150ms",
-                "--script-timeout", "45s",
-                "--host-timeout", "900s",
+                "-sV", "--version-intensity", "9", "--version-all",
+                "-sC", "--script", _FULL_NSE_SCRIPTS,
+                "--script-args",
+                "http.useragent=Mozilla/5.0,brute.firstonly=true,"
+                "vulns.showall=true,unsafe=1",
+                "--scan-delay", "150ms",                    # iz azaltma (gizlilik katmanı)
+                "--script-timeout", "90s",
+                "--host-timeout", "1800s",
                 "-p", ports_str,
                 "--unprivileged",
             ]
@@ -1058,8 +1070,43 @@ class NmapWrapper(ToolIntegration):
         results = NmapParser.parse_xml(xml2)
         _rm_xml(xml2)
 
+        # Faz-2 eksik bıraktığı açık TCP portlarını Faz-1'den tamamla (agresifle aynı merge-fix).
+        _seen_tcp = {r.get("port") for r in results if r.get("port") and r.get("protocol", "tcp") == "tcp"}
+        for _p in sorted(open_ports):
+            if _p in _seen_tcp:
+                continue
+            results.append({
+                "port": _p, "protocol": "tcp",
+                "service": _COMMON_TCP_SERVICES.get(_p, "unknown"),
+                "product": "", "version": "", "cpe": [], "os_guess": "",
+                "scripts": {}, "state": "open",
+            })
+
+        # --- UDP: raw socket varsa kritik UDP portları (agresifle kapsam paritesi) ---
+        if raw:
+            print("\033[35m[Nmap STEALTH UDP]\033[0m Kritik UDP portları (evasion zamanlamasıyla)...")
+            udp_args = [
+                "-sU", "-Pn", "-T2",
+                "--version-intensity", "5",
+                "--script", (
+                    "snmp-info,snmp-sysdescr,snmp-brute,"
+                    "dns-recursion,dns-service-discovery,"
+                    "ntp-info,tftp-enum,dhcp-discover,sip-methods,upnp-info"
+                ),
+                "-p", _UDP_PORTS,
+                "--max-retries", "1",
+                "--host-timeout", "600s",
+            ]
+            self._inject_proxy(udp_args, proxy)
+            _, xml_udp, _, _ = _run_nmap(self.binary, udp_args, target, timeout=max(timeout, 600))
+            udp_res = NmapParser.parse_xml(xml_udp)
+            _rm_xml(xml_udp)
+            if udp_res:
+                results.extend(udp_res)
+                print(f"\033[35m[Nmap STEALTH UDP]\033[0m {len(udp_res)} UDP servis bulundu.")
+
         if results:
-            print(f"\033[35m[Nmap STEALTH]\033[0m Tamamlandı — {len(results)} açık port/servis.")
+            print(f"\033[35m[Nmap STEALTH]\033[0m Tamamlandı — {len(results)} açık port/servis (tam kapsam + evasion).")
         return results
 
     # ------------------------------------------------------------------

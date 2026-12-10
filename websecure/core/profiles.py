@@ -273,81 +273,121 @@ class ScanProfile(ABC):
 # Built-in Profil: Aggressive
 # ---------------------------------------------------------------------------
 
-class AggressiveProfile(ScanProfile):
+class FullPowerProfile(ScanProfile):
     """
-    Tam kapsam, maksimum hiz.
-    Tum modul + tum payload + tum wordlist. WAF bypass denese de hizdan odun vermez.
+    Tam-güç profillerin (aggressive, stealth) ORTAK kapsam tanımı — tek kaynak.
+
+    KAPSAM (her iki profilde BİREBİR aynı): tüm modüller, sqlmap risk 3/level 5
+    + --forms --crawl=3, ffuf özyineleme derinliği 3, nuclei tüm severity/tag,
+    WAF-bypass 10 varyant/payload, OAST (10 enjeksiyon/konum), istismar doğrulaması.
+    Alt sınıflar YALNIZ taşıma katmanını (hız/eşzamanlılık/gizlilik) belirler:
+    stealth'in agresiften tek farkı gizliliktir, kapsamı asla daraltmaz.
+    """
+
+    ESTIMATED_MIN = 30
+
+    # Alt sınıfların doldurduğu taşıma (hız) ayarları
+    _HTTP_TIMEOUT: int = 20
+    _HTTP_RETRIES: int = 2
+    _RPS: float = 15.0
+    _SQLMAP_THREADS: int = 10
+    _TOOL_THREADS: int = 50
+    _NUCLEI_RATE: int = 200
+    _NUCLEI_CONC: int = 50
+
+    def _sqlmap_extra(self) -> List[str]:
+        return ["--random-agent", "--batch", "--forms", "--crawl=3"]
+
+    def _ffuf_extra(self) -> List[str]:
+        return ["-rate", "200", "-recursion", "-recursion-depth", "3"]
+
+    def _ferox_extra(self) -> List[str]:
+        return ["--auto-tune"]
+
+    def _apply_full_coverage(self, cfg: dict) -> None:
+        self._mark_profile(cfg)
+        self._enable_all_modules(cfg)
+        self._set_http(cfg, timeout=self._HTTP_TIMEOUT, retries=self._HTTP_RETRIES, rps=self._RPS)
+        cfg.setdefault("_sqlmap", {}).update({
+            "risk": 3, "level": 5, "threads": self._SQLMAP_THREADS,
+            "extra_args": self._sqlmap_extra(),
+        })
+        cfg.setdefault("_ffuf", {}).update({
+            "threads": self._TOOL_THREADS, "extra_args": self._ffuf_extra(),
+        })
+        cfg.setdefault("_feroxbuster", {}).update({
+            "threads": self._TOOL_THREADS, "extra_args": self._ferox_extra(),
+        })
+        self._set_nuclei(cfg, rate_limit=self._NUCLEI_RATE, concurrency=self._NUCLEI_CONC,
+                         bulk_size=self._NUCLEI_CONC)
+        self._set_waf(cfg, max_variants=10)
+        cfg.setdefault("oast", {}).update({"enabled": True, "max_injections_per_loc": 10})
+        cfg.setdefault("exploitation", {})["enabled"] = True
+
+    def apply(self, cfg: dict) -> dict:
+        self._apply_full_coverage(cfg)
+        return cfg
+
+
+class AggressiveProfile(FullPowerProfile):
+    """
+    Tam kapsam, maksimum hiz (doğrudan bağlantı, yüksek eşzamanlılık).
     """
 
     NAME          = "aggressive"
     DESCRIPTION   = "Tam kapsam, maksimum hiz. Tum moduller, tum payloadlar, yuksek RPS."
     PRIORITY_MODULES = ["sqli", "xss", "ssrf", "cmdi"]
-    ESTIMATED_MIN = 30
     TAGS          = ["full-scope", "fast", "pentest"]
-
-    def apply(self, cfg: dict) -> dict:
-        self._mark_profile(cfg)
-        self._enable_all_modules(cfg)
-        self._set_http(cfg, timeout=20, retries=2, rps=15.0)
-
-        cfg.setdefault("_sqlmap", {}).update({
-            "risk": 3, "level": 5, "threads": 10,
-            "extra_args": ["--random-agent", "--batch", "--forms", "--crawl=3"],
-        })
-        cfg.setdefault("_ffuf", {}).update({
-            "threads": 50,
-            "extra_args": ["-rate", "200", "-recursion", "-recursion-depth", "3"],
-        })
-        cfg.setdefault("_feroxbuster", {}).update({"threads": 50, "extra_args": ["--auto-tune"]})
-        self._set_nuclei(cfg, rate_limit=200, concurrency=50, bulk_size=50)
-        self._set_waf(cfg, max_variants=10)
-        cfg.setdefault("oast", {}).update({"enabled": True, "max_injections_per_loc": 10})
-        cfg.setdefault("exploitation", {})["enabled"] = True
-        return cfg
 
 
 # ---------------------------------------------------------------------------
 # Built-in Profil: Stealth
 # ---------------------------------------------------------------------------
 
-class StealthProfile(ScanProfile):
+class StealthProfile(FullPowerProfile):
     """
-    Tam kapsam, yavas + guclu WAF bypass.
-    Ayni kapsam, dusuk RPS, insan benzeri gecikmeler.
+    Tam kapsam (agresifle BİREBİR aynı) + gizlilik katmanı.
+
+    Fark YALNIZ gizlilik: anonim çıkış (Tor/proxy) zorunlu, gerçek IP/parmak izi
+    sızmaz, insan benzeri gecikme (jitter), sqlmap tamper, nmap'te evasion
+    (bkz. integrations.nmap stealth modu). Hız, Tor'un taşıyabileceği kadardır;
+    kapsam (modül/payload/wordlist/derinlik) hiçbir yerde düşürülmez.
     """
 
     NAME          = "stealth"
-    DESCRIPTION   = "Tam kapsam, yavas & WAF bypass. Agirsabak tarama, rate limit asmaz."
-    PRIORITY_MODULES = ["sqli", "ssrf", "auth_scanners"]
-    ESTIMATED_MIN = 240
-    TAGS          = ["full-scope", "slow", "waf-bypass", "pentest"]
+    DESCRIPTION   = "Tam kapsam + anonimlik. Agresifle ayni guc; Tor/proxy zorunlu, iz azaltma."
+    PRIORITY_MODULES = ["sqli", "xss", "ssrf", "cmdi"]
+    ESTIMATED_MIN = 120
+    TAGS          = ["full-scope", "anonymous", "waf-bypass", "pentest"]
+
+    # Taşıma: Tor devresi ~5 istek/sn taşır; eşzamanlılık Tor'u boğmayacak düzeyde.
+    _HTTP_TIMEOUT = 30
+    _HTTP_RETRIES = 3
+    _RPS = 5.0
+    _SQLMAP_THREADS = 3
+    _TOOL_THREADS = 10
+    _NUCLEI_RATE = 30
+    _NUCLEI_CONC = 10
+
+    def _sqlmap_extra(self) -> List[str]:
+        return super()._sqlmap_extra() + [
+            "--tamper=space2comment,between,randomcase,charencode",
+        ]
+
+    def _ffuf_extra(self) -> List[str]:
+        # -rate yok: ffuf.run_scan proxy (Tor) varken devreye uygun hızı kendisi koyar.
+        return ["-recursion", "-recursion-depth", "3"]
+
+    def _ferox_extra(self) -> List[str]:
+        return []
 
     def apply(self, cfg: dict) -> dict:
-        self._mark_profile(cfg)
-        self._enable_all_modules(cfg)
-        self._set_http(cfg, timeout=30, retries=3, rps=1.0)
+        self._apply_full_coverage(cfg)
 
+        # İnsan benzeri zamanlama (iz azaltma) — kapsamı değil, ritmi etkiler.
         ab = cfg.setdefault("anti_blocking", {}).setdefault("http", {})
-        ab["jitter_ms"] = 2500
-        ab["max_extra_delay_ms"] = 4000
-
-        cfg.setdefault("_sqlmap", {}).update({
-            "risk": 3, "level": 5, "threads": 1,
-            "timeout": 1800,  # --delay=5 ile yeterli süre
-            "extra_args": [
-                "--delay=5", "--random-agent", "--batch", "--forms", "--crawl=3",
-                "--tamper=space2comment,between,randomcase,charencode",
-            ],
-        })
-        cfg.setdefault("_ffuf", {}).update({
-            "threads": 1,
-            "extra_args": ["-rate", "2", "-p", "1.0-3.0", "-recursion", "-recursion-depth", "3"],
-        })
-        cfg.setdefault("_feroxbuster", {}).update({"threads": 1, "extra_args": ["--rate-limit", "5"]})
-        self._set_nuclei(cfg, rate_limit=3, concurrency=5, bulk_size=5)
-        self._set_waf(cfg, max_variants=10)
-        cfg.setdefault("oast", {})["enabled"] = True
-        cfg.setdefault("exploitation", {})["enabled"] = True
+        ab["jitter_ms"] = [200, 1200]
+        ab["max_extra_delay_ms"] = 1500
 
         # --- Privacy/proxy: stealth modunda anonim çıkış ZORUNLU ---
         # Asıl yönlendirme: proxy.enabled + proxy.url -> current_identity()
@@ -858,7 +898,7 @@ class ProfileRegistry:
         _logger.debug(f"[ProfileRegistry] Kaydedildi: '{profile.NAME}'")
 
     def get(self, name: str) -> Optional[ScanProfile]:
-        return self._profiles.get(name)
+        return self._profiles.get(normalize_profile_name(name))
 
     def list(self) -> List[str]:
         return sorted(self._profiles.keys())
@@ -895,6 +935,27 @@ class ProfileRegistry:
 # Module-level kolaylik fonksiyonlari (geri uyumluluk kopruleri)
 # ---------------------------------------------------------------------------
 
+_PROFILE_ALIASES: Dict[str, str] = {
+    "default": "aggressive",
+    "agresif": "aggressive",
+    "bugbounty": "bug_bounty",
+    "apionly": "api_only",
+    "api": "api_only",
+    "ci": "cicd",
+    "auth": "authenticated",
+}
+
+
+def normalize_profile_name(name: Any) -> str:
+    """CLI/YAML/kullanıcı yazımını kayıtlı profil adına çevirir.
+
+    ``websecure`` CLI'si 'bugbounty', 'api-only', 'default' sunuyordu ama kayıt
+    'bug_bounty', 'api_only' bekliyor → bu seçimler sessizce agresife düşüyordu.
+    """
+    key = str(name or "").strip().lower().replace("-", "_")
+    return _PROFILE_ALIASES.get(key, key)
+
+
 def get_registry() -> ProfileRegistry:
     """Global ProfileRegistry singleton'ina erisim."""
     return ProfileRegistry.instance()
@@ -922,4 +983,6 @@ __all__ = [
     "CustomProfile",
     "get_registry",
     "apply_profile",
+    "normalize_profile_name",
+    "FullPowerProfile",
 ]

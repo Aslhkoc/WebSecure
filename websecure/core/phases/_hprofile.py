@@ -73,7 +73,8 @@ class HProfileManager:
             return {str(x).strip().lower() for x in xs if str(x).strip()}
         return set()
 
-    _FULL_SCOPE = frozenset({'aggressive', 'deep', 'nightmare', 'safe_full', 'smart'})
+    # Stealth tam kapsamdır (agresifle aynı); farkı yalnız gizlilik/hız.
+    _FULL_SCOPE = frozenset({'aggressive', 'stealth', 'deep', 'nightmare', 'safe_full', 'smart'})
     _ALL_CATS = frozenset({
         'xss', 'sqli', 'ssrf', 'xxe', 'rce', 'nosqli', 'ssti',
         'open_redirect', 'prototype_pollution', 'deserialization',
@@ -86,15 +87,16 @@ class HProfileManager:
         is_full = name in self._FULL_SCOPE or '*' in (node.get('modules') or [])
         is_stealth = name in ('stealth', 'safe_full')
         is_fast = name in ('aggressive', 'nightmare')
-        rps = as_float(node.get('rps'), 2.0 if is_stealth else (60.0 if is_fast else 15.0))
-        conc = int(node.get('concurrency') or (5 if is_stealth else (60 if is_fast else 25)))
+        rps = as_float(node.get('rps'), 5.0 if is_stealth else (60.0 if is_fast else 15.0))
+        conc = int(node.get('concurrency') or (10 if is_stealth else (60 if is_fast else 25)))
         allow_cats = (self._as_set(node.get('allow_categories')) if node.get('allow_categories')
                       else set(self._ALL_CATS if is_full else self._BASIC_CATS))
-        idem = as_bool(node.get('idempotent_only'), is_stealth and name != 'safe_full')
+        # Tam-kapsam profillerde POST/PUT bastırılmaz (form/API saldırıları kapsamın parçası).
+        idem = as_bool(node.get('idempotent_only'), is_stealth and not is_full)
         oast = as_bool(node.get('oast', node.get('oast_enabled', False)), is_full)
         heavy = as_bool(node.get('heavy_modules'), is_full)
-        robots = as_bool(node.get('robots_respect'), not is_fast)
-        def_polite = 1500 if name == 'safe_full' else 800 if name == 'stealth' else 0 if is_fast else 300
+        robots = as_bool(node.get('robots_respect'), not (is_fast or is_full))
+        def_polite = 1500 if name == 'safe_full' else 300 if name == 'stealth' else 0 if is_fast else 300
         polite = int(node.get('politeness_ms') or def_polite)
         obs = int(node.get('obs_seconds') or 60)
         min_req = int(node.get('min_req') or 40)

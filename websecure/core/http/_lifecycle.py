@@ -115,9 +115,16 @@ _DEFAULT_REQUEST_TIMEOUT: tuple[float, float] = (15.0, 60.0)
 def set_power_flags(no_timeout: Optional[bool] = None,
                     tor_active: Optional[bool] = None,
                     tor_floor: Optional[tuple] = None,
-                    request_timeout: Optional[tuple] = None) -> None:
-    """Update the process-global power flags. Mirrors to env for cross-module use."""
+                    request_timeout: Optional[tuple] = None,
+                    scan_profile: Optional[str] = None) -> None:
+    """Update the process-global power flags. Mirrors to env for cross-module use.
+
+    ``scan_profile`` → ``WEBSECURE_SCAN_PROFILE`` (integrations.base.active_scan_profile
+    okur): araç sarmalayıcıları profil-farkında bütçe kararını tek yerden alır.
+    """
     global _NO_TIMEOUT, _TOR_ACTIVE, _TOR_TIMEOUT_FLOOR, _DEFAULT_REQUEST_TIMEOUT
+    if scan_profile is not None:
+        os.environ["WEBSECURE_SCAN_PROFILE"] = str(scan_profile).strip().lower()
     if no_timeout is not None:
         _NO_TIMEOUT = bool(no_timeout)
         os.environ["WEBSECURE_NO_TIMEOUT"] = "1" if _NO_TIMEOUT else "0"

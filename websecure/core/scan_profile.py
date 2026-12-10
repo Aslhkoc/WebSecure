@@ -37,7 +37,7 @@ def _estimate_minutes(config: dict, profile: str) -> tuple[int, int]:
     disc_over = 8 * 60 if bool((off.get("ffuf") or {}).get("enabled", True)) else 0
     of_count = sum(1 for v in off.values() if isinstance(v, dict) and bool(v.get("enabled")))
     prof = profile.lower() if isinstance(profile, str) else ""
-    off_over = of_count * (90 if prof == "aggressive" else 45)
+    off_over = of_count * (90 if prof in ("aggressive", "stealth") else 45)
     sec = base_sec + disc_over + off_over
     lo = int(max(1, round((sec / 60.0) * 0.8)))
     hi = int(max(1, round((sec / 60.0) * 1.4)))
@@ -72,7 +72,7 @@ def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
     # Profil secenekleri: (numara, profil_id, etiket, aciklama)
     MENU_ENTRIES = [
         ("1", "aggressive",    "Agresif",           "Tam kapsam + maksimum hiz (~30 dk)"),
-        ("2", "stealth",       "Stealth",            "Tam kapsam + yavas + WAF bypass (~4 saat)"),
+        ("2", "stealth",       "Stealth",            "Agresifle ayni tam kapsam + anonimlik (Tor, ~1-4 saat)"),
         ("3", "cicd",          "CI/CD Pipeline",     "Hizli kritik tarama, < 5 dk"),
         ("4", "bug_bounty",    "Bug Bounty",         "Min. false positive, OOB/OAST, WAF bypass (~90 dk)"),
         ("5", "compliance",    "Uyumluluk Denetimi", "OWASP Top 10 + PCI-DSS/HIPAA/ISO27001 (~60 dk)"),
@@ -138,8 +138,8 @@ def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
             print(f"\n[*] {label} secildi. Yaklasik {lo}-{hi} dakika surebilir.")
         elif profile_id == "stealth":
             lo, hi = _estimate_minutes(cfg, "stealth")
-            print(f"\n[*] {label} secildi. Tam kapsam, yavas (~{lo * 4}-{hi * 6} dk).")
-            print("    WAF bypass aktif, dusuk RPS, rastgele gecikmeler.")
+            print(f"\n[*] {label} secildi. Agresifle ayni tam kapsam (~{lo * 3}-{hi * 8} dk, Tor hizinda).")
+            print("    Tor/proxy zorunlu, gercek IP/parmak izi sizmaz, insan benzeri gecikme.")
         elif profile_id == "cicd":
             print(f"\n[*] {label} secildi. Hedef: < 5 dk, sadece Critical/High.")
             print("    SQLMap, nmap, subdomain ve icerik kesfi devre disi.")
@@ -205,7 +205,9 @@ def _choose_mode_from_config(config: dict | None) -> str:
     prof = ((config.get("settings") or {}).get("scan_profile") or "").strip().lower()
     if prof == "detailed":
         return _detailed()
-    if prof in ("deep", "aggressive"):
+    # Tam-güç profiller (aggressive, stealth) aynı kapsamla → DEEP. Stealth'in
+    # farkı yalnız gizliliktir; eskiden NORMAL'e düşüyordu.
+    if prof in ("deep", "aggressive", "stealth"):
         return _deep()
     return _normal()
 

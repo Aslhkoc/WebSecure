@@ -904,10 +904,18 @@ def run(target, cfg, *, session=None, debug=False, event_cb=None):
     kilidinde çöküp başarılı taramayı sıfırdan farklı çıkış koduyla bitirir.
     """
     from websecure.core.http import clear_scan_over, configure_request_rate, signal_scan_over
+    from websecure.core.http import set_power_flags as _set_power_flags
+    from websecure.core.phases._hprofile import hpm_init_from_config as _hpm_init
     clear_scan_over()            # aynı süreçte ardışık taramalar (queue/API/benchmark)
     # Profil uygulanmış SON config'ten istek hızı (main'de profil, HTTP politika
     # kurulumundan SONRA seçilir → hız burada, config kesinleşince çözülür).
     configure_request_rate(cfg)
+    # Etkin profili tüm katmanlara ilan et (araç bütçeleri + adaptif HTTP profili).
+    # Eskiden HProfileManager hiç config'ten kurulmuyordu → her taramada 'normal'
+    # politikasıyla başlıyor, stealth taramasında bile 60 rps'e yükselebiliyordu.
+    _active_prof = str(((cfg or {}).get("settings") or {}).get("scan_profile") or "").lower()
+    _set_power_flags(scan_profile=_active_prof)
+    _hpm_init(cfg)
     ctx = _build_ctx(target, cfg, session=session, debug=debug)
     _ensure_session(ctx)
     try:

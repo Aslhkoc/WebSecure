@@ -62,13 +62,13 @@
     "proxy_pool": [],
     "profiles": {
       "stealth": {
-        "description": "Tam kapsam, yavas, WAF bypass, sakin adimlar",
-        "rps": 1,
-        "concurrency": 2,
+        "description": "Agresifle ayni tam kapsam + anonimlik (Tor/proxy zorunlu, iz azaltma)",
+        "rps": 5,
+        "concurrency": 10,
         "modules": [
           "*"
         ],
-        "politeness_ms": 2500,
+        "politeness_ms": 300,
         "http": {
           "timeout": 30,
           "retries": 3
