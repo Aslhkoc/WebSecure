@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Tuple
 from typing import Optional
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result
@@ -626,6 +627,82 @@ def build_plan(ctx) -> List[Dict[str, Any]]:
     return out
 
 
+# Faz 5 — CVE sınıfı → onu test eden offensive faz(lar). Bir bileşenin bilinen
+# açığı varsa, o saldırı sınıfının scanner'ları önce gönderilsin (yalnız sıra;
+# hiçbir faz kapatılmaz/açılmaz). map_cve_to_vuln_type vokabülerine hizalı.
+_HINT_TO_PHASES: Dict[str, Tuple[str, ...]] = {
+    "sql injection": ("sqli", "sqlmap"),
+    "xss": ("xss", "dom_xss", "dalfox_verify"),
+    "ssrf": ("ssrf", "scanners.ssrf_xxe"),
+    "lfi": ("lfi",),
+    "command injection": ("cmdi",),
+    "ssti": ("ssti",),
+    "xxe": ("xxe", "scanners.ssrf_xxe"),
+    "file upload": ("scanners.file_upload",),
+}
+# Eşleşme güvenine göre boost: kesin (firm/confirmed) güçlü, OSV-tentative ılımlı,
+# 'potential' (banner-only/versiyonsuz zayıf) SIFIR → zayıf tahminle saldırı
+# sırası bozulmaz (FP önleme kuralıyla tutarlı).
+_CVE_CONF_BOOST: Dict[str, int] = {
+    "confirmed": 20, "firm": 20, "tentative": 10, "potential": 0}
+
+
+def _feed_cve_hints(ctx: Any) -> None:
+    """Keşif-sonrası / saldırı-öncesi köprü (Faz 5): tespit edilen sürümleri bilinen
+    CVE'lerle eşleştirip SONUCUN offensive aşamasını YÖNLENDİRMESİNİ sağlar —
+    bilinen-savunmasız bir bileşenin ima ettiği saldırı sınıflarının scanner'ları
+    öncelik boost'u alır, böylece havuz slotlarını önce kapar. Tamamen additif:
+    hiçbir faz kapatılmaz, yalnız gönderim sırası değişir. offensive.cve.online
+    kapalıysa (varsayılan tarama dışı) hiçbir şey yapmaz — ağ taramada opt-in'dir.
+    """
+    try:
+        cfg = getattr(ctx, "config", {}) or {}
+        if not isinstance(cfg, dict):
+            cfg = getattr(cfg, "__dict__", {}) or {}
+        cve_cfg = ((cfg.get("offensive") or {}).get("cve") or {}) \
+            if isinstance(cfg, dict) else {}
+        if not cve_cfg.get("enabled", True) or not cve_cfg.get("online", True):
+            return
+        if not cve_cfg.get("feed_payloads", True):
+            return
+        results = _ensure_results_bucket(ctx)
+        from websecure.core.tech_inventory import inventory_from_results
+        inv = inventory_from_results(results)
+        if inv.is_empty() or not inv.versioned():
+            return
+        import os as _os
+        from websecure.core.cve_matcher import build_matcher
+        from websecure.core.cve_verifier import map_cve_to_vuln_type
+        cache_dir = _os.path.join(_os.path.expanduser("~"), ".websecure", "cve_cache")
+        matcher = build_matcher(cfg, cache_dir=cache_dir)
+        matches = matcher.match(inv)
+        boost: Dict[str, int] = {}
+        hints: set = set()
+        for cves in matches.values():
+            for c in cves:
+                vt = map_cve_to_vuln_type(getattr(c, "summary", "") or "")
+                if not vt:
+                    continue
+                hints.add(vt)
+                b = _CVE_CONF_BOOST.get(
+                    getattr(c, "match_confidence", "tentative"), 10)
+                if b <= 0:
+                    continue
+                for pid in _HINT_TO_PHASES.get(vt, ()):
+                    boost[pid] = max(boost.get(pid, 0), b)
+        if hints:
+            results["cve_vuln_hints"] = sorted(hints)
+        if boost:
+            try:
+                ctx.cve_phase_boost = boost
+            except (AttributeError, TypeError):
+                if isinstance(ctx, dict):
+                    ctx["cve_phase_boost"] = boost
+            _logger.info("[phases] CVE hint → offensive öncelik boost: %s", boost)
+    except Exception as exc:
+        _logger.debug("[phases] _feed_cve_hints atlandı: %r", exc)
+
+
 def run_plan_if_needed(ctx: Any):
     """
     Executes the unified scan plan if not already executed.
@@ -777,7 +854,15 @@ def run_plan_if_needed(ctx: Any):
             return
         # Madde 4 — Adım D: yüksek-öncelikli (yüksek-değer/severity) fazlar havuz
         # slotlarını ÖNCE kapsın. Stable sort → eşit öncelikte plan sırası korunur.
-        items.sort(key=lambda it: -_PHASE_PRIORITY.get(it.get("id"), _DEFAULT_PHASE_PRIORITY))
+        # Faz 5: CVE'den gelen offensive öncelik boost'u (bilinen-savunmasız
+        # bileşenin saldırı sınıfı) temel önceliğe eklenir — yalnız gönderim sırası.
+        _cve_boost = getattr(ctx, "cve_phase_boost", None)
+        if _cve_boost is None and isinstance(ctx, dict):
+            _cve_boost = ctx.get("cve_phase_boost")
+        _cve_boost = _cve_boost or {}
+        items.sort(key=lambda it: -(
+            _PHASE_PRIORITY.get(it.get("id"), _DEFAULT_PHASE_PRIORITY)
+            + _cve_boost.get(it.get("id"), 0)))
         if len(items) == 1:
             _run_phase_item(items[0])
             return
@@ -820,6 +905,10 @@ def run_plan_if_needed(ctx: Any):
             _prioritize_offensive_targets(ctx)
         except Exception as _pe:
             _logger.debug("[phases] offensive hedef bütçeleme atlandı: %r", _pe)
+        # KÖPRÜ (Faz 5): keşif envanteri → CVE korelasyonu → offensive öncelik
+        # yönlendirmesi. Bilinen-savunmasız bileşenin saldırı sınıfı scanner'ları
+        # Aşama 2'de önce gönderilir (yalnız sıra). online kapalıysa no-op.
+        _feed_cve_hints(ctx)
         # Aşama 2 — saldırı (catch-all: sınıflandırılmamış HER etkin faz)
         if not _deadline_or_cancel():
             _mid_items = [

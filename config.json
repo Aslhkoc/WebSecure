@@ -388,7 +388,8 @@
       "verify_timeout": 180,
       "max_verify_ids": 30,
       "max_per_product_display": 15,
-      "hard_cap": false
+      "hard_cap": false,
+      "feed_payloads": true
     },
     "ffuf": {
       "enabled": true

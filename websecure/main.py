@@ -1451,6 +1451,16 @@ def _correlate_cve(url, results, session, config):
             })
 
     results["cve_findings"] = cve_findings
+    # Faz 5: bilinen-açık sınıflarını (sqli/xss/lfi…) rapora + exploit köprüsüne
+    # ver. Offensive öncelik yönlendirmesi saldırı-öncesi fazda yapılır
+    # (phases._feed_cve_hints); burada her zaman raporlanabilir hint listesi.
+    try:
+        from websecure.core.cve_verifier import derive_vuln_hints as _dvh
+        _hints = _dvh(cve_findings)
+        if _hints and not results.get("cve_vuln_hints"):
+            results["cve_vuln_hints"] = _hints
+    except Exception as _he:
+        _logger.debug("[CVE] hint türetme atlandı: %r", _he)
     _logger.info("[CVE] %d bileşen → %d CVE bulgusu (%d gösterildi, %d collapsed)",
                  len(matches), total, shown, collapsed_total)
     print(f"[CVE] {total} bilinen açık (CVE) tespit edildi ({len(matches)} bileşende; "

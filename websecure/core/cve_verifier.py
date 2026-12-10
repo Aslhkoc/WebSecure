@@ -60,6 +60,29 @@ _EXPLOIT_HINTS: List[Tuple[re.Pattern, str]] = [
 ]
 
 
+def derive_vuln_hints(items: Optional[List[Any]]) -> List[str]:
+    """Faz 5 — attack classes that a set of correlated CVEs imply.
+
+    Feeds offensive steering (which scanners to run first) and the report's
+    "known-vulnerable component suggests these attack surfaces" note. Accepts our
+    'cve' finding dicts, :meth:`CVE.to_dict` dicts, or CVE-like objects; reads the
+    free text from summary/detail. Returns a sorted, de-duplicated class list.
+    """
+    hints: Set[str] = set()
+    for it in items or []:
+        if isinstance(it, dict):
+            ev = it.get("evidence") or {}
+            text = " ".join(str(x) for x in (
+                it.get("summary"), ev.get("summary"), it.get("detail")) if x)
+        else:
+            text = " ".join(str(x) for x in (
+                getattr(it, "summary", ""), getattr(it, "detail", "")) if x)
+        vt = map_cve_to_vuln_type(text)
+        if vt:
+            hints.add(vt)
+    return sorted(hints)
+
+
 def map_cve_to_vuln_type(summary: str) -> str:
     """Best-effort exploit category for a CVE from its summary ("" if unknown)."""
     for rx, vt in _EXPLOIT_HINTS:
