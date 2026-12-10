@@ -1249,6 +1249,31 @@ def _fingerprint_technology(url, results, session):
             _logger.debug(f"[PlanB] TechFingerprinter error: {_fp_exc!r}")
 
 
+_CVE_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1,
+                 "info": 0, "informational": 0}
+
+
+def _cve_severity_rank(sev):
+    return _CVE_SEV_RANK.get(str(sev or "").strip().lower(), 0)
+
+
+def _cve_year(cve_id):
+    import re as _re
+    m = _re.match(r"CVE-(\d{4})-", str(cve_id or ""), _re.I)
+    return int(m.group(1)) if m else 0
+
+
+def _cve_priority_key(finding):
+    """Sıralama anahtarı (büyük = önce): severity > yenilik(yıl) > CVSS."""
+    ev = finding.get("evidence") or {}
+    try:
+        cvss = float(ev.get("cvss")) if ev.get("cvss") is not None else 0.0
+    except (TypeError, ValueError):
+        cvss = 0.0
+    return (_cve_severity_rank(finding.get("severity")),
+            _cve_year(ev.get("cve_id")), cvss)
+
+
 def _correlate_cve(url, results, session, config):
     """
     Faz 1 — CVE korelasyonu. Faz 0 birleşik envanterindeki her (ürün+versiyon+
@@ -1291,9 +1316,18 @@ def _correlate_cve(url, results, session, config):
         _logger.debug("[CVE] korelasyon hatası: %r", exc)
         return
 
+    # Kapsam-korumalı önceliklendirme: HİÇBİR CVE atılmaz. Her ürün için CVE'ler
+    # severity + yenilik (CVE yılı) + CVSS'e göre sıralanır; ürün başına ilk
+    # `cap` tanesi raporun ana listesine (ve High/Critical ise offensive kovasına)
+    # yazılır, kalanı TEK özet bulguda (tüm id'ler evidence.collapsed_ids'te)
+    # toplanır. Tümü results["cve_findings"]'te kalır → kapsam birebir aynı.
+    cap = int(cve_cfg.get("max_per_product_display", 15) or 0)
     cve_findings = []
     total = 0
+    shown = 0
+    collapsed_total = 0
     for _key, cves in matches.items():
+        group = []
         for c in cves:
             total += 1
             finding = {
@@ -1313,14 +1347,67 @@ def _correlate_cve(url, results, session, config):
                 },
                 "source": "cve_matcher",
             }
-            cve_findings.append(finding)
+            group.append(finding)
+
+        # En kritik + en yeni önce.
+        group.sort(key=_cve_priority_key, reverse=True)
+        overflow = []
+        low_shown = 0
+        for i, finding in enumerate(group):
+            finding["rank"] = i + 1
+            # High/Critical ASLA katlanmaz (aksiyon alınabilir — güç korunur).
+            # Tavan yalnız Medium ve altındaki gürültüye uygulanır.
+            if _cve_severity_rank(finding["severity"]) >= 3:
+                is_collapsed = False
+            else:
+                is_collapsed = bool(cap and low_shown >= cap)
+                if not is_collapsed:
+                    low_shown += 1
+            finding["collapsed"] = is_collapsed
+            cve_findings.append(finding)            # TAM veri (kapsam korunur)
+            if is_collapsed:
+                overflow.append(finding)
+                continue
+            shown += 1
             if callable(globals().get("add_result")):
                 add_result("cve", finding)
-                if c.severity in ("High", "Critical"):
+                if finding["severity"] in ("High", "Critical"):
                     add_result("offensive", finding)
+
+        # Taşan düşük-öncelikli CVE'ler → tek özet bulgu (hepsinin id'si burada).
+        if overflow and callable(globals().get("add_result")):
+            collapsed_total += len(overflow)
+            prod = overflow[0]["evidence"].get("product", "")
+            ver = overflow[0]["evidence"].get("version", "")
+            top_sev = max((_cve_severity_rank(f["severity"]) for f in overflow),
+                          default=0)
+            sev_label = next((s for s, r in _CVE_SEV_RANK.items()
+                              if r == top_sev), "Low").capitalize()
+            add_result("cve", {
+                "type": "Known Vulnerabilities (CVE) — düşük öncelikli (collapsed)",
+                "severity": sev_label,
+                "url": url,
+                "parameter": f"{prod} {ver}".strip(),
+                "detail": (f"{prod} {ver}: ek {len(overflow)} CVE daha eşleşti "
+                           f"(en kritik {cap} tanesi yukarıda listelendi). "
+                           f"Tüm id'ler kanıtta."),
+                "confidence": "tentative",
+                "detection_method": "version-cpe-correlation",
+                "evidence": {
+                    "product": prod, "version": ver,
+                    "collapsed_count": len(overflow),
+                    "collapsed_ids": [f["evidence"]["cve_id"] for f in overflow],
+                    "note": "Kapsam korunur: bu CVE'ler atılmadı, yalnız "
+                            "önceliklendirme için katlandı.",
+                },
+                "source": "cve_matcher",
+            })
+
     results["cve_findings"] = cve_findings
-    _logger.info("[CVE] %d bileşen → %d CVE bulgusu", len(matches), total)
-    print(f"[CVE] {total} bilinen açık (CVE) tespit edildi ({len(matches)} bileşende).")
+    _logger.info("[CVE] %d bileşen → %d CVE bulgusu (%d gösterildi, %d collapsed)",
+                 len(matches), total, shown, collapsed_total)
+    print(f"[CVE] {total} bilinen açık (CVE) tespit edildi ({len(matches)} bileşende; "
+          f"{shown} öncelikli gösteriliyor, {collapsed_total} collapsed — kapsam tam).")
 
 
 def _verify_and_exploit_cve(url, results, session, cfg):

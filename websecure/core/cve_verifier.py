@@ -29,6 +29,17 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 _logger = logging.getLogger(__name__)
 
 _CVE_RE = re.compile(r"CVE-\d{4}-\d{3,7}", re.I)
+_SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1,
+             "info": 0, "informational": 0}
+
+
+def _sev_rank(sev: str) -> int:
+    return _SEV_RANK.get(str(sev or "").strip().lower(), 0)
+
+
+def _cve_year(cve_id: str) -> int:
+    m = re.match(r"CVE-(\d{4})-", str(cve_id or ""), re.I)
+    return int(m.group(1)) if m else 0
 
 
 # ---------------------------------------------------------------------------
@@ -121,10 +132,24 @@ class CVEVerifier:
         """
         confirmed, poc = collect_confirmed_ids(nuclei_findings)
 
-        pending_ids = sorted({
-            _cve_of(f) for f in cve_findings
-            if _cve_of(f) and _cve_of(f) not in confirmed and _CVE_RE.fullmatch(_cve_of(f))
-        })
+        # Bekleyenleri KRİTİK-ÖNCELİKLİ sırala (severity > yenilik): aktif
+        # doğrulama tavanı (max_active_ids) en önemli CVE'leri seçsin —
+        # kapsam değil, yalnızca sıra değişir.
+        pending_findings = [
+            f for f in cve_findings
+            if _cve_of(f) and _cve_of(f) not in confirmed
+            and _CVE_RE.fullmatch(_cve_of(f))
+        ]
+        pending_findings.sort(
+            key=lambda f: (_sev_rank(f.get("severity")), _cve_year(_cve_of(f))),
+            reverse=True)
+        pending_ids: List[str] = []
+        _seen_pending: Set[str] = set()
+        for f in pending_findings:
+            cid = _cve_of(f)
+            if cid not in _seen_pending:
+                _seen_pending.add(cid)
+                pending_ids.append(cid)
 
         if self.active and self.nuclei is not None and pending_ids:
             if self._nuclei_available():
