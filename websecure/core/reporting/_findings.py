@@ -8,10 +8,7 @@ from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Tuple
-from websecure.reporters import finding_dedup_key
-from websecure.core.reporting._state import (
-    log_warn,
-)
+from websecure.reporters import finding_dedup_key, severity_rank
 
 
 RULES_REGISTRY: dict[str, dict] = {
@@ -96,31 +93,6 @@ def _short_poc(s: str) -> str:
     return (s[:MAX_POC_LEN] + " …") if len(s) > MAX_POC_LEN else s
 
 
-def _norm_sev_tr(s: str | None) -> str:
-    """Normalize severity to English canonical. Accepts English and Turkish inputs."""
-    s = (s or "info").strip().lower()
-    if s in ("critical", "crit", "severe", "kritik"):
-        return "Critical"
-    if s in ("high", "yüksek", "yuksek"):
-        return "High"
-    if s in ("medium", "med", "orta"):
-        return "Medium"
-    if s in ("low", "düşük", "dusuk", "düsük"):
-        return "Low"
-    if s in ("info", "informational", "bilgi"):
-        return "Info"
-    return "Info"
-
-
-def _sev_rank(s: str | None) -> int:
-    """Rank via TR+EN normalization: critical=4 > high=3 > medium=2 > low=1 > info=0."""
-    m = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
-    try:
-        return m.get(_norm_sev_tr(s or "").lower(), 0)
-    except (ValueError, TypeError, AttributeError) as exc:
-        log_warn(f"[reporting] Severity rank lookup failed for {s!r}: {exc!r}")
-        return 0
-
 def _coerce_final(results: Dict) -> List[Dict]:
 
     fin = results.get("final")
@@ -155,7 +127,7 @@ def _dedupe_findings(items: List[Dict]) -> List[Dict]:
         if cur is None:
             bykey[key] = dict(it)
             continue
-        if _sev_rank(it.get("severity")) > _sev_rank(cur.get("severity")):
+        if severity_rank(it.get("severity")) > severity_rank(cur.get("severity")):
             cur, it = dict(it), cur
             bykey[key] = cur
         _merge_finding_into(cur, it)

@@ -11,6 +11,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from websecure.reporters import normalize_severity
 from websecure.core.reporting._state import (
     get_counters,
 )
@@ -20,7 +21,6 @@ from websecure.core.reporting._findings import (
     _count_status,
     _dedupe_findings,
     _norm_sev_en,
-    _norm_sev_tr,
 )
 
 
@@ -49,7 +49,7 @@ def _generate_charts(results: Dict, out_dir: str) -> List[Dict[str, str]]:
     # --- 1) Risk pie (Info -> Safe in chart)
     base_counts = {k: 0 for k in ("Critical", "High", "Medium", "Low", "Info")}
     for it in items:
-        base_counts[_norm_sev_tr(it.get("severity"))] = base_counts.get(_norm_sev_tr(it.get("severity")), 0) + 1
+        base_counts[normalize_severity(it.get("severity"))] = base_counts.get(normalize_severity(it.get("severity")), 0) + 1
     risk_labels = ["Critical", "High", "Medium", "Low", "Safe"]
     risk_values = [
         base_counts["Critical"],

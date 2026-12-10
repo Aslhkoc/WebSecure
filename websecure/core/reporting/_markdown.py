@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from typing import Dict
 from typing import List
+from websecure.reporters import normalize_severity, severity_rank
 from websecure.core.reporting._state import (
     _now_iso,
 )
@@ -16,8 +17,6 @@ from websecure.core.reporting._findings import (
     _coerce_final,
     _dedupe_findings,
     _norm_sev_en,
-    _norm_sev_tr,
-    _sev_rank,
     summarize_by_severity,
 )
 
@@ -286,12 +285,12 @@ def _render_scanned_areas(results: Dict) -> str:
 def _render_exploit_playbook(items: List[Dict]) -> str:
     krit = []
     for i in (items or []):
-        if _sev_rank(i.get('severity')) >= 2:
+        if severity_rank(i.get('severity')) >= 2:
             krit.append(i)
     if not krit:
         return ""
     # Sort by severity desc, then by score desc
-    krit = sorted(krit, key=lambda x: (-_sev_rank(x.get('severity')), -float(x.get('score') or 0)))
+    krit = sorted(krit, key=lambda x: (-severity_rank(x.get('severity')), -float(x.get('score') or 0)))
     lines = []
     lines.append("## Exploit Playbook (PoC ve Adımlar)")
     for idx, it in enumerate(krit, 1):
@@ -799,7 +798,7 @@ def render_e_phase_markdown_report(results: Dict) -> str:
     # ===== Teknik Detay (Her bulgu) =====
     lines.append("## Teknik Detay")
     rank_order = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1, "Info": 0}
-    items_sorted = sorted(items, key=lambda i: -rank_order.get(_norm_sev_tr(i.get("severity")), 0))
+    items_sorted = sorted(items, key=lambda i: -rank_order.get(normalize_severity(i.get("severity")), 0))
     for idx, it in enumerate(items_sorted, 1):
         sev = _norm_sev_en(it.get("severity"))
         lines.append(f"### {idx}. {it.get('type') or 'GEN'} — {sev}")

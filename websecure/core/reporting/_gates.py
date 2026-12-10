@@ -9,6 +9,7 @@ import re
 from typing import Any
 from typing import Dict
 from typing import List
+from websecure.reporters import severity_rank
 from websecure.core.cvss import score_findings
 from websecure.core.reporting._state import (
     _now_iso,
@@ -17,7 +18,6 @@ from websecure.core.reporting._state import (
 from websecure.core.reporting._findings import (
     _coerce_final,
     _dedupe_findings,
-    _sev_rank,
 )
 from websecure.core.reporting._formats import (
     _write,
@@ -229,8 +229,8 @@ def _apply_ci_gates(cfg: Dict, results: Dict, out_dir: str) -> None:
 
                 items = [it for it in items if _is_new(it)]
 
-    rank_min = _sev_rank(sev_min)
-    viol = [it for it in items if _sev_rank((it.get("severity") or "Info").lower()) >= rank_min]
+    rank_min = severity_rank(sev_min)
+    viol = [it for it in items if severity_rank((it.get("severity") or "Info").lower()) >= rank_min]
 
     if viol:
         _write(os.path.join(out_dir, "ci.FAIL"), "\n".join([str(v) for v in viol]))

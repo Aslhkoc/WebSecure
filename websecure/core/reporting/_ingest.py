@@ -11,6 +11,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from websecure.reporters import normalize_severity, severity_rank
 from websecure.core.live_monitor import console_alert as _console_alert_new
 from websecure.core.live_monitor import get_live_monitor
 from websecure.core.redaction import redact_sensitive
@@ -26,9 +27,7 @@ from websecure.core.reporting._state import (
     log_warn,
 )
 from websecure.core.reporting._findings import (
-    _norm_sev_tr,
     _normalize_item,
-    _sev_rank,
 )
 
 
@@ -261,7 +260,7 @@ def add_result(bucket: str, item: Any) -> None:
         # all use the same key space without any per-caller conversion.
         raw_sev = it.get("severity")
         if raw_sev is not None:
-            it["severity"] = _norm_sev_tr(raw_sev)  # returns "Critical"/"High"/…
+            it["severity"] = normalize_severity(raw_sev)  # returns "Critical"/"High"/…
 
         # CVSS-AUTHORITATIVE SEVERITY (Madde 2): the finding's severity is derived
         # from its CVSS v3.1 base vector — the single source of truth — NOT the
@@ -292,8 +291,8 @@ def add_result(bucket: str, item: Any) -> None:
             _has_locus = any(it.get(k) for k in (
                 "url", "target", "endpoint", "matched_at", "matched-at"))
             _would_inflate = bool(
-                _auth_sev and _sev_rank(_auth_sev)
-                > _sev_rank(str(it.get("severity") or "Info"))
+                _auth_sev and severity_rank(_auth_sev)
+                > severity_rank(str(it.get("severity") or "Info"))
             )
             if _auth_sev and not _sev_exempt and not (_would_inflate and not _has_locus):
                 it["severity"] = _auth_sev

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict
 from typing import List
 from urllib.parse import urlparse
+from websecure.reporters import severity_rank
 from websecure.reporters.html_dashboard import render_html_dashboard
 from websecure.core.reporting._state import (
     ASSETS_DIR,
@@ -22,7 +23,6 @@ from websecure.core.reporting._findings import (
     _canonical_report_findings,
     _coerce_final,
     _diff_findings,
-    _sev_rank,
     enrich_cvss_cwe,
 )
 from websecure.core.reporting._ingest import (
@@ -168,12 +168,12 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
         if (_min_sev and str(_min_sev).lower() in _known_sev
                 and isinstance(results, dict)
                 and isinstance(results.get("final"), list)):
-            _thr = _sev_rank(str(_min_sev))
+            _thr = severity_rank(str(_min_sev))
             if _thr > 0:
                 _kept, _dropped = [], 0
                 for _it in results["final"]:
                     _sev = str((_it or {}).get("severity") or "").lower()
-                    if _sev in _known_sev and _sev_rank(_sev) < _thr:
+                    if _sev in _known_sev and severity_rank(_sev) < _thr:
                         _dropped += 1
                         continue
                     _kept.append(_it)

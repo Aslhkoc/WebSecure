@@ -31,7 +31,7 @@ _SEVERITY_RANK = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1, "Info": 0}
 
 def normalize_severity(s: Optional[str]) -> str:
     """Severity string'ini kanonik İngilizce etikete indir (TR/EN varyantları dahil)."""
-    return _SEVERITY_VARIANTS.get((s or "Info").strip().lower(), "Info")
+    return _SEVERITY_VARIANTS.get(str(s or "Info").strip().lower(), "Info")
 
 
 def severity_rank(s: Optional[str]) -> int:
