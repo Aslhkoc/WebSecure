@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Se
 
 from .base import BaseScanner
 from websecure.core.reporting import add_result as _add_result
+from websecure.core.tech_inventory import DetectedProduct, CAT_CMS_PLUGIN
 from websecure.core.utils.net import is_junk_url, is_public_dns_name, is_static_asset, registrable_domain
 from websecure.core.concurrency import ContextThreadPoolExecutor
 
@@ -1258,6 +1259,91 @@ class EmailHarvester(BaseScanner):
 # Plugin API — run()
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# CMSEnumScanner — WordPress plugin/theme + version enumeration (Faz 0)
+# ---------------------------------------------------------------------------
+
+class CMSEnumScanner(BaseScanner):
+    """
+    CMS bileşen (eklenti/tema) + SÜRÜM enumerasyonu — önce WordPress (eklentileri
+    gerçek dünyada #1 CVE vektörü). Az-istek tasarımı:
+      1. PASİF: hedef HTML'inden /wp-content/plugins|themes/<slug>/…?ver=X.Y
+         referanslarını çıkarır (ek istek yok),
+      2. AKTİF (yalnız keşfedilen slug'lar için): readme.txt (plugin) / style.css
+         (theme) çekip sürümü doğrular — ASLA kör slug wordlist brute'u yapmaz.
+    Bulunan bileşenler results["detected_products"]'a (CAT_CMS_PLUGIN) yazılır →
+    CVE motoru "contact-form-7 5.3.1" gibi eşleme yapabilir.
+    """
+    name = "cms_enum"
+
+    _WP_REF_RE = re.compile(
+        r"/wp-content/(plugins|themes)/([a-z0-9][a-z0-9._-]{1,60})/"
+        r"[^\"'\s?>]*(?:\?ver=([0-9][0-9.]*))?",
+        re.I)
+    _STABLE_RE = re.compile(r"(?:Stable tag|Version)\s*:\s*([0-9][0-9.]+)", re.I)
+    _MAX_COMPONENTS = 40  # patlama koruması
+
+    def scan(self, url: str) -> List[Dict[str, Any]]:
+        findings: List[Dict[str, Any]] = []
+        try:
+            resp = self.session.get(url, timeout=10, allow_redirects=True)
+        except Exception as exc:
+            self.logger.debug(f"[CMSEnum] fetch failed {url}: {exc!r}")
+            return findings
+        body = resp.text or ""
+        if "/wp-content/" not in body:
+            return findings  # şimdilik yalnız WordPress
+
+        comps: Dict[Tuple[str, str], Optional[str]] = {}
+        for m in self._WP_REF_RE.finditer(body):
+            key = (m.group(1).lower(), m.group(2).lower())  # (kind, slug)
+            ver = m.group(3)
+            if ver and not comps.get(key):
+                comps[key] = ver
+            else:
+                comps.setdefault(key, None)
+            if len(comps) >= self._MAX_COMPONENTS:
+                break
+
+        acc = (self.results.setdefault("detected_products", [])
+               if isinstance(self.results, dict) else None)
+        parsed = urlparse(url)
+        base = f"{parsed.scheme}://{parsed.netloc}"
+        for (kind, slug), ver in comps.items():
+            if not ver:
+                ver = self._confirm_version(base, kind, slug)
+            kind_label = "plugin" if kind == "plugins" else "theme"
+            prod = DetectedProduct(
+                name=slug, category=CAT_CMS_PLUGIN, version=ver, source="cms-enum",
+                confidence=0.75 if ver else 0.5,
+                evidence=f"WordPress {kind_label}: /wp-content/{kind}/{slug}/ (ver={ver or '?'})")
+            if isinstance(acc, list):
+                acc.append(prod.to_dict())
+            findings.append(self.create_finding(
+                type="CMS Component Detected",
+                url=f"{base}/wp-content/{kind}/{slug}/",
+                severity="Info",
+                details=f"WordPress {kind_label}: {slug}" + (f" v{ver}" if ver else ""),
+                evidence={"cms": "WordPress", "kind": kind_label, "slug": slug, "version": ver}))
+        if findings:
+            self.logger.info("[CMSEnum] %d WordPress bileşeni", len(findings))
+        return findings
+
+    def _confirm_version(self, base: str, kind: str, slug: str) -> Optional[str]:
+        """readme.txt (plugin) / style.css (theme) başlığından sürümü doğrular."""
+        path = (f"/wp-content/plugins/{slug}/readme.txt" if kind == "plugins"
+                else f"/wp-content/themes/{slug}/style.css")
+        try:
+            r = self.session.get(base + path, timeout=8, allow_redirects=False)
+            if r.status_code == 200 and r.text:
+                m = self._STABLE_RE.search(r.text[:4000])
+                if m:
+                    return m.group(1)
+        except Exception as exc:
+            self.logger.debug(f"[CMSEnum] version confirm failed {slug}: {exc!r}")
+        return None
+
+
 def run(target: str, session=None, results=None, **kwargs):
     if results is None:
         results = {}
@@ -1310,6 +1396,10 @@ def run(target: str, session=None, results=None, **kwargs):
     # 4. Cloud Altyapı Tespiti
     cloud_scanner = CloudDetector(session, results)
     results["passive"].extend(cloud_scanner.scan(target))
+
+    # 4b. CMS eklenti/tema + sürüm enumerasyonu (WordPress) — versiyon→CVE
+    cms_scanner = CMSEnumScanner(session, results)
+    results["passive"].extend(cms_scanner.scan(target))
 
     # 5. Wayback Machine — tarihi URL keşfi
     wayback_scanner = WaybackScanner(session, results)
