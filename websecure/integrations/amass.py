@@ -13,10 +13,13 @@ Amass subdomain + ASN keşif entegrasyonu.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
+import socket
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -31,9 +34,89 @@ from websecure.integrations.base import (
     ToolSeverity,
     ToolStatus,
     effective_timeout,
+    run_tracked_proc,
 )
 
 logger = logging.getLogger(__name__)
+
+# Windows: alt sürecin YENİ konsol penceresi açmasını engelle (POSIX'te 0 = etkisiz).
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+
+def _is_ip_or_local(host: str) -> bool:
+    """IP adresi / localhost: alt alan adı keşfinin anlamı yok (amass/subfinder atlanır)."""
+    h = (host or "").strip().strip("[]").lower()
+    if h in ("localhost",) or h.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        return False
+
+
+class AmassEngine:
+    """amass v5 `enum`/`intel` için arka plan motorunun (`amass engine`) yaşam döngüsü.
+
+    amass v5, motor çalışmıyorsa onu KENDİSİ başlatır: Windows'ta bu süreç ayrı bir
+    konsol penceresi açar, tarama bitince öksüz kalır ve 0.0.0.0:4000'de dinlemeye
+    devam eder (2026-12-10 Juice taraması: "taramada cmd açılıyor"). Çözüm: motoru
+    biz pencere açmadan başlatırız, amass hazır motoru kullanır (yenisini açmaz), iş
+    bitince durdururuz. Zaten çalışan bir motor varsa (kullanıcınınki) dokunulmaz.
+    """
+
+    PORT = 4000
+    _READY_TIMEOUT_S = 20.0
+
+    def __init__(self, binary: str) -> None:
+        self._binary = binary
+        self._proc: Optional[subprocess.Popen] = None
+        self._unregister = None
+
+    @classmethod
+    def _listening(cls) -> bool:
+        try:
+            with socket.create_connection(("127.0.0.1", cls.PORT), timeout=0.5):
+                return True
+        except OSError:
+            return False
+
+    def __enter__(self) -> "AmassEngine":
+        if self._listening():
+            return self                        # mevcut motor: başkasının, sahiplenme
+        try:
+            self._proc, self._unregister = run_tracked_proc(
+                [self._binary, "engine"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW,
+            )
+        except OSError as exc:
+            logger.debug(f"[Amass] engine başlatılamadı: {exc!r}")
+            return self
+        deadline = time.monotonic() + self._READY_TIMEOUT_S
+        while time.monotonic() < deadline and self._proc.poll() is None:
+            if self._listening():
+                break
+            time.sleep(0.3)
+        return self
+
+    def __exit__(self, *_exc_info: Any) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        except OSError as exc:
+            logger.debug(f"[Amass] engine durdurulamadı: {exc!r}")
+        finally:
+            if self._unregister is not None:
+                self._unregister(proc)
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +186,11 @@ class AmassWrapper(ToolIntegration):
                 stderr=f"Geçersiz hedef domain: {target!r}",
             )
 
+        if _is_ip_or_local(domain):
+            logger.info(f"[Amass] {domain} bir IP/yerel ad — alt alan adı keşfi atlanıyor")
+            return ToolResult(tool=self.tool_name, target=target, status=ToolStatus.SKIPPED,
+                              stderr="hedef IP/yerel ad: subdomain keşfi uygulanmaz")
+
         if not self.is_available():
             logger.warning("[Amass] Binary bulunamadı, atlanıyor.")
             return ToolResult(tool=self.tool_name, target=target, status=ToolStatus.NOT_FOUND)
@@ -118,17 +206,18 @@ class AmassWrapper(ToolIntegration):
         out_prefix = os.path.join(tempfile.gettempdir(), f"ws_amass_{uuid.uuid4().hex[:12]}")
 
         try:
-            subdomains = self._run_enum(
-                domain=domain,
-                out_prefix=out_prefix,
-                passive=passive,
-                timeout_s=timeout_s,
-                config_path=config_path,
-            )
+            with AmassEngine(self.binary):
+                subdomains = self._run_enum(
+                    domain=domain,
+                    out_prefix=out_prefix,
+                    passive=passive,
+                    timeout_s=timeout_s,
+                    config_path=config_path,
+                )
 
-            asn_data: List[Dict[str, Any]] = []
-            if include_asn:
-                asn_data = self._run_intel(domain, timeout_s=min(timeout_s, 60))
+                asn_data: List[Dict[str, Any]] = []
+                if include_asn:
+                    asn_data = self._run_intel(domain, timeout_s=min(timeout_s, 60))
 
             findings = self._build_findings(domain, subdomains, asn_data)
             duration = time.monotonic() - start
@@ -218,8 +307,10 @@ class AmassWrapper(ToolIntegration):
         logger.info(f"[Amass] enum başlatılıyor -> domain={domain}  passive={passive}")
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            creationflags=_NO_WINDOW,
         )
         try:
             _, stderr_b = proc.communicate(timeout=effective_timeout(timeout_s))
@@ -249,10 +340,12 @@ class AmassWrapper(ToolIntegration):
         try:
             proc = subprocess.run(
                 cmd,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 timeout=timeout_s,
                 check=False,
+                creationflags=_NO_WINDOW,
             )
             out = (proc.stdout or b"").decode("utf-8", "ignore")
             return self._parse_intel_output(out)
@@ -415,6 +508,11 @@ class SubfinderIntegration(ToolIntegration):
             return ToolResult(tool=self.tool_name, target=target,
                               status=ToolStatus.ERROR, stderr="Invalid domain")
 
+        if _is_ip_or_local(domain):
+            logger.info(f"[subfinder] {domain} bir IP/yerel ad — alt alan adı keşfi atlanıyor")
+            return ToolResult(tool=self.tool_name, target=target, status=ToolStatus.SKIPPED,
+                              stderr="hedef IP/yerel ad: subdomain keşfi uygulanmaz")
+
         if not self.is_available():
             logger.warning("[subfinder] Binary bulunamadı, atlanıyor.")
             return ToolResult(tool=self.tool_name, target=target, status=ToolStatus.NOT_FOUND)
@@ -433,8 +531,10 @@ class SubfinderIntegration(ToolIntegration):
             logger.info(f"[subfinder] Pasif enum başlıyor: {domain}")
             proc = subprocess.Popen(
                 cmd,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
+                creationflags=_NO_WINDOW,
             )
             try:
                 _, stderr_b = proc.communicate(timeout=effective_timeout(timeout_s))
