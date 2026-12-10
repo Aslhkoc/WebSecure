@@ -688,6 +688,18 @@ def run_plan_if_needed(ctx: Any):
 
     _is_debug = ctx.get("debug") if isinstance(ctx, dict) else getattr(ctx, "debug", False)
 
+    # Canlı terminal paneli (gerçek terminalde tek yerinde güncellenen panel;
+    # yönlendirilmiş çıktı / --debug → satır görünümü). Tarayıcı penceresi/ses yok.
+    from websecure.core.live_monitor import get_live_monitor, scan_info_from_ctx
+    _monitor = get_live_monitor()
+    _monitor.begin_scan(
+        scan_info_from_ctx(ctx, [(str(i.get("id")), str(i.get("title", i.get("id"))))
+                                 for i in plan
+                                 if i.get("enabled", False) and i.get("visible", True)
+                                 and callable(i.get("runner"))]),
+        debug=bool(_is_debug),
+    )
+
     # ------------------------------------------------------------------
     # Helper: run one plan item, used by both serial and parallel paths
     # ------------------------------------------------------------------
@@ -699,14 +711,9 @@ def run_plan_if_needed(ctx: Any):
             if _is_debug:
                 _logger.debug("Skipping phase %s (enabled=%s)", pid, enabled)
             return
-        if item.get("visible", True):
-            phase_title = str(item.get("title", pid))
-            print(f"[•] Faz: {phase_title}")
-            try:
-                from websecure.core.reporting import get_live_monitor
-                get_live_monitor().log_phase(phase_title)
-            except (ImportError, AttributeError) as exc:
-                _logger.debug("[phases] LiveMonitor log_phase unavailable: %r", exc)
+        visible = item.get("visible", True)
+        if visible:
+            _monitor.phase_started(str(pid), str(item.get("title", pid)))
         start_t = _t.time()
         # ÇİFT _safe SARMASI BUG FIX: her Phase.runner zaten kendini _safe ile
         # sarıyor (runner=lambda c: _safe(c, lambda: _runner_X(c), "X")). Burada
@@ -714,7 +721,16 @@ def run_plan_if_needed(ctx: Any):
         # thread'iyle iç içe çalıştırıyordu → eşzamanlı timeout'ta ÇİFT "Phase X
         # exceeded ... skipped" logu (logda subdomain_takeover/dom_xss/sqlmap 2x)
         # + gereksiz thread/kaynak. runner'ı doğrudan çağır — koruma iç _safe'te.
-        runner(ctx)
+        try:
+            runner(ctx)
+        finally:
+            if visible:
+                try:
+                    from websecure.core.http import is_phase_abandoned as _abandoned
+                    _st = "timeout" if _abandoned(str(pid)) else "ok"
+                except ImportError:
+                    _st = "ok"
+                _monitor.phase_finished(str(pid), _st)
         if _is_debug:
             print(f"    -> {pid} finished in {_t.time() - start_t:.2f}s")
 
@@ -850,11 +866,7 @@ def run_plan_if_needed(ctx: Any):
             _run_phase_item(it)
 
     results["meta"]["scan_end"] = _t.time()
-    try:
-        from websecure.core.reporting import get_live_monitor
-        get_live_monitor().summary()
-    except (ImportError, AttributeError) as exc:
-        _logger.debug(f"[phases] LiveMonitor summary unavailable: {exc!r}")
+    _monitor.finish()
 
     # Raporlama fazı plan'dan filtrelendi; burada eksiz çalıştır (SARIF/JUnit/bildirim)
     try:

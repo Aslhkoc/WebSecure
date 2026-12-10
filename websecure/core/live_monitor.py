@@ -1,256 +1,696 @@
 """
 websecure.core.live_monitor
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Gerçek zamanlı terminal monitörü (LiveMonitor) ve konsol uyarı sistemi.
+Tarama sırasında terminal çıktısı: olay merkezi (LiveMonitor) + iki görünüm.
 
-Her HTTP isteği, payload denemesi, IP rotasyonu, checkpoint resume
-ve bulunan zafiyetleri renkli ANSI çıktısı olarak terminale yazar.
-Opsiyonel olarak `rich` kütüphanesi kullanılırsa daha şık görünüm sağlar.
+LiveMonitor tüm tarama olaylarını (HTTP isteği, faz başlangıcı/bitişi, bulgu,
+IP rotasyonu, ban, checkpoint) TEK noktadan alır, sayaçları tutar ve çizimi
+bir görünüme (MonitorView) devreder:
 
-FAZ 4.1: reporting.py'den ayrıştırıldı.
-Geriye dönük uyumluluk: reporting.py bu modülden import edip re-export eder.
+* PanelView — gerçek terminalde (rich mevcut): yerinde güncellenen TEK panel.
+  Hedef/süre/profil, faz ilerleme çubuğu, şu an çalışan fazlar ve her birinin
+  son yaptığı istek, renkli bulgu kutusu, istek/hız/engel sayaçları. İstek
+  satırları ekrana DEĞİL günlük dosyasına (output/logs/requests_*.log) yazılır.
+  Tarayıcı penceresi ya da ses YOKTUR.
+* LineView — terminal değilse (çıktı dosyaya/CI'ya yönlendirilmiş), --debug
+  ya da WEBSECURE_LIVE_PANEL=0: eski satır-satır çıktı (her istek bir satır).
+
+SOLID: görünümler MonitorView soyutlamasını uygular (LSP/OCP); LiveMonitor
+yalnız olay toplama + sayaçtan sorumludur (SRP) ve görünüme bağımlılığı
+soyutlama üzerindendir (DIP). Geriye dönük: reporting paketi bu modülü
+re-export eder (get_live_monitor, console_alert).
 """
 from __future__ import annotations
 
 import logging
+import atexit
+import os
+import sys
 import threading
 import time
-from typing import Any, Dict
+from abc import ABC, abstractmethod
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlparse
 
 _logger = logging.getLogger(__name__)
 
+# Buckets that are NOT security findings — VULN sayacına girmez
+_SYSTEM_BUCKETS: frozenset = frozenset({
+    "errors", "meta", "nmap", "portscan", "tls", "sessions",
+    "security_headers", "tech_stack", "egress_degraded",
+    "passive_recon", "passive", "dns", "subdomain", "subdomains",
+    # circuit_breaker trip = operasyonel teşhis, zafiyet değil
+    "circuit_breaker",
+})
+# "Gerçek açık değil" anlamındaki severity değerleri
+_NON_VULN_SEVS: frozenset = frozenset({"info", "informational", "note", "notice", "debug"})
 
-class LiveMonitor:
-    """
-    Gerçek zamanlı terminal monitörü.
-    Singleton — `get_live_monitor()` ile erişin.
-    """
+_SEV_ORDER = ("critical", "high", "medium", "low")
+_SEV_STYLE = {"critical": "bold white on red", "high": "bold red", "medium": "yellow", "low": "cyan"}
+_SEV_LABEL = {"critical": "KRİTİK", "high": "YÜKSEK", "medium": "ORTA", "low": "DÜŞÜK"}
 
-    # ANSI renk kodları
-    _R   = "\033[91m"   # kırmızı  — critical
-    _Y   = "\033[93m"   # sarı     — high / warning
-    _G   = "\033[92m"   # yeşil    — success / found
-    _C   = "\033[96m"   # cyan     — info / request
-    _M   = "\033[95m"   # magenta  — rotation / event
-    _W   = "\033[97m"   # beyaz    — neutral
-    _DIM = "\033[2m"    # soluk
-    _B   = "\033[1m"    # bold
-    _RS  = "\033[0m"    # reset
 
-    # Buckets that are NOT security findings — skip VULN counter for these
-    _SYSTEM_BUCKETS: frozenset = frozenset({
-        "errors", "meta", "nmap", "portscan", "tls", "sessions",
-        "security_headers", "tech_stack", "egress_degraded",
-        "passive_recon", "passive", "dns", "subdomain", "subdomains",
-        # circuit_breaker trip = operasyonel teşhis, zafiyet değil → VULN sayma
-        "circuit_breaker",
-    })
-    # Severity values that mean "not a real vuln" — skip counter for these
-    _NON_VULN_SEVS: frozenset = frozenset({
-        "info", "informational", "note", "notice", "debug",
-    })
+def _sev_key(sev: str) -> str:
+    s = (sev or "").lower()
+    for k in _SEV_ORDER:
+        if k in s:
+            return k
+    if "yuksek" in s or "yüksek" in s:
+        return "high"
+    if "orta" in s:
+        return "medium"
+    return "low"
 
-    # Teknik -> simge eşlemesi
+
+def _short(text: str, n: int) -> str:
+    text = str(text or "")
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _path_of(url: str) -> str:
+    """Panelde gösterilecek kısa yol: /rest/products/search?q=… (#/rota dahil)."""
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return url
+    out = p.path or "/"
+    if p.query:
+        out += "?" + p.query
+    if p.fragment:
+        out += "#" + p.fragment
+    return out
+
+
+def _fmt_dur(sec: float) -> str:
+    sec = max(0, int(sec))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+# ---------------------------------------------------------------------------
+# Görünüm soyutlaması
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ScanInfo:
+    """Panel başlığı için tarama bilgisi."""
+    target: str = ""
+    profile: str = ""
+    authenticated: Optional[bool] = None
+    tor: bool = False
+    phases: List[Tuple[str, str]] = field(default_factory=list)   # (id, başlık)
+
+
+class MonitorView(ABC):
+    """LiveMonitor olaylarını çizen görünüm. Her yöntem çağıran thread'de çalışır."""
+
+    def begin(self, info: ScanInfo) -> None:            # tarama planı başladı
+        """Varsayılan: yapılacak bir şey yok (kancalı isteğe bağlı yöntem)."""
+        return None
+
+    @abstractmethod
+    def phase_started(self, pid: str, title: str) -> None: ...
+
+    def phase_finished(self, pid: str, status: str) -> None:
+        """Varsayılan: bitiş satırı yok (LineView'de faz başlığı yeterli)."""
+        return None
+
+    @abstractmethod
+    def request(self, n: int, method: str, url: str, phase: str, param: str, payload: str) -> None: ...
+
+    @abstractmethod
+    def event(self, kind: str, text: str) -> None: ...   # rotasyon / ban / resume
+
+    @abstractmethod
+    def finding(self, n: int, bucket: str, item: Dict[str, Any]) -> None: ...
+
+    @abstractmethod
+    def note(self, bucket: str, text: str) -> None: ...  # bilgi amaçlı (zafiyet değil) kayıt
+
+    @abstractmethod
+    def alert(self, item: Dict[str, Any]) -> None: ...   # "Kill Cam" uyarısı (console_alert)
+
+    @abstractmethod
+    def finish(self, totals: Dict[str, int]) -> None: ...
+
+
+class LineView(MonitorView):
+    """Satır-satır çıktı (terminal değilken / --debug): her olay bir satır."""
+
+    _R, _Y, _G, _C, _M = "\033[91m", "\033[93m", "\033[92m", "\033[96m", "\033[95m"
+    _DIM, _B, _RS = "\033[2m", "\033[1m", "\033[0m"
+
     _TECH_ICON: Dict[str, str] = {
-        "sql":       "[inject]",
-        "sqli":      "[inject]",
-        "xss":       "[!]",
-        "ssti":      "[fire]",
-        "ssrf":      "[web]",
-        "lfi":       "[dir]",
-        "rce":       "[!]",
-        "idor":      "[key]",
-        "csrf":      "[unlock]",
-        "crlf":      "<-",
-        "smuggling": "[ship]",
-        "race":      "[done]",
-        "prototype": "[bio]",
-        "jwt":       "[ticket]",
-        "upload":    "[send]",
-        "redirect":  "->",
-        "discovery": "[search]",
-        "crawler":   "[spider]",
-        "nmap":      "[map]",
+        "sql": "[inject]", "sqli": "[inject]", "xss": "[!]", "ssti": "[fire]",
+        "ssrf": "[web]", "lfi": "[dir]", "rce": "[!]", "idor": "[key]",
+        "csrf": "[unlock]", "crlf": "<-", "smuggling": "[ship]", "race": "[done]",
+        "prototype": "[bio]", "jwt": "[ticket]", "upload": "[send]", "redirect": "->",
+        "discovery": "[search]", "crawler": "[spider]", "nmap": "[map]",
     }
 
-    def __init__(self, verbose: bool = True) -> None:
-        self.verbose    = verbose
-        self._lock      = threading.Lock()
-        self._counters  = {"requests": 0, "findings": 0, "rotations": 0}
+    def __init__(self, show_requests: bool = True) -> None:
+        # show_requests=False: panelli tarama bittikten sonra (rapor/skorlama) gelen
+        # istekler ekrana satır satır dökülmesin — panelin sözü: istek akışı ekranda yok.
+        self._show_requests = show_requests
         try:
             from rich.console import Console
-            self._console  = Console(highlight=False)
-            self._has_rich = True
+            self._console: Any = Console(highlight=False)
         except ImportError:
-            self._console  = None
-            self._has_rich = False
+            self._console = None
 
-    def _ts(self) -> str:
+    @staticmethod
+    def _ts() -> str:
         return time.strftime("%H:%M:%S")
 
     def _print(self, line: str) -> None:
-        if self._has_rich:
+        if self._console is not None:
             self._console.print(line, markup=False, highlight=False)
         else:
             print(line)
 
-    # -- public API --------------------------------------------------------
+    def phase_started(self, pid: str, title: str) -> None:
+        print(f"[•] Faz: {title}")
+        self._print(f"\n{self._DIM}[{self._ts()}]{self._RS}  "
+                    f"{self._B}{self._C}{'-' * 10} PHASE: {title.upper()} {'-' * 10}{self._RS}\n")
 
-    def log_request(
-        self,
-        method: str,
-        url: str,
-        *,
-        phase: str = "",
-        payload: str = "",
-        param: str = "",
-    ) -> None:
-        """Her giden HTTP isteği için bir satır yazar."""
-        if not self.verbose:
+    def request(self, n, method, url, phase, param, payload) -> None:
+        if not self._show_requests:
             return
-        with self._lock:
-            self._counters["requests"] += 1
-            n = self._counters["requests"]
-
-        short_url = url if len(url) <= 80 else url[:77] + "…"
-        tech      = phase.lower()
-        icon      = self._TECH_ICON.get(tech, "->")
-
-        parts = [
-            f"{self._DIM}[{self._ts()}]{self._RS}",
-            f"{self._C}{icon} #{n:05d}{self._RS}",
-            f"{self._B}{method:6s}{self._RS}",
-            short_url,
-        ]
+        icon = self._TECH_ICON.get((phase or "").lower(), "->")
+        parts = [f"{self._DIM}[{self._ts()}]{self._RS}", f"{self._C}{icon} #{n:05d}{self._RS}",
+                 f"{self._B}{method:6s}{self._RS}", _short(url, 80)]
         if param:
             parts.append(f"{self._Y}param={param}{self._RS}")
         if payload:
-            short_payload = payload if len(payload) <= 60 else payload[:57] + "…"
-            parts.append(f"{self._M}payload={short_payload!r}{self._RS}")
-
+            parts.append(f"{self._M}payload={_short(payload, 60)!r}{self._RS}")
         self._print("  ".join(parts))
 
-    def log_rotation(self, req_count: int, proxy: str = "") -> None:
-        """IP / proxy rotasyonu olayını yazar."""
-        with self._lock:
-            self._counters["rotations"] += 1
-        proxy_hint = f" -> {proxy}" if proxy else ""
-        self._print(
-            f"{self._DIM}[{self._ts()}]{self._RS}  "
-            f"{self._M}-> IP ROTATED{self._RS}  "
-            f"req#{req_count}{proxy_hint}"
-        )
+    def event(self, kind: str, text: str) -> None:
+        color = {"rotation": self._M, "ban": self._Y, "resume": self._G}.get(kind, self._C)
+        label = {"rotation": "-> IP ROTATED", "ban": "[!] BAN DETECTED", "resume": "-> RESUME"}.get(kind, kind)
+        self._print(f"{self._DIM}[{self._ts()}]{self._RS}  {color}{label}{self._RS}  {text}")
 
-    def log_ban_detected(self, status: int, url: str) -> None:
-        """Ban / block tespitini yazar."""
-        short = url if len(url) <= 70 else url[:67] + "…"
-        self._print(
-            f"{self._DIM}[{self._ts()}]{self._RS}  "
-            f"{self._Y}[!] BAN DETECTED{self._RS}  "
-            f"HTTP {status}  {short}"
-        )
+    def note(self, bucket: str, text: str) -> None:
+        self._print(f"{self._DIM}[{self._ts()}]{self._RS}  {self._G}[{bucket.upper()}]{self._RS}  {text}")
 
-    def log_resume(self, pages_crawled: int, url: str = "") -> None:
-        """Checkpoint'ten devam olayını yazar."""
-        self._print(
-            f"{self._DIM}[{self._ts()}]{self._RS}  "
-            f"{self._G}-> RESUME{self._RS}  "
-            f"Checkpoint'ten devam: {pages_crawled} sayfa tarandı"
-            + (f"  son={url}" if url else "")
-        )
-
-    def log_phase(self, phase: str) -> None:
-        """Tarama fazı değişikliğini yazar."""
-        self._print(
-            f"\n{self._DIM}[{self._ts()}]{self._RS}  "
-            f"{self._B}{self._C}{'-'*10} PHASE: {phase.upper()} {'-'*10}{self._RS}\n"
-        )
-
-    def log_finding(self, bucket: str, item: dict) -> None:
-        """Bulunan zafiyeti öne çıkararak yazar (add_result'dan çağrılır)."""
-        sev   = str(item.get("severity") or "Info").lower().strip()
+    def finding(self, n: int, bucket: str, item: Dict[str, Any]) -> None:
+        sev = str(item.get("severity") or "Info").lower().strip()
         vtype = str(item.get("type") or bucket)
-
-        # Determine whether this is a real security finding worthy of VULN counter
-        is_system = bucket in self._SYSTEM_BUCKETS
-        is_info_sev = sev in self._NON_VULN_SEVS
-        is_vuln = not is_system and not is_info_sev
-
-        if is_vuln:
-            with self._lock:
-                self._counters["findings"] += 1
-                n = self._counters["findings"]
-        else:
-            # System / informational events: show a compact line without VULN counter
-            if self.verbose and not is_system:
-                # İçeriği birden çok alandan derle. Eski kod yalnız message/reason/
-                # details'e bakıyor, bunlar boşsa `vtype` bucket adına düşüyor ve
-                # "[ENDPOINTS]  endpoints" gibi BOŞ gürültü satırları basıyordu
-                # (logda 67× endpoints, boş [VULNERABILITY]/[OFFENSIVE]/[CRAWL]…).
-                msg = str(
-                    item.get("message") or item.get("reason") or item.get("details")
-                    or item.get("url") or item.get("target") or item.get("endpoint")
-                    or item.get("path") or item.get("name") or item.get("value") or ""
-                ).strip()[:100]
-                vt = vtype.strip()
-                # Anlamlı içerik yoksa (msg boş VE vtype yalnızca bucket adının
-                # tekrarı) → bu satır saf gürültü, hiç basma.
-                if not msg and (not vt or vt.lower() == bucket.lower()):
-                    return
-                # vtype bucket adının tekrarıysa label'ı boş bırak (çift yazma).
-                label = vt[:60] if (vt and vt.lower() != bucket.lower()) else ""
-                tail = f"{label}  {msg}".strip()
-                self._print(
-                    f"{self._DIM}[{self._ts()}]{self._RS}  "
-                    f"{self._G}[{bucket.upper()}]{self._RS}  "
-                    f"{tail}"
-                )
-            return
-
-        url     = str(item.get("url") or item.get("target") or "")[:70]
-        param   = str(item.get("parameter") or item.get("param") or "")
+        url = str(item.get("url") or item.get("target") or "")[:70]
+        param = str(item.get("parameter") or item.get("param") or "")
         payload = str(item.get("payload") or "")[:60]
-
-        if "critical" in sev:
-            color, icon = self._R, "[Critical]"
-        elif "high" in sev:
-            color, icon = self._Y, "[High]"
-        elif "medium" in sev:
-            color, icon = self._C, "[Medium]"
-        else:
-            color, icon = self._G, "[Low]"
-
         msg = str(item.get("message") or item.get("details") or "")[:120]
-
+        color, icon = {"critical": (self._R, "[Critical]"), "high": (self._Y, "[High]"),
+                       "medium": (self._C, "[Medium]")}.get(_sev_key(sev), (self._G, "[Low]"))
         self._print(
-            f"\n{color}{self._B}"
-            f"{'#'*60}\n"
+            f"\n{color}{self._B}{'#' * 60}\n"
             f"  {icon} VULN #{n}: {vtype.upper()}  [{sev.upper()}]\n"
             + (f"  URL    : {url}\n" if url else "")
             + (f"  PARAM  : {param}\n" if param else "")
             + (f"  PAYLOAD: {payload}\n" if payload else "")
             + (f"  DETAY  : {msg}\n" if msg and not url else "")
-            + f"{'#'*60}"
-            f"{self._RS}\n"
+            + f"{'#' * 60}{self._RS}\n"
         )
 
+    def alert(self, item: Dict[str, Any]) -> None:
+        sev = str(item.get("severity") or "Info").lower()
+        color = self._R if ("critical" in sev or "high" in sev) else self._Y
+        icon = "[[!]]" if "critical" in sev else ("[[fire]]" if "high" in sev else "[[!]]")
+        title = str(item.get("type") or item.get("title") or "Vulnerability")
+        print(f"\n{color}{self._B}{icon} {title.upper()} DETECTED!{self._RS}")
+        print(f"{color} +- Target:  {item.get('url') or item.get('target') or 'N/A'}{self._RS}")
+        print(f"{color} +- Payload: {item.get('payload') or 'N/A'}{self._RS}")
+        print(f"{color} +- Severity: {sev.upper()}{self._RS}\n")
+
+    def finish(self, totals: Dict[str, int]) -> None:
+        self._print(f"\n{self._B}{self._G}[SCAN COMPLETE]  Requests: {totals['requests']}  "
+                    f"Findings: {totals['findings']}  IP Rotations: {totals['rotations']}{self._RS}\n")
+
+
+class PanelView(MonitorView):
+    """Yerinde güncellenen tek terminal paneli (rich.Live). Thread-safe."""
+
+    _RATE_WINDOW_S = 10.0
+    _MAX_FINDINGS_SHOWN = 6
+    _MAX_DONE_SHOWN = 4
+
+    def __init__(self, console: Any, log_path: Optional[Path]) -> None:
+        self._console = console
+        self._lock = threading.RLock()
+        self._info = ScanInfo()
+        self._t0 = time.monotonic()
+        self._running: Dict[str, Dict[str, Any]] = {}       # pid -> {title, t0, last}
+        self._done: List[Tuple[str, str, float]] = []      # (başlık, durum, süre)
+        self._findings: List[Dict[str, Any]] = []
+        self._finding_index: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
+        self._sev_counts: Dict[str, int] = {k: 0 for k in _SEV_ORDER}
+        self._events: Deque[str] = deque(maxlen=1)
+        self._req_times: Deque[float] = deque()
+        self._requests = 0
+        self._blocked = 0
+        self._log_path = log_path
+        self._log_fh: Any = None
+        self._live: Any = None
+        if log_path is not None:
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                self._log_fh = open(log_path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+            except OSError as exc:
+                _logger.debug("[LiveMonitor] istek günlüğü açılamadı %s: %r", log_path, exc)
+                self._log_path = None
+
+    # -- yaşam döngüsü -----------------------------------------------------
+    def begin(self, info: ScanInfo) -> None:
+        from rich.live import Live
+        with self._lock:
+            self._info = info
+            self._t0 = time.monotonic()
+        # Diğer modüllerin print/log çıktısı panelin ÜSTÜNE akar (redirect), panel sabit kalır.
+        self._live = Live(get_renderable=self._render, console=self._console,
+                          refresh_per_second=4, transient=True,
+                          redirect_stdout=True, redirect_stderr=True)
+        self._live.start()
+        self._retarget_log_handlers()
+
+    def _retarget_log_handlers(self) -> None:
+        """Konsola yazan logging handler'ları açılışta ESKİ sys.stdout nesnesini
+        tutar → Live'ın yönlendirmesini atlayıp paneli bozar. Panel süresince onları
+        Live'ın vekil akımına çevir; finish'te eski akımı geri ver."""
+        self._handler_streams: List[Tuple[Any, Any]] = []
+        originals = {id(sys.__stdout__), id(sys.__stderr__)}
+        for name in ("", "websecure"):
+            for h in logging.getLogger(name).handlers:
+                stream = getattr(h, "stream", None)
+                if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler) \
+                        and id(stream) in originals:
+                    target = sys.stderr if stream is sys.__stderr__ else sys.stdout
+                    self._handler_streams.append((h, h.setStream(target)))
+
+    def _restore_log_handlers(self) -> None:
+        for h, old in getattr(self, "_handler_streams", []):
+            try:
+                h.setStream(old)
+            except (ValueError, AttributeError):
+                pass
+        self._handler_streams = []
+
+    def finish(self, totals: Dict[str, int]) -> None:
+        live, self._live = self._live, None
+        self._restore_log_handlers()
+        if live is not None:
+            try:
+                live.stop()
+            except Exception as exc:
+                _logger.debug("[LiveMonitor] panel durdurulamadı: %r", exc)
+        if self._log_fh is not None:
+            try:
+                self._log_fh.close()
+            except OSError:
+                pass
+            self._log_fh = None
+        self._print_final(totals)
+
+    # -- olaylar -------------------------------------------------------------
+    def phase_started(self, pid: str, title: str) -> None:
+        with self._lock:
+            self._running[pid] = {"title": title, "t0": time.monotonic(), "last": ""}
+
+    def phase_finished(self, pid: str, status: str) -> None:
+        with self._lock:
+            st = self._running.pop(pid, None)
+            if st is not None:
+                self._done.append((st["title"], status, time.monotonic() - st["t0"]))
+
+    def request(self, n, method, url, phase, param, payload) -> None:
+        now = time.monotonic()
+        line = f"{time.strftime('%H:%M:%S')} #{n:06d} [{phase or '-'}] {method} {url}"
+        if param:
+            line += f"  param={param}"
+        if payload:
+            line += f"  payload={payload!r}"
+        with self._lock:
+            self._requests = n
+            self._req_times.append(now)
+            while self._req_times and now - self._req_times[0] > self._RATE_WINDOW_S:
+                self._req_times.popleft()
+            doing = f"{method} {_path_of(url)}" + (f"  ({param})" if param else "")
+            st = self._running.get(phase or "")
+            if st is not None:
+                st["last"] = doing
+            elif len(self._running) == 1:            # faz adı eşleşmezse tek çalışan faza yaz
+                next(iter(self._running.values()))["last"] = doing
+            if self._log_fh is not None:
+                try:
+                    self._log_fh.write(line + "\n")
+                except (OSError, ValueError):
+                    self._log_fh = None
+
+    def event(self, kind: str, text: str) -> None:
+        with self._lock:
+            if kind == "ban":
+                self._blocked += 1
+            label = {"rotation": "IP değişti", "ban": "Engellendi", "resume": "Kaldığı yerden"}.get(kind, kind)
+            self._events.append(f"{time.strftime('%H:%M:%S')} {label}: {_short(text, 70)}")
+
+    def finding(self, n: int, bucket: str, item: Dict[str, Any]) -> None:
+        sev = _sev_key(str(item.get("severity") or ""))
+        rec = {
+            "t": time.monotonic() - self._t0,
+            "sev": sev,
+            "type": str(item.get("type") or bucket),
+            "where": _path_of(str(item.get("url") or item.get("target") or "")),
+            "param": str(item.get("parameter") or item.get("param") or ""),
+        }
+        key = (sev, rec["type"], rec["where"], rec["param"])
+        with self._lock:
+            # Aynı açık birden çok kez kaydedilebilir (kova/araç tekrarı) → tek satır, ×N.
+            prev = self._finding_index.get(key)
+            if prev is not None:
+                prev["count"] += 1
+                return
+            rec["count"] = 1
+            self._finding_index[key] = rec
+            self._findings.append(rec)
+            self._sev_counts[sev] += 1
+
+    def note(self, bucket: str, text: str) -> None:
+        """Bilgi kayıtları panelde gösterilmez (rapora girer)."""
+
+    def alert(self, item: Dict[str, Any]) -> None:
+        """Bulgu zaten panelin bulgu kutusunda; ayrı uyarı basılmaz."""
+
+    # -- çizim ---------------------------------------------------------------
+    def _render(self) -> Any:
+        from rich.console import Group
+        from rich.panel import Panel
+        from rich.progress_bar import ProgressBar
+        from rich.table import Table
+        from rich.text import Text
+
+        with self._lock:
+            info = self._info
+            elapsed = time.monotonic() - self._t0
+            running = sorted(self._running.items(), key=lambda kv: kv[1]["t0"])
+            done = list(self._done)
+            all_findings = list(self._findings)
+            counts = dict(self._sev_counts)
+            events = list(self._events)
+            reqs, blocked = self._requests, self._blocked
+            now = time.monotonic()            # istek gelmese de pencere kaysın (hız 0'a insin)
+            while self._req_times and now - self._req_times[0] > self._RATE_WINDOW_S:
+                self._req_times.popleft()
+            rate = len(self._req_times) / self._RATE_WINDOW_S
+
+        total = max(len(info.phases), len(done) + len(running), 1)
+        n_done = len(done)
+
+        # Panel terminal yüksekliğini AŞMAMALI: aşarsa rich her yenilemede kareyi
+        # kaydırıp alt alta yığar. Sabit satırlar (çerçeve+başlık+çubuk+boşluklar+
+        # sayaç+olay ≈ 11) düşülür; kalan yer çalışan > bulgu > biten fazlara bölünür.
+        try:
+            height = int(self._console.size.height)
+        except (AttributeError, TypeError, ValueError):
+            height = 40
+        room = max(height - 11 - len(events), 3)
+        running = running[:max(1, room // 2)]
+        room -= len(running)
+        n_find = min(self._MAX_FINDINGS_SHOWN, max(1, room // 2))
+        findings = all_findings[-n_find:]
+        room -= max(len(findings), 1)
+        done_shown = done[-max(0, min(self._MAX_DONE_SHOWN, room)):] if room > 0 else []
+
+        head = Text()
+        head.append("Hedef ", style="dim").append(_short(info.target, 60), style="bold")
+        head.append("   Süre ", style="dim").append(_fmt_dur(elapsed), style="bold")
+        if info.profile:
+            head.append("   Profil ", style="dim").append(info.profile)
+        if info.authenticated is not None:
+            head.append("   Kimlik ", style="dim").append(
+                "giriş yapıldı" if info.authenticated else "giriş yok",
+                style="green" if info.authenticated else "dim")
+        head.append("   Tor ", style="dim").append("açık" if info.tor else "kapalı",
+                                                   style="magenta" if info.tor else "dim")
+
+        bar = Table.grid(expand=True, padding=(0, 1))
+        bar.add_column(ratio=1)
+        bar.add_column(no_wrap=True)
+        bar.add_row(ProgressBar(total=total, completed=n_done),
+                    Text(f"{n_done}/{total} faz  %{int(100 * n_done / total)}", style="bold"))
+
+        work = Table.grid(expand=True, padding=(0, 1))
+        work.add_column(no_wrap=True, width=2)
+        work.add_column(no_wrap=True, max_width=34)
+        work.add_column(no_wrap=True, width=6, justify="right")
+        work.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        for _pid, st in running:
+            work.add_row(Text("⟳", style="cyan"), Text(_short(st["title"], 34), style="bold cyan"),
+                         Text(_fmt_dur(time.monotonic() - st["t0"]), style="dim"),
+                         Text(st["last"] or "hazırlanıyor…", style="white" if st["last"] else "dim"))
+        for title, status, dur in done_shown[::-1]:
+            ok = status == "ok"
+            work.add_row(Text("✓" if ok else "⏱", style="green" if ok else "yellow"),
+                         Text(_short(title, 34), style="dim"), Text(_fmt_dur(dur), style="dim"),
+                         Text("" if ok else "süre doldu — atlandı", style="yellow"))
+        if not running and not done:
+            work.add_row("", Text("faz bekleniyor…", style="dim"), "", "")
+
+        sev_line = Text("Bulgular  ", style="bold")
+        for k in _SEV_ORDER:
+            sev_line.append(f" {_SEV_LABEL[k]} {counts[k]} ", style=_SEV_STYLE[k] if counts[k] else "dim")
+            sev_line.append(" ")
+        ftab = Table.grid(expand=True, padding=(0, 1))
+        ftab.add_column(no_wrap=True, width=6)
+        ftab.add_column(no_wrap=True, width=8)
+        ftab.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        for f in findings[::-1]:
+            where = f["where"] + (f"  ({f['param']})" if f["param"] else "")
+            line = Text(f"{f['type']}  ", style="bold").append(where, style="dim")
+            if f["count"] > 1:
+                line.append(f"  ×{f['count']}", style="dim")
+            ftab.add_row(Text(_fmt_dur(f["t"]), style="dim"),
+                         Text(_SEV_LABEL[f["sev"]], style=_SEV_STYLE[f["sev"]]), line)
+        if len(all_findings) > len(findings):
+            ftab.add_row("", "", Text(f"… ve {len(all_findings) - len(findings)} bulgu daha (sonda listelenir)",
+                                      style="dim"))
+        if not findings:
+            ftab.add_row("", "", Text("henüz bulgu yok", style="dim"))
+
+        stats = Text()
+        stats.append("İstek ", style="dim").append(f"{reqs:,}".replace(",", "."), style="bold")
+        stats.append("   Hız ", style="dim").append(f"{rate:.0f}/sn", style="bold")
+        stats.append("   Engellenen ", style="dim").append(str(blocked), style="yellow" if blocked else "dim")
+        if self._log_path is not None:
+            stats.append("   Günlük ", style="dim").append(self._log_path.name, style="dim italic")
+
+        parts: List[Any] = [head, bar, Text(""), work, Text(""), sev_line, ftab, Text(""), stats]
+        for e in events:
+            parts.append(Text(e, style="yellow"))
+        return Panel(Group(*parts), title="[bold]WebSecure[/bold] — tarama sürüyor",
+                     title_align="left", border_style="cyan", padding=(0, 1))
+
+    def _print_final(self, totals: Dict[str, int]) -> None:
+        from rich.panel import Panel
+        from rich.table import Table
+        from rich.text import Text
+
+        with self._lock:
+            findings = list(self._findings)
+            counts = dict(self._sev_counts)
+            skipped = [t for t, s, _ in self._done if s != "ok"]
+            elapsed = time.monotonic() - self._t0
+        tab = Table(expand=True, show_edge=False, box=None, padding=(0, 1))
+        tab.add_column("Önem", no_wrap=True, width=8)
+        tab.add_column("Bulgu", ratio=1, overflow="fold")
+        order = {k: i for i, k in enumerate(_SEV_ORDER)}
+        for f in sorted(findings, key=lambda r: order[r["sev"]]):
+            where = f["where"] + (f"  ({f['param']})" if f["param"] else "")
+            line = Text(f"{f['type']}  ", style="bold").append(where, style="dim")
+            if f.get("count", 1) > 1:
+                line.append(f"  ×{f['count']}", style="dim")
+            tab.add_row(Text(_SEV_LABEL[f["sev"]], style=_SEV_STYLE[f["sev"]]), line)
+        summary = Text()
+        summary.append(f"Süre {_fmt_dur(elapsed)}   İstek {totals['requests']}   ", style="bold")
+        for k in _SEV_ORDER:
+            summary.append(f" {_SEV_LABEL[k]} {counts[k]} ", style=_SEV_STYLE[k] if counts[k] else "dim")
+            summary.append(" ")
+        body: List[Any] = [summary, Text("")]
+        body.append(tab if findings else Text("Açık bulunmadı.", style="green"))
+        if skipped:
+            body.append(Text(f"\nSüresi dolup atlanan faz: {', '.join(skipped)}", style="yellow"))
+        if self._log_path is not None:
+            body.append(Text(f"\nİstek günlüğü: {self._log_path}", style="dim"))
+        from rich.console import Group
+        self._console.print(Panel(Group(*body), title="[bold]WebSecure[/bold] — tarama bitti",
+                                  title_align="left", border_style="green", padding=(0, 1)))
+
+
+# ---------------------------------------------------------------------------
+# Olay merkezi
+# ---------------------------------------------------------------------------
+
+class LiveMonitor:
+    """Tarama olaylarını toplayan, sayaçları tutan ve görünüme ileten merkez.
+    Singleton — `get_live_monitor()` ile erişin."""
+
+    def __init__(self, verbose: bool = True, view: Optional[MonitorView] = None) -> None:
+        self.verbose = verbose
+        self._lock = threading.Lock()
+        self._counters = {"requests": 0, "findings": 0, "rotations": 0}
+        self._view: MonitorView = view or LineView()
+        self._active = False          # begin_scan..finish arası
+        self._atexit_set = False
+
+    # -- yaşam döngüsü -----------------------------------------------------
+    def begin_scan(self, info: ScanInfo, *, debug: bool = False) -> None:
+        """Faz planı başlarken çağrılır: uygun görünümü seçer ve başlatır."""
+        if self._active:
+            return
+        self._counters = {"requests": 0, "findings": 0, "rotations": 0}
+        view = _choose_view(info.target, debug=debug) if self.verbose else LineView()
+        try:
+            view.begin(info)
+        except Exception as exc:              # panel kurulamadıysa satır görünümüne düş
+            _logger.debug("[LiveMonitor] panel başlatılamadı, satır görünümü: %r", exc)
+            view = LineView()
+        self._view = view
+        self._active = True
+        if not self._atexit_set:           # Ctrl+C / beklenmeyen çıkışta panel açık kalmasın
+            atexit.register(self.finish)
+            self._atexit_set = True
+
+    def finish(self) -> None:
+        """Tarama sonu: paneli kapatır ve özeti basar. Tekrar çağrı no-op."""
+        if not self._active:
+            return
+        self._active = False
+        totals = self._totals()
+        was_panel = isinstance(self._view, PanelView)
+        try:
+            self._view.finish(totals)
+        finally:
+            self._view = LineView(show_requests=not was_panel)
+
     def summary(self) -> None:
-        """Tarama sonu özet satırını yazar."""
-        c = self._counters
+        """Geriye dönük ad: tarama sonu özeti (= finish; plan dışı kullanımda satır özeti)."""
+        if self._active:
+            self.finish()
+        else:
+            self._view.finish(self._totals())
+
+    def _totals(self) -> Dict[str, int]:
+        c = dict(self._counters)
         try:
             from websecure.core.reporting import _counters as _gc
-            global_reqs = int(_gc.get("http_requests", 0))
-        except Exception:
-            global_reqs = 0
-        total_reqs = max(c["requests"], global_reqs)
-        self._print(
-            f"\n{self._B}{self._G}"
-            f"[SCAN COMPLETE]  "
-            f"Requests: {total_reqs}  "
-            f"Findings: {c['findings']}  "
-            f"IP Rotations: {c['rotations']}"
-            f"{self._RS}\n"
-        )
+            c["requests"] = max(c["requests"], int(_gc.get("http_requests", 0)))
+        except Exception as exc:
+            _logger.debug("[LiveMonitor] global sayaç okunamadı: %r", exc)
+        return c
+
+    # -- olaylar -------------------------------------------------------------
+    def phase_started(self, pid: str, title: str) -> None:
+        self._view.phase_started(str(pid), str(title))
+
+    def phase_finished(self, pid: str, status: str = "ok") -> None:
+        self._view.phase_finished(str(pid), status)
+
+    def log_request(self, method: str, url: str, *, phase: str = "",
+                    payload: str = "", param: str = "") -> None:
+        """Her giden HTTP isteği."""
+        if not self.verbose:
+            return
+        with self._lock:
+            self._counters["requests"] += 1
+            n = self._counters["requests"]
+        self._view.request(n, method, url, phase, param, payload)
+
+    def log_rotation(self, req_count: int, proxy: str = "") -> None:
+        with self._lock:
+            self._counters["rotations"] += 1
+        self._view.event("rotation", f"req#{req_count}" + (f" -> {proxy}" if proxy else ""))
+
+    def log_ban_detected(self, status: int, url: str) -> None:
+        self._view.event("ban", f"HTTP {status}  {_short(url, 70)}")
+
+    def log_resume(self, pages_crawled: int, url: str = "") -> None:
+        self._view.event("resume", f"Checkpoint'ten devam: {pages_crawled} sayfa tarandı"
+                         + (f"  son={url}" if url else ""))
+
+    def log_finding(self, bucket: str, item: dict) -> None:
+        """add_result'tan çağrılır: gerçek açık → bulgu, sistem/bilgi kaydı → not."""
+        sev = str(item.get("severity") or "Info").lower().strip()
+        is_system = bucket in _SYSTEM_BUCKETS
+        if not is_system and sev not in _NON_VULN_SEVS:
+            with self._lock:
+                self._counters["findings"] += 1
+                n = self._counters["findings"]
+            self._view.finding(n, bucket, item)
+            return
+        if not self.verbose or is_system:
+            return
+        # İçeriği birden çok alandan derle; anlamlı içerik yoksa (yalnız bucket adı) basma.
+        msg = str(item.get("message") or item.get("reason") or item.get("details")
+                  or item.get("url") or item.get("target") or item.get("endpoint")
+                  or item.get("path") or item.get("name") or item.get("value") or "").strip()[:100]
+        vt = str(item.get("type") or bucket).strip()
+        if not msg and (not vt or vt.lower() == bucket.lower()):
+            return
+        label = vt[:60] if (vt and vt.lower() != bucket.lower()) else ""
+        self._view.note(bucket, f"{label}  {msg}".strip())
+
+    def alert(self, item: Dict[str, Any]) -> None:
+        self._view.alert(item)
+
+
+def _choose_view(target: str, *, debug: bool) -> MonitorView:
+    """Gerçek terminal + rich + debug değil → PanelView; aksi halde LineView.
+    WEBSECURE_LIVE_PANEL=0/1 ile zorlanabilir."""
+    force = os.environ.get("WEBSECURE_LIVE_PANEL", "").strip()
+    if force == "0" or (debug and force != "1"):
+        return LineView()
+    try:
+        from rich.console import Console
+    except ImportError:
+        return LineView()
+    console = Console(highlight=False)
+    if force != "1" and not console.is_terminal:
+        return LineView()
+    return PanelView(console, _request_log_path(target))
+
+
+def _request_log_path(target: str) -> Optional[Path]:
+    try:
+        from websecure.core.paths import output_dir
+        host = (urlparse(target).netloc or target or "scan").replace(":", "_")
+        safe = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in host)[:60]
+        return output_dir() / "logs" / f"requests_{safe}_{time.strftime('%Y%m%d_%H%M%S')}.log"
+    except Exception as exc:
+        _logger.debug("[LiveMonitor] istek günlüğü yolu kurulamadı: %r", exc)
+        return None
+
+
+def scan_info_from_ctx(ctx: Any, phases: Iterable[Tuple[str, str]]) -> ScanInfo:
+    """ScanContext/dict'ten panel başlığı bilgisini çıkarır (eksik alanlar boş kalır)."""
+    get = ctx.get if isinstance(ctx, dict) else (lambda k, d=None: getattr(ctx, k, d))
+    cfg = get("config", {}) or {}
+    results = get("results", {}) or {}
+    auth_meta = results.get("auth_meta") if isinstance(results, dict) else None
+    auth_type = str(((cfg.get("auth") or {}) if isinstance(cfg, dict) else {}).get("type") or "none").lower()
+    authenticated: Optional[bool] = None
+    if isinstance(auth_meta, dict) and "authenticated" in auth_meta:
+        authenticated = bool(auth_meta.get("authenticated"))
+    elif auth_type not in ("none", ""):
+        authenticated = False
+    return ScanInfo(
+        target=str(get("url", "") or get("target", "") or ""),
+        profile=str(((cfg.get("settings") or {}).get("scan_profile") or "") if isinstance(cfg, dict) else ""),
+        authenticated=authenticated,
+        tor=bool(cfg.get("_tor_proxy")) if isinstance(cfg, dict) else False,
+        phases=list(phases),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -270,46 +710,21 @@ def get_live_monitor(verbose: bool = True) -> LiveMonitor:
     return _live_monitor
 
 
-# ---------------------------------------------------------------------------
-# Konsol uyarı fonksiyonu (_console_alert)
-# ---------------------------------------------------------------------------
-
 def console_alert(bucket: str, item: Dict[str, Any]) -> None:
-    """Print a real-time 'Kill Cam' style alert to the terminal."""
+    """Medium+ bulgu için 'Kill Cam' uyarısı (panel açıkken panel zaten gösterir)."""
     sev = str(item.get("severity") or "Info").lower()
-
     if not any(s in sev for s in ("critical", "high", "yuksek", "medium")):
         return
-
-    RED    = "\033[91m"
-    YELLOW = "\033[93m"
-    RESET  = "\033[0m"
-    BOLD   = "\033[1m"
-
-    color = YELLOW
-    if "critical" in sev or "high" in sev:
-        color = RED
-
-    icon = "[!]"
-    if "critical" in sev:
-        icon = "[[!]]"
-    elif "high" in sev:
-        icon = "[[fire]]"
-    elif "medium" in sev:
-        icon = "[[!]]"
-
-    title   = item.get("type") or item.get("title") or "Vulnerability"
-    url     = item.get("url") or item.get("target") or "N/A"
-    payload = item.get("payload") or "N/A"
-
-    print(f"\n{color}{BOLD}{icon} {title.upper()} DETECTED!{RESET}")
-    print(f"{color} +- Target:  {url}{RESET}")
-    print(f"{color} +- Payload: {payload}{RESET}")
-    print(f"{color} +- Severity: {sev.upper()}{RESET}\n")
+    get_live_monitor().alert(item)
 
 
 __all__ = [
     "LiveMonitor",
+    "MonitorView",
+    "LineView",
+    "PanelView",
+    "ScanInfo",
     "get_live_monitor",
     "console_alert",
+    "scan_info_from_ctx",
 ]
