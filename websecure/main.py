@@ -31,6 +31,7 @@ from websecure.core.tech_fingerprint import TechFingerprinter as _TechFingerprin
 from websecure.core.tech_inventory import (
     inventory_from_results as _inventory_from_results,
 )
+from websecure.core.cve_matcher import build_matcher as _build_cve_matcher
 from websecure.core.endpoint_prioritizer import EndpointPrioritizer as _EndpointPrioritizer
 from websecure.core.evidence_chain import EvidenceChainBuilder as _EvidenceChainBuilder
 _PLAN_B_AVAILABLE = True
@@ -767,6 +768,7 @@ def _run_scan_phases(
     run_plan_if_needed(ctx)
     _record_coverage(results)
     _fingerprint_technology(url, results, session)
+    _correlate_cve(url, results, session, cfg)
     _prioritize_endpoints(url, results)
     # ===================== SKORLAMA + RAPORLAMA (EN SON) =====================
     # Tüm taramalar (pasif/aktif/offensive/fuzz/OAST) bittikten SONRA tek
@@ -1244,6 +1246,80 @@ def _fingerprint_technology(url, results, session):
             )
         except Exception as _fp_exc:
             _logger.debug(f"[PlanB] TechFingerprinter error: {_fp_exc!r}")
+
+
+def _correlate_cve(url, results, session, config):
+    """
+    Faz 1 — CVE korelasyonu. Faz 0 birleşik envanterindeki her (ürün+versiyon+
+    CPE) bileşeni OSV/NVD ile eşleştirir, bulunan CVE'leri "cve" kovasına yazar.
+    Yalnız ürün adı / versiyon / CPE dışarı gider — hedefin adresi ASLA. Firm
+    bütçe + cache + dedup. Aktif doğrulama (nuclei/NSE) Faz 2'nin işidir; buradaki
+    bulgular 'tentative' (versiyon-çıkarımlı) olarak işaretlenir.
+    """
+    try:
+        cve_cfg = ((config.get("offensive") or {}).get("cve") or {}) \
+            if isinstance(config, dict) else {}
+    except Exception:
+        cve_cfg = {}
+    if not cve_cfg.get("enabled", True):
+        return
+    if not cve_cfg.get("online", True):
+        _logger.info("[CVE] online kapalı (offensive.cve.online=false) — atlanıyor")
+        return
+
+    try:
+        inv = _inventory_from_results(results)
+    except Exception as exc:
+        _logger.debug("[CVE] envanter kurulamadı: %r", exc)
+        return
+    if inv.is_empty() or not inv.versioned():
+        _logger.info("[CVE] versiyonlu ürün yok — korelasyon atlanıyor")
+        return
+
+    try:
+        import os as _os
+        cache_dir = _os.path.join(_os.path.expanduser("~"), ".websecure", "cve_cache")
+    except Exception:
+        cache_dir = None
+
+    try:
+        matcher = _build_cve_matcher(config, cache_dir=cache_dir)
+        print(f"[CVE] {len(inv.versioned())} versiyonlu bileşen CVE için sorgulanıyor…")
+        matches = matcher.match(inv)
+    except Exception as exc:
+        _logger.debug("[CVE] korelasyon hatası: %r", exc)
+        return
+
+    cve_findings = []
+    total = 0
+    for _key, cves in matches.items():
+        for c in cves:
+            total += 1
+            finding = {
+                "type": "Known Vulnerability (CVE)",
+                "severity": c.severity,
+                "url": url,
+                "parameter": f"{c.product} {c.version}".strip(),
+                "detail": f"{c.id}: {c.product} {c.version} — {c.summary[:160]}".strip(),
+                "confidence": "tentative",
+                "detection_method": "version-cpe-correlation",
+                "evidence": {
+                    "cve_id": c.id, "product": c.product, "version": c.version,
+                    "cvss": c.cvss, "severity": c.severity, "source": c.source,
+                    "cpe": c.cpe, "references": c.references[:5],
+                    "note": ("Versiyon/CPE korelasyonundan tespit edildi — aktif "
+                             "doğrulama (nuclei/NSE) Faz 2'de yapılır."),
+                },
+                "source": "cve_matcher",
+            }
+            cve_findings.append(finding)
+            if callable(globals().get("add_result")):
+                add_result("cve", finding)
+                if c.severity in ("High", "Critical"):
+                    add_result("offensive", finding)
+    results["cve_findings"] = cve_findings
+    _logger.info("[CVE] %d bileşen → %d CVE bulgusu", len(matches), total)
+    print(f"[CVE] {total} bilinen açık (CVE) tespit edildi ({len(matches)} bileşende).")
 
 
 def _prioritize_endpoints(url, results):

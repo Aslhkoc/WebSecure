@@ -375,6 +375,15 @@
   },
   "offensive": {
     "enabled": true,
+    "cve": {
+      "enabled": true,
+      "online": true,
+      "nvd_api_key": "",
+      "http_timeout": 12,
+      "budget_seconds": 60,
+      "max_products": 50,
+      "cache_ttl_days": 7
+    },
     "ffuf": {
       "enabled": true
     },

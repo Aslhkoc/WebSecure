@@ -1,0 +1,455 @@
+"""
+websecure.core.cve_matcher
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+CVE correlation engine (Faz 1) — the "brain" that turns the detection
+inventory (Faz 0) into known-vulnerability findings.
+
+Flow
+----
+    TechInventory (DetectedProduct[])          # Faz 0 output
+        → dedup unique (name, version)
+        → per-product cache lookup (disk, TTL)
+        → online query (OSV for ecosystem libs, NVD for CPE products)
+        → CVE[] with id / cvss / severity / summary / source
+
+Design (SOLID)
+--------------
+  * SRP  — this module only *correlates* versions to CVEs. It does not fetch
+           the target, decide exploitation, or write reports.
+  * OCP  — new data sources are added as :class:`CVESource` subclasses; the
+           matcher routes products to whichever source ``can_handle`` them.
+  * DIP  — the matcher depends on the ``CVESource`` abstraction and an
+           injectable HTTP callable, so tests run fully offline (mocked).
+
+Privacy / networking
+--------------------
+  * Only product name / version / CPE ever leave the host — NEVER the target
+    URL or any user data (see Privacy rules).
+  * Uses ``requests`` (synchronous), which honours the global socket-level Tor
+    enforcement when Tor mode is active; the httpx-async path is deliberately
+    avoided (Tor socket-patch ↔ httpx-async raises "argument 1 must be str").
+  * Every network call is time-bounded and the whole pass has a firm budget,
+    so "no_timeout / full-power" never means "hang forever".
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+from .tech_inventory import (
+    DetectedProduct, TechInventory, normalize_name,
+    CAT_JS_LIBRARY, CAT_CMS_PLUGIN,
+)
+
+_logger = logging.getLogger(__name__)
+
+OSV_QUERY_URL = "https://api.osv.dev/v1/query"
+NVD_CVE_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+# Generic, non-identifying client label — never leak the user / project here.
+_USER_AGENT = "websecure-cve-matcher/1.0"
+
+
+# ---------------------------------------------------------------------------
+# CVE model + severity
+# ---------------------------------------------------------------------------
+
+def severity_from_cvss(score: Optional[float]) -> str:
+    """Map a CVSS base score to WebSecure's canonical severity label."""
+    if score is None:
+        return "Medium"          # known-but-unscored → conservative, never Critical
+    if score >= 9.0:
+        return "Critical"
+    if score >= 7.0:
+        return "High"
+    if score >= 4.0:
+        return "Medium"
+    if score > 0.0:
+        return "Low"
+    return "Info"
+
+
+@dataclass
+class CVE:
+    """One known vulnerability affecting a detected product/version."""
+    id: str
+    product: str
+    version: str = ""
+    cvss: Optional[float] = None
+    severity: str = "Medium"
+    summary: str = ""
+    source: str = ""                       # osv | nvd
+    references: List[str] = field(default_factory=list)
+    exploit_known: bool = False
+    cpe: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "product": self.product,
+            "version": self.version,
+            "cvss": self.cvss,
+            "severity": self.severity,
+            "summary": self.summary[:400],
+            "source": self.source,
+            "references": self.references[:5],
+            "exploit_known": self.exploit_known,
+            "cpe": self.cpe,
+        }
+
+
+# ---------------------------------------------------------------------------
+# HTTP seam — injectable so tests never touch the network
+# ---------------------------------------------------------------------------
+
+class HttpClient:
+    """
+    Minimal synchronous HTTP wrapper over ``requests`` (Tor-socket aware).
+    Tests inject a fake with the same ``get_json`` / ``post_json`` interface.
+    """
+
+    def __init__(self, timeout: float = 12.0, api_key: str = "") -> None:
+        self.timeout = timeout
+        self.api_key = api_key or ""
+        self._requests = None  # lazy import so module load never requires network stack
+
+    def _mod(self):
+        if self._requests is None:
+            import requests  # noqa: PLC0415 — lazy by design
+            self._requests = requests
+        return self._requests
+
+    def _headers(self, nvd: bool = False) -> Dict[str, str]:
+        h = {"User-Agent": _USER_AGENT, "Accept": "application/json"}
+        if nvd and self.api_key:
+            h["apiKey"] = self.api_key
+        return h
+
+    def get_json(self, url: str, params: Optional[Dict[str, Any]] = None,
+                 nvd: bool = False) -> Optional[Dict[str, Any]]:
+        try:
+            r = self._mod().get(url, params=params, headers=self._headers(nvd),
+                                 timeout=self.timeout)
+            if r.status_code == 200:
+                return r.json()
+            _logger.debug("[CVE] GET %s → HTTP %s", url, r.status_code)
+        except Exception as exc:
+            _logger.debug("[CVE] GET %s failed: %r", url, exc)
+        return None
+
+    def post_json(self, url: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        try:
+            r = self._mod().post(url, json=payload, headers=self._headers(),
+                                  timeout=self.timeout)
+            if r.status_code == 200:
+                return r.json()
+            _logger.debug("[CVE] POST %s → HTTP %s", url, r.status_code)
+        except Exception as exc:
+            _logger.debug("[CVE] POST %s failed: %r", url, exc)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Disk cache (TTL) — same (product, version) queried at most once per TTL
+# ---------------------------------------------------------------------------
+
+class CVECache:
+    """JSON-per-key disk cache with a TTL. Any failure degrades to no-cache."""
+
+    def __init__(self, directory: Optional[str] = None, ttl_days: float = 7.0) -> None:
+        self.ttl = max(0.0, ttl_days) * 86400.0
+        self.dir = directory
+        if self.dir:
+            try:
+                os.makedirs(self.dir, exist_ok=True)
+            except Exception as exc:
+                _logger.debug("[CVE] cache dir unusable (%r) — disabling", exc)
+                self.dir = None
+
+    @staticmethod
+    def _safe_key(key: str) -> str:
+        return re.sub(r"[^a-zA-Z0-9._-]", "_", key)[:120]
+
+    def _path(self, key: str) -> Optional[str]:
+        return os.path.join(self.dir, self._safe_key(key) + ".json") if self.dir else None
+
+    def get(self, key: str) -> Optional[List[Dict[str, Any]]]:
+        path = self._path(key)
+        if not path or not os.path.isfile(path):
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                blob = json.load(fh)
+            if self.ttl and (time.time() - float(blob.get("ts", 0))) > self.ttl:
+                return None
+            return blob.get("cves")
+        except Exception:
+            return None
+
+    def set(self, key: str, cves: List[Dict[str, Any]]) -> None:
+        path = self._path(key)
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"ts": time.time(), "cves": cves}, fh)
+        except Exception as exc:
+            _logger.debug("[CVE] cache write failed: %r", exc)
+
+
+# ---------------------------------------------------------------------------
+# CVE sources (Strategy)
+# ---------------------------------------------------------------------------
+
+class CVESource:
+    """Abstract base — a single CVE knowledge source."""
+    name: str = "base"
+
+    def can_handle(self, product: DetectedProduct) -> bool:
+        raise NotImplementedError
+
+    def query(self, product: DetectedProduct) -> List[CVE]:
+        raise NotImplementedError
+
+
+# OSV ecosystem for the JS libraries we fingerprint (npm).
+_OSV_NPM_NAMES: Dict[str, str] = {
+    "jquery": "jquery",
+    "bootstrap": "bootstrap",
+    "angularjs": "angular",
+    "angular": "@angular/core",
+    "vue.js": "vue",
+    "react": "react",
+    "lodash": "lodash",
+    "moment.js": "moment",
+}
+
+
+class OSVProvider(CVESource):
+    """
+    OSV.dev — no API key, fresh for open-source ecosystems. Used for the
+    client-side JS libraries (npm ecosystem). One ``/v1/query`` per library
+    (libraries are few after dedup).
+    """
+    name = "osv"
+
+    def __init__(self, http: HttpClient) -> None:
+        self.http = http
+
+    def can_handle(self, product: DetectedProduct) -> bool:
+        return (product.category == CAT_JS_LIBRARY
+                and bool(product.version)
+                and normalize_name(product.name) in _OSV_NPM_NAMES)
+
+    def query(self, product: DetectedProduct) -> List[CVE]:
+        pkg = _OSV_NPM_NAMES[normalize_name(product.name)]
+        payload = {"version": product.version,
+                   "package": {"name": pkg, "ecosystem": "npm"}}
+        data = self.http.post_json(OSV_QUERY_URL, payload)
+        if not data:
+            return []
+        out: List[CVE] = []
+        for v in data.get("vulns", []) or []:
+            out.append(self._to_cve(v, product))
+        return out
+
+    @staticmethod
+    def _to_cve(v: Dict[str, Any], product: DetectedProduct) -> CVE:
+        # Prefer the CVE alias as the id if present.
+        aliases = v.get("aliases") or []
+        cve_id = next((a for a in aliases if str(a).upper().startswith("CVE-")),
+                      v.get("id", "OSV-?"))
+        sev_label = ""
+        dbs = v.get("database_specific") or {}
+        if isinstance(dbs, dict):
+            sev_label = str(dbs.get("severity") or "").strip().lower()
+        severity = {
+            "critical": "Critical", "high": "High",
+            "moderate": "Medium", "medium": "Medium", "low": "Low",
+        }.get(sev_label, "Medium")
+        return CVE(
+            id=str(cve_id), product=product.name, version=product.version or "",
+            cvss=None, severity=severity,
+            summary=str(v.get("summary") or v.get("details") or "")[:400],
+            source="osv",
+            references=[r.get("url", "") for r in (v.get("references") or [])
+                        if isinstance(r, dict) and r.get("url")],
+        )
+
+
+class NVDProvider(CVESource):
+    """
+    NVD API 2.0 — authoritative CPE/version-range matching with CVSS scores.
+    Queries by exact CPE (``cpeName``). API key optional (raises the rate
+    limit from 5 to 50 requests / 30 s); without it NVD still works, slower.
+    """
+    name = "nvd"
+
+    def __init__(self, http: HttpClient, max_cves: int = 25) -> None:
+        self.http = http
+        self.max_cves = max_cves
+
+    def can_handle(self, product: DetectedProduct) -> bool:
+        # NVD CPE lookup needs a version-bearing CPE.
+        return bool(product.cpe) and bool(product.version) \
+            and product.category != CAT_CMS_PLUGIN
+
+    def query(self, product: DetectedProduct) -> List[CVE]:
+        data = self.http.get_json(
+            NVD_CVE_URL, params={"cpeName": product.cpe}, nvd=True)
+        if not data:
+            return []
+        out: List[CVE] = []
+        for item in (data.get("vulnerabilities") or [])[:self.max_cves]:
+            cve = self._to_cve(item.get("cve") or {}, product)
+            if cve:
+                out.append(cve)
+        return out
+
+    @staticmethod
+    def _to_cve(cve_obj: Dict[str, Any], product: DetectedProduct) -> Optional[CVE]:
+        cid = cve_obj.get("id")
+        if not cid:
+            return None
+        summary = ""
+        for d in cve_obj.get("descriptions") or []:
+            if isinstance(d, dict) and d.get("lang") == "en":
+                summary = d.get("value", "")
+                break
+        score, sev = NVDProvider._best_metric(cve_obj.get("metrics") or {})
+        refs = [r.get("url", "") for r in (cve_obj.get("references") or [])
+                if isinstance(r, dict) and r.get("url")]
+        return CVE(
+            id=str(cid), product=product.name, version=product.version or "",
+            cvss=score, severity=sev or severity_from_cvss(score),
+            summary=summary[:400], source="nvd", references=refs,
+            cpe=product.cpe)
+
+    @staticmethod
+    def _best_metric(metrics: Dict[str, Any]):
+        """Pick the highest-priority CVSS metric NVD returned."""
+        for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+            arr = metrics.get(key)
+            if arr and isinstance(arr, list):
+                data = arr[0].get("cvssData") or {}
+                score = data.get("baseScore")
+                sev = (arr[0].get("baseSeverity")
+                       or data.get("baseSeverity") or "")
+                try:
+                    score = float(score) if score is not None else None
+                except (TypeError, ValueError):
+                    score = None
+                sev = str(sev).title() if sev else ""
+                if sev == "Informational":
+                    sev = "Info"
+                return score, sev
+        return None, ""
+
+
+# ---------------------------------------------------------------------------
+# Matcher
+# ---------------------------------------------------------------------------
+
+class CVEMatcher:
+    """
+    Routes each detected product to the sources that ``can_handle`` it, with
+    dedup, per-product caching and a firm overall time budget.
+    """
+
+    def __init__(self, sources: List[CVESource],
+                 cache: Optional[CVECache] = None,
+                 budget_seconds: float = 60.0,
+                 max_products: int = 50) -> None:
+        self.sources = sources
+        self.cache = cache
+        self.budget = max(1.0, budget_seconds)
+        self.max_products = max(1, max_products)
+
+    @staticmethod
+    def _key(product: DetectedProduct) -> str:
+        return f"{normalize_name(product.name)}@{product.version or '*'}"
+
+    def match(self, inventory: TechInventory) -> Dict[str, List[CVE]]:
+        """Return {product-key: [CVE, …]} for every version-bearing product."""
+        results: Dict[str, List[CVE]] = {}
+        started = time.time()
+        # Dedup: unique (name, version); versioned products first.
+        seen: Dict[str, DetectedProduct] = {}
+        for p in inventory.versioned():
+            seen.setdefault(self._key(p), p)
+
+        for i, (key, product) in enumerate(seen.items()):
+            if i >= self.max_products:
+                _logger.info("[CVE] max_products (%d) reached", self.max_products)
+                break
+            if time.time() - started > self.budget:
+                _logger.info("[CVE] budget (%.0fs) reached — stopping", self.budget)
+                break
+            cves = self._lookup_one(key, product)
+            if cves:
+                results[key] = cves
+        _logger.info("[CVE] %d product(s) → %d with known CVEs",
+                     len(seen), len(results))
+        return results
+
+    def _lookup_one(self, key: str, product: DetectedProduct) -> List[CVE]:
+        if self.cache is not None:
+            cached = self.cache.get(key)
+            if cached is not None:
+                return [CVE(**{k: v for k, v in d.items() if k in CVE.__dataclass_fields__})
+                        for d in cached]
+        out: List[CVE] = []
+        for src in self.sources:
+            try:
+                if src.can_handle(product):
+                    out.extend(src.query(product))
+            except Exception as exc:
+                _logger.debug("[CVE] source %s failed for %s: %r", src.name, key, exc)
+        # Dedup CVEs by id (an id may come from both OSV and NVD).
+        deduped: Dict[str, CVE] = {}
+        for c in out:
+            if c.id not in deduped or (c.cvss is not None and deduped[c.id].cvss is None):
+                deduped[c.id] = c
+        final = list(deduped.values())
+        if self.cache is not None:
+            self.cache.set(key, [c.to_dict() for c in final])
+        return final
+
+
+# ---------------------------------------------------------------------------
+# Factory — builds a matcher from config (used by the scan wiring)
+# ---------------------------------------------------------------------------
+
+def build_matcher(config: Optional[Dict[str, Any]] = None,
+                  cache_dir: Optional[str] = None) -> CVEMatcher:
+    """
+    Build a :class:`CVEMatcher` from the ``offensive.cve.*`` config block.
+    Reads the NVD API key from config or the ``NVD_API_KEY`` env var.
+    """
+    cfg = (config or {})
+    cve_cfg = (((cfg.get("offensive") or {}).get("cve")) or {}) if isinstance(cfg, dict) else {}
+    api_key = str(cve_cfg.get("nvd_api_key") or os.environ.get("NVD_API_KEY", "") or "")
+    timeout = float(cve_cfg.get("http_timeout", 12.0) or 12.0)
+    budget = float(cve_cfg.get("budget_seconds", 60.0) or 60.0)
+    max_products = int(cve_cfg.get("max_products", 50) or 50)
+    ttl_days = float(cve_cfg.get("cache_ttl_days", 7.0) or 7.0)
+
+    http = HttpClient(timeout=timeout, api_key=api_key)
+    sources: List[CVESource] = [OSVProvider(http), NVDProvider(http)]
+    cache = CVECache(cache_dir, ttl_days=ttl_days) if cache_dir else None
+    return CVEMatcher(sources, cache=cache, budget_seconds=budget,
+                      max_products=max_products)
+
+
+__all__ = [
+    "CVE", "severity_from_cvss",
+    "HttpClient", "CVECache",
+    "CVESource", "OSVProvider", "NVDProvider",
+    "CVEMatcher", "build_matcher",
+    "OSV_QUERY_URL", "NVD_CVE_URL",
+]
