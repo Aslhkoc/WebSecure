@@ -396,18 +396,6 @@ def _diff_findings(base: Dict, cur: Dict) -> Dict:
     }
 
 
-def _severity_rank(s: str) -> int:
-    s = (s or "").lower()
-    order = {
-        "info": 0, "informational": 0,
-        "low": 1,
-        "medium": 2,
-        "high": 3,
-        "critical": 4,
-    }
-    return order.get(s, 0)
-
-
 def summarize_by_severity(results: Dict) -> Dict[str, int]:
     counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Informational": 0}
     items = []

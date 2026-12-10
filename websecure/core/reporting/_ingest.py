@@ -28,7 +28,7 @@ from websecure.core.reporting._state import (
 from websecure.core.reporting._findings import (
     _norm_sev_tr,
     _normalize_item,
-    _severity_rank,
+    _sev_rank,
 )
 
 
@@ -292,8 +292,8 @@ def add_result(bucket: str, item: Any) -> None:
             _has_locus = any(it.get(k) for k in (
                 "url", "target", "endpoint", "matched_at", "matched-at"))
             _would_inflate = bool(
-                _auth_sev and _severity_rank(_auth_sev)
-                > _severity_rank(str(it.get("severity") or "Info"))
+                _auth_sev and _sev_rank(_auth_sev)
+                > _sev_rank(str(it.get("severity") or "Info"))
             )
             if _auth_sev and not _sev_exempt and not (_would_inflate and not _has_locus):
                 it["severity"] = _auth_sev
