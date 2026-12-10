@@ -162,6 +162,32 @@ def setup_tor(cfg: dict, args: Namespace) -> None:
     print("=" * 60 + "\n")
 
 
+def setup_monitor(cfg: dict, args: Namespace) -> None:
+    """Masaüstü canlı izleme penceresi seçimi (terminale EK).
+
+    'Evet' → ``WEBSECURE_MONITOR_WINDOW=1`` (``--monitor`` bayrağıyla aynı etki):
+    tarama başlarken ayrı bir tkinter penceresi (akan kod + fazlar/denenen
+    payload'lar/bulgular HUD'u) açılır; terminal akışı yine sürer. ``--monitor``
+    zaten verildiyse soru atlanır (açık seçim korunur). dry-run/batch'te sessiz
+    geçer. Ekran/tkinter yoksa tarama kesilmez — yalnız pencere gelmez.
+    """
+    if args.dry_run or args.batch:
+        return
+    # --monitor bayrağı zaten kararı verdiyse tekrar sorma.
+    if os.environ.get("WEBSECURE_MONITOR_WINDOW") == "1" or getattr(args, "monitor", False):
+        return
+    print("  [?] Canli Izleme Penceresi")
+    print("  Terminale EK olarak masaustu pencere: arka planda akan kod,")
+    print("  onde fazlar / denenen payload'lar / bulunan zafiyetler.")
+    _ans = _read("  Masaustu canli izleme penceresi acilsin mi? (e/H): ", "h").lower()
+    if _ans.startswith("e"):
+        os.environ["WEBSECURE_MONITOR_WINDOW"] = "1"
+        print("  [+] Izleme penceresi acik (ekran/tkinter yoksa tarama yine surer).")
+    else:
+        print("  [*] Yalniz terminal canli gorunumu kullanilacak.")
+    print("=" * 60 + "\n")
+
+
 def setup_auth(cfg: dict, args: Namespace) -> None:
     """
     Interactive authentication credential collection.

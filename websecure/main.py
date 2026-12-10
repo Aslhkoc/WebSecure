@@ -683,12 +683,13 @@ def main() -> None:
     cfg["target"] = url
     cfg["base_url"] = url
 
-    # Phase 4 — interactive wizard (Tor / auth / görünür-tarayıcı enjeksiyon / proxy)
+    # Phase 4 — interactive wizard (Tor / auth / izleme penceresi / proxy)
     from websecure.core.cli.interactive import (  # noqa: PLC0415
-        setup_tor, setup_auth, setup_proxy,
+        setup_tor, setup_auth, setup_proxy, setup_monitor,
     )
     setup_tor(cfg, args)
     setup_auth(cfg, args)
+    setup_monitor(cfg, args)
     setup_proxy(cfg, args)
 
     # Phase 5 — profile selection
