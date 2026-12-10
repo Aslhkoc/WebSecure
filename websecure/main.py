@@ -1322,6 +1322,10 @@ def _correlate_cve(url, results, session, config):
     # yazılır, kalanı TEK özet bulguda (tüm id'ler evidence.collapsed_ids'te)
     # toplanır. Tümü results["cve_findings"]'te kalır → kapsam birebir aynı.
     cap = int(cve_cfg.get("max_per_product_display", 15) or 0)
+    # hard_cap=True → tavan TÜM severity'lere uygulanır (High/Critical dahil,
+    # yine ATILMADAN özete katlanır). False (varsayılan) → High/Critical asla
+    # katlanmaz, tavan yalnız Medium ve altına.
+    hard_cap = bool(cve_cfg.get("hard_cap", False))
     cve_findings = []
     total = 0
     shown = 0
@@ -1352,12 +1356,18 @@ def _correlate_cve(url, results, session, config):
         # En kritik + en yeni önce.
         group.sort(key=_cve_priority_key, reverse=True)
         overflow = []
-        low_shown = 0
+        shown_in_group = 0   # sert mod: gösterilen TÜM severity
+        low_shown = 0        # yumuşak mod: gösterilen Medium ve altı
         for i, finding in enumerate(group):
             finding["rank"] = i + 1
-            # High/Critical ASLA katlanmaz (aksiyon alınabilir — güç korunur).
-            # Tavan yalnız Medium ve altındaki gürültüye uygulanır.
-            if _cve_severity_rank(finding["severity"]) >= 3:
+            if hard_cap:
+                # SERT tavan: önceliğe göre ilk `cap`, gerisi (High/Critical
+                # dahil) özete katlanır — yine atılmaz.
+                is_collapsed = bool(cap and shown_in_group >= cap)
+                if not is_collapsed:
+                    shown_in_group += 1
+            elif _cve_severity_rank(finding["severity"]) >= 3:
+                # Yumuşak tavan: aksiyon alınabilir bulgu asla katlanmaz.
                 is_collapsed = False
             else:
                 is_collapsed = bool(cap and low_shown >= cap)
@@ -1383,19 +1393,27 @@ def _correlate_cve(url, results, session, config):
                           default=0)
             sev_label = next((s for s, r in _CVE_SEV_RANK.items()
                               if r == top_sev), "Low").capitalize()
+            sev_break = {}
+            for _f in overflow:
+                sev_break[_f["severity"]] = sev_break.get(_f["severity"], 0) + 1
+            # Sert modda katlananlar High/Critical içerebilir → etiket uyarlanır.
+            hc = sev_break.get("Critical", 0) + sev_break.get("High", 0)
+            tail = (f" ({hc} tanesi High/Critical — kanıttaki listeye bakın)"
+                    if hc else "")
             add_result("cve", {
-                "type": "Known Vulnerabilities (CVE) — düşük öncelikli (collapsed)",
+                "type": "Known Vulnerabilities (CVE) — collapsed (özet)",
                 "severity": sev_label,
                 "url": url,
                 "parameter": f"{prod} {ver}".strip(),
                 "detail": (f"{prod} {ver}: ek {len(overflow)} CVE daha eşleşti "
-                           f"(en kritik {cap} tanesi yukarıda listelendi). "
+                           f"(en öncelikli {cap} tanesi yukarıda listelendi){tail}. "
                            f"Tüm id'ler kanıtta."),
                 "confidence": "tentative",
                 "detection_method": "version-cpe-correlation",
                 "evidence": {
                     "product": prod, "version": ver,
                     "collapsed_count": len(overflow),
+                    "collapsed_by_severity": sev_break,
                     "collapsed_ids": [f["evidence"]["cve_id"] for f in overflow],
                     "note": "Kapsam korunur: bu CVE'ler atılmadı, yalnız "
                             "önceliklendirme için katlandı.",
