@@ -1028,8 +1028,12 @@ def run_feroxbuster_scan(ctx) -> None:
     depth = int(_get_config(ctx, "feroxbuster.depth",
                 _get_config(ctx, "discovery.feroxbuster.depth", 3)))
     wordlist = _get_config(ctx, "feroxbuster.wordlist", "")
+    # Profil ayarı (_feroxbuster: stealth threads=1 + --rate-limit) config'i ezer.
+    _fx_profile = (getattr(ctx, "config", None) or {}).get("_feroxbuster") or {}
+    threads = int(_fx_profile.get("threads")
+                  or _get_config(ctx, "feroxbuster.threads", 50) or 50)
 
-    extra_args = []
+    extra_args = [str(a) for a in (_fx_profile.get("extra_args") or [])]
     # [Check 5] Proxy
     proxy = _resolve_proxy(ctx)
     if proxy:
@@ -1041,7 +1045,8 @@ def run_feroxbuster_scan(ctx) -> None:
         # derin özyineleme yeni içerik değil benzersiz-URL seli getirir → derinlik ≤2.
         depth = min(depth, 2)
 
-    findings = wrapper.scan(url, wordlist=wordlist or None, depth=depth, extra_args=extra_args)
+    findings = wrapper.scan(url, wordlist=wordlist or None, threads=threads, depth=depth,
+                            extra_args=extra_args)
     findings = _drop_soft_not_found(ctx, url, findings, "Feroxbuster")
     
     new_eps = []
@@ -1280,11 +1285,13 @@ def run_nuclei_scan(ctx) -> None:
     # ------------------------------------------------------------------
     tech_stack   = list(getattr(ctx, "technologies", []) or [])
     proxy        = _resolve_proxy(ctx)
-    severity     = _get_config(ctx, "nuclei.severity", "low,medium,high,critical")
-    extra_tags   = _get_config(ctx, "nuclei.tags", "") or ""
+    # Profil (_nuclei: cicd/bug_bounty "critical,high", api_only tags="api") önceliklidir.
+    nuclei_cfg   = cfg.get("_nuclei", {}) or {}
+    severity     = (nuclei_cfg.get("severity")
+                    or _get_config(ctx, "nuclei.severity", "low,medium,high,critical"))
+    extra_tags   = str(nuclei_cfg.get("tags") or _get_config(ctx, "nuclei.tags", "") or "")
     auto_update  = bool(_get_config(ctx, "nuclei.auto_update", True))
     tags         = extra_tags.strip() if extra_tags.strip() else None
-    nuclei_cfg   = cfg.get("_nuclei", {}) or {}
 
     # OAST domain (interactsh subdomain — kör SSRF/RCE tespiti)
     interactsh_url: Optional[str] = None

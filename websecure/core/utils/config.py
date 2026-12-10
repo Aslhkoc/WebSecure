@@ -203,120 +203,29 @@ def get_logging_prefs(cfg: Mapping[str, Any]) -> Dict[str, Any]:
 
 def apply_active_profile(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Applies the settings from the currently selected 'scan_profile' 
-    (in settings.scan_profile) to the main configuration object.
-    Overwrites keys like 'fuzz', 'http', 'scanners' with profile values.
+    Kullanıcının config.json ``settings.profiles.<aktif>`` bloğundaki ``http``
+    ayarlarını (timeout/retries) cfg["http"]'ye uygular.
+
+    Profilin asıl etkisi (modüller, hız, araç ayarları) ProfileRegistry'dedir
+    (core.profiles; scan_profile.apply_profile_by_name önce onu uygular). Aynı
+    bloğun rps/concurrency/politeness_ms/modules alanlarını phases._hprofile
+    doğrudan okur; burada kopyalanmaz.
     """
-    active_name = cfg.get("settings", {}).get("scan_profile")
-    if not active_name:
+    settings = cfg.get("settings") or {}
+    active_name = settings.get("scan_profile")
+    node = ((settings.get("profiles") or {}).get(active_name) or {}) if active_name else {}
+    http_over = node.get("http") if isinstance(node, dict) else None
+    if not isinstance(http_over, dict) or not http_over:
         return cfg
 
-    profile = cfg.get("settings", {}).get("profiles", {}).get(active_name)
-    
-    # [FIX] Built-in Profile Fallback
-    # If custom config doesn't define 'safe_full' etc., we must provide the defaults here
-    # otherwise it resolves to None and we get a shallow scan.
-    # Built-in profiller: 2 mod var — agresif (hızlı) ve stealth (yavaş, WAF bypass)
-    # Her iki mod da TAM KAPSAM kullanır (tüm araç/payload/wordlist)
-    _FULL_SCOPE_OFFENSIVE = {"enabled": True, "profile": "deep"}
-    _BUILTIN_PROFILES = {
-        "aggressive": {
-            "rps": 15,
-            "concurrency": 20,
-            "description": "Agresif: Tam kapsam, maksimum hiz (Built-in)",
-            "modules": ["*"],
-            "offensive": _FULL_SCOPE_OFFENSIVE,
-            "http": {"timeout_seconds": 20, "retries": 2},
-        },
-        "stealth": {
-            "rps": 1,
-            "concurrency": 2,
-            "description": "Stealth: Tam kapsam, yavas, WAF bypass (Built-in)",
-            "modules": ["*"],
-            "offensive": _FULL_SCOPE_OFFENSIVE,
-            "http": {"timeout_seconds": 30, "retries": 3},
-        },
-        # Geriye dönük uyumluluk
-        "safe_full": {
-            "rps": 4,
-            "concurrency": 8,
-            "description": "Safe Full -> Stealth'e eslendi (Built-in)",
-            "modules": ["*"],
-            "offensive": _FULL_SCOPE_OFFENSIVE,
-            "http": {"timeout_seconds": 30, "retries": 3},
-        },
-        "deep": {
-            "rps": 15,
-            "concurrency": 20,
-            "description": "Deep -> Agresif'e eslendi (Built-in)",
-            "modules": ["*"],
-            "offensive": _FULL_SCOPE_OFFENSIVE,
-        },
-        "normal": {
-            "rps": 10,
-            "concurrency": 10,
-            "description": "Normal -> Stealth'e eslendi (Built-in)",
-            "modules": ["*"],
-            "offensive": _FULL_SCOPE_OFFENSIVE,
-        },
-    }
-    if not profile and active_name in _BUILTIN_PROFILES:
-        profile = _BUILTIN_PROFILES[active_name]
-
-    # ProfileRegistry fallback: bug_bounty, cicd, api_only, authenticated, compliance vb.
-    if not profile:
-        try:
-            from websecure.core.profiles import get_registry as _get_registry
-            _reg_profile = _get_registry().get(active_name)
-            if _reg_profile is not None:
-                logging.info(f"[Config] Profile '{active_name}' ProfileRegistry üzerinden uygulanıyor.")
-                return _reg_profile.apply(cfg)
-        except Exception as _exc:
-            logging.debug(f"[Config] ProfileRegistry fallback başarısız: {_exc!r}")
-
-    if not profile:
-        logging.warning(f"[Config] Profile '{active_name}' not found in settings.profiles")
-        return cfg
-
-    logging.info(f"[Config] Applying profile '{active_name}'...")
-    cfg["_resolved_profile"] = profile
-    
-    # 1. Apply root-level overrides (rps, concurrency -> fuzz.rps, fuzz.concurrency)
-    # Profiles usually define these shorthand
-    if "rps" in profile:
-        cfg.setdefault("fuzz", {})["rps"] = profile["rps"]
-    if "concurrency" in profile:
-        cfg.setdefault("fuzz", {})["concurrency"] = profile["concurrency"]
-        
-    # 2. Apply explicit subsections (modules, http, etc.)
-    # If profile has "http": {...}, merge it into cfg["http"]
-    for key, val in profile.items():
-        if key in ("rps", "concurrency", "description"):
-            continue # Handled or metadata
-            
-        if isinstance(val, dict) and isinstance(cfg.get(key), dict):
-            # Shallow merge for sections
-            cfg[key].update(val)
-        else:
-            # Direct overwrite
-            cfg[key] = val
-            
-    # 3. Normalize http.timeout -> http.timeout_seconds
-    # Profiles set "timeout" but http.py reads "timeout_seconds"
-    # Use pop() to remove the old key so both keys don't coexist
+    http_over = dict(http_over)
+    # Profiller "timeout" yazar, HTTP katmanı "timeout_seconds" okur.
+    if "timeout" in http_over:
+        http_over.setdefault("timeout_seconds", http_over["timeout"])
+        del http_over["timeout"]
     http_sec = cfg.get("http")
-    if isinstance(http_sec, dict) and "timeout" in http_sec:
-        if "timeout_seconds" not in http_sec:
-            http_sec["timeout_seconds"] = http_sec.pop("timeout")
-        else:
-            # timeout_seconds already present — remove stale "timeout" to avoid confusion
-            del http_sec["timeout"]
-
-    # 4. Special handling for 'safe_full' or 'aggressive' flags
-    if active_name == "safe_full":
-        # Ensure deep scan mode is reflected
-        if "fuzz" in cfg:
-            cfg["fuzz"]["rate_limit"] = cfg["fuzz"].get("rate_limit", {})
-            cfg["fuzz"]["rate_limit"]["max_rate_ms"] = 1500 # Slower
-
+    if not isinstance(http_sec, dict):
+        http_sec = cfg["http"] = {}
+    http_sec.update(http_over)
+    logging.info(f"[Config] settings.profiles.{active_name}.http uygulandı.")
     return cfg

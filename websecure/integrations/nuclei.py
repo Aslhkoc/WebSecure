@@ -393,6 +393,10 @@ class NucleiWrapper(ToolIntegration):
         if profile_cfg:
             _rl  = int(profile_cfg.get("rate_limit",   _rl))
             _con = int(profile_cfg.get("concurrency",  _con))
+            _bs = profile_cfg.get("bulk_size")
+            if _bs:
+                # -bs: paralel taranan host sayısı (profil: aggressive 50, stealth 5)
+                extra_args = [*(extra_args or []), "-bs", str(int(_bs))]
 
         # Geçici JSONL çıktı dosyası
         fd, output_file = tempfile.mkstemp(suffix=".jsonl")

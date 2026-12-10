@@ -5,18 +5,18 @@ websecure.cli.wizard
 
 Kullanıcıyı adım adım sorularla yönlendirip config.json üretir.
 
-Sorular
--------
-1. Hedef URL (varsayılan: http://localhost)
-2. Tarama profili (aggressive / default / stealth / cicd / bugbounty)
-3. Kimlik doğrulama (anonim / form login / cookie / bearer token)
-4. Proxy (opsiyonel)
-5. Rapor formatı (json / html / markdown / sarif / pdf)
-6. Bildirim kanalları (slack / teams / pagerduty / none)
-7. Wordlist senkronizasyonu (evet/hayır)
-8. Çıktı dizini
-9. Paralel thread sayısı
-10. Timeout
+Cevaplar mevcut config.json'un ÜZERİNE birleştirilir (sorulmayan ayarlar korunur)
+ve yalnız tarayıcının okuduğu kanonik yollara yazılır:
+
+1. Hedef URL                     -> target
+2. Tarama profili                -> settings.scan_profile (ProfileRegistry listesi)
+3. Kimlik doğrulama              -> auth.* (AuthManager; şifre/token WS_PASSWORD/WS_TOKEN)
+4. Proxy (opsiyonel)             -> proxy.enabled / proxy.url
+5. Rapor formatı + çıktı dizini  -> reporting.formats / reporting.output_dir
+6. Bildirimler                   -> notifications.* (slack/teams/pagerduty), integrations.webhook
+7. Payload'lar                   -> payloads.sync / payloads.max_per_category
+8. HTTP                          -> scan.max_workers, http.timeout_seconds/tls_verify/user_agent
+9. Kapsam                        -> crawl.max_depth / crawl.allow_regex / crawl.deny_regex
 
 SOLID
 -----
@@ -184,6 +184,33 @@ def _validate_url(url: str) -> Optional[str]:
     return None
 
 
+def _section(title: str) -> None:
+    print("\n" + "=" * 60)
+    print(f"  {title}")
+    print("=" * 60)
+
+
+def _available_profiles() -> List[str]:
+    """Seçilebilir profiller = ProfileRegistry'de kayıtlı olanlar (tek kaynak)."""
+    try:
+        from websecure.core.profiles import get_registry
+        names = get_registry().list()
+    except Exception:
+        names = []
+    return names or ["aggressive", "stealth"]
+
+
+def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """İç içe dict birleştirme: override kazanır, base'in diğer anahtarları korunur."""
+    out = dict(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], val)
+        else:
+            out[key] = val
+    return out
+
+
 # ---------------------------------------------------------------------------
 # ConfigWizard
 # ---------------------------------------------------------------------------
@@ -200,10 +227,9 @@ class ConfigWizard:
     ```
     """
 
-    _PROFILES = ["default", "aggressive", "stealth", "cicd", "bugbounty", "compliance"]
     _AUTH_TYPES = ["none", "form", "cookie", "bearer", "basic"]
-    _REPORT_FORMATS = ["json", "html", "markdown", "sarif", "pdf", "csv"]
-    _NOTIFY_CHANNELS = ["none", "slack", "teams", "pagerduty", "email", "webhook"]
+    _REPORT_FORMATS = ["json", "md", "html", "sarif", "junit", "pdf"]
+    _NOTIFY_CHANNELS = ["none", "slack", "teams", "pagerduty", "webhook"]
 
     def __init__(self, output_path: str | Path = "config.json") -> None:
         self.output_path = Path(output_path)
@@ -227,165 +253,130 @@ class ConfigWizard:
     # ------------------------------------------------------------------
 
     def _collect_answers(self) -> Dict[str, Any]:
+        """Cevapları tarayıcının GERÇEKTEN okuduğu (kanonik) config yollarına yazar."""
         cfg: Dict[str, Any] = {}
 
-        print("\n" + "=" * 60)
-        print("  1/10 — Hedef")
-        print("=" * 60)
+        _section("1/9 — Hedef")
         cfg["target"] = TextQuestion(
             "target", "Tarama hedefi URL",
             default="http://localhost",
             validator=_validate_url,
         ).ask()
 
-        print("\n" + "=" * 60)
-        print("  2/10 — Tarama Profili")
-        print("=" * 60)
-        cfg["profile"] = ChoiceQuestion(
+        _section("2/9 — Tarama Profili")
+        profiles = _available_profiles()
+        cfg["settings"] = {"scan_profile": ChoiceQuestion(
             "profile", "Tarama profili",
-            self._PROFILES, default="default",
-        ).ask()
+            profiles, default="aggressive" if "aggressive" in profiles else profiles[0],
+        ).ask()}
 
-        print("\n" + "=" * 60)
-        print("  3/10 — Kimlik Doğrulama")
-        print("=" * 60)
+        _section("3/9 — Kimlik Doğrulama")
         auth_type = ChoiceQuestion(
             "auth_type", "Kimlik doğrulama tipi",
             self._AUTH_TYPES, default="none",
         ).ask()
-        cfg["auth"] = {"type": auth_type}
-
+        auth: Dict[str, Any] = {"type": auth_type}
         if auth_type == "form":
-            cfg["auth"]["login_url"]    = TextQuestion("login_url", "Login URL", required=True).ask()
-            cfg["auth"]["username"]     = TextQuestion("username", "Kullanıcı adı alanı adı", default="username").ask()
-            cfg["auth"]["password"]     = TextQuestion("password", "Şifre alanı adı", default="password").ask()
-            cfg["auth"]["username_val"] = TextQuestion("username_val", "Kullanıcı adı değeri").ask()
-            # Şifre değerini düz metin saklamıyoruz — env var kullan
-            print("    [i] Şifre için WS_PASSWORD ortam değişkenini kullanın.")
-
+            auth["login_url"] = TextQuestion("login_url", "Login URL", required=True).ask()
+            auth["username_field"] = TextQuestion(
+                "username_field", "Kullanıcı adı alanı adı", default="username").ask()
+            auth["password_field"] = TextQuestion(
+                "password_field", "Şifre alanı adı", default="password").ask()
+            auth["username"] = TextQuestion("username", "Kullanıcı adı").ask()
+            print("    [i] Şifre config'e yazılmaz — WS_PASSWORD ortam değişkenini kullanın.")
         elif auth_type == "cookie":
-            cfg["auth"]["cookie"] = TextQuestion("cookie", "Cookie değeri (name=value)").ask()
-
+            auth["cookie"] = TextQuestion("cookie", "Cookie değeri (name=value; name2=value2)").ask()
         elif auth_type == "bearer":
-            print("    [i] Token için WS_TOKEN ortam değişkenini kullanın.")
-            cfg["auth"]["header"] = "Authorization"
-
+            print("    [i] Token config'e yazılmaz — WS_TOKEN ortam değişkenini kullanın.")
         elif auth_type == "basic":
-            cfg["auth"]["username_val"] = TextQuestion("username_val", "Kullanıcı adı").ask()
-            print("    [i] Şifre için WS_PASSWORD ortam değişkenini kullanın.")
+            auth["username"] = TextQuestion("username", "Kullanıcı adı").ask()
+            print("    [i] Şifre config'e yazılmaz — WS_PASSWORD ortam değişkenini kullanın.")
+        cfg["auth"] = auth
 
-        print("\n" + "=" * 60)
-        print("  4/10 — Proxy")
-        print("=" * 60)
-        use_proxy = BoolQuestion("use_proxy", "Proxy kullan?", default=False).ask()
-        if use_proxy:
-            cfg["proxy"] = TextQuestion(
-                "proxy", "Proxy URL",
-                default="http://127.0.0.1:8080",
-            ).ask()
-        else:
-            cfg["proxy"] = None
+        _section("4/9 — Proxy")
+        if BoolQuestion("use_proxy", "Proxy kullan?", default=False).ask():
+            cfg["proxy"] = {
+                "enabled": True,
+                "url": TextQuestion("proxy", "Proxy URL", default="http://127.0.0.1:8080").ask(),
+            }
 
-        print("\n" + "=" * 60)
-        print("  5/10 — Rapor Formatı")
-        print("=" * 60)
-        cfg["report_formats"] = MultiChoiceQuestion(
-            "report_formats", "Rapor formatları",
-            self._REPORT_FORMATS, default=["json", "html"],
-        ).ask()
-        cfg["output_dir"] = TextQuestion(
-            "output_dir", "Çıktı dizini",
-            default="./websecure_reports",
-        ).ask()
+        _section("5/9 — Rapor")
+        cfg["reporting"] = {
+            "formats": MultiChoiceQuestion(
+                "report_formats", "Rapor formatları",
+                self._REPORT_FORMATS, default=["json", "md", "html"],
+            ).ask(),
+            "output_dir": TextQuestion("output_dir", "Çıktı dizini", default="output").ask(),
+        }
 
-        print("\n" + "=" * 60)
-        print("  6/10 — Bildirimler")
-        print("=" * 60)
+        _section("6/9 — Bildirimler")
         notify_channels = MultiChoiceQuestion(
             "notify", "Bildirim kanalları",
             self._NOTIFY_CHANNELS, default=["none"],
         ).ask()
-        cfg["notifications"] = {}
         if "none" not in notify_channels:
-            for ch in notify_channels:
-                if ch == "slack":
-                    cfg["notifications"]["slack"] = {
-                        "webhook_url": TextQuestion("slack_url", "Slack Webhook URL", required=True).ask()
-                    }
-                elif ch == "teams":
-                    cfg["notifications"]["teams"] = {
-                        "webhook_url": TextQuestion("teams_url", "Teams Webhook URL", required=True).ask()
-                    }
-                elif ch == "pagerduty":
-                    cfg["notifications"]["pagerduty"] = {
-                        "routing_key": TextQuestion("pd_key", "PagerDuty Routing Key", required=True).ask()
-                    }
-                elif ch == "email":
-                    cfg["notifications"]["email"] = {
-                        "to": TextQuestion("email_to", "E-posta adresi", required=True).ask(),
-                    }
-                    print("    [i] SMTP ayarları için WS_SMTP_HOST/WS_SMTP_USER/WS_SMTP_PASS ortam değişkenlerini kullanın.")
-                elif ch == "webhook":
-                    cfg["notifications"]["webhook"] = {
-                        "url": TextQuestion("webhook_url", "Webhook URL", required=True).ask(),
-                        "min_severity": ChoiceQuestion(
-                            "min_sev", "Minimum önem seviyesi",
-                            ["Info","Low","Medium","High","Critical"], default="High"
-                        ).ask(),
-                    }
+            # core.notification.NotificationConfig.from_dict düz anahtarları okur.
+            notif: Dict[str, Any] = {}
+            if "slack" in notify_channels:
+                notif["slack_webhook_url"] = TextQuestion(
+                    "slack_url", "Slack Webhook URL", required=True).ask()
+            if "teams" in notify_channels:
+                notif["teams_webhook_url"] = TextQuestion(
+                    "teams_url", "Teams Webhook URL", required=True).ask()
+            if "pagerduty" in notify_channels:
+                notif["pagerduty_routing_key"] = TextQuestion(
+                    "pd_key", "PagerDuty Routing Key", required=True).ask()
+            if notif:
+                cfg["notifications"] = notif
+            if "webhook" in notify_channels:
+                # reporting._pipeline._send_integrations: tarama sonu JSON POST.
+                cfg["integrations"] = {"webhook": {
+                    "enabled": True,
+                    "url": TextQuestion("webhook_url", "Webhook URL", required=True).ask(),
+                }}
 
-        print("\n" + "=" * 60)
-        print("  7/10 — Wordlist Senkronizasyonu")
-        print("=" * 60)
+        _section("7/9 — Payload'lar")
         cfg["payloads"] = {
             "sync": BoolQuestion("sync", "Wordlist'leri otomatik güncelle?", default=False).ask(),
             "max_per_category": IntQuestion(
                 "max_payloads", "Kategori başına maksimum payload",
-                default=500, min_val=10, max_val=10000,
+                default=3000, min_val=10, max_val=100000,
             ).ask(),
         }
 
-        print("\n" + "=" * 60)
-        print("  8/10 — Performans")
-        print("=" * 60)
-        cfg["concurrency"] = IntQuestion(
-            "threads", "Paralel thread sayısı",
-            default=10, min_val=1, max_val=200,
-        ).ask()
-        cfg["timeout"]     = IntQuestion(
-            "timeout", "Bağlantı timeout (saniye)",
-            default=15, min_val=1, max_val=120,
-        ).ask()
-
-        print("\n" + "=" * 60)
-        print("  9/10 — Gelişmiş")
-        print("=" * 60)
-        cfg["verify_ssl"]  = BoolQuestion("ssl", "SSL sertifikasını doğrula?", default=True).ask()
-        cfg["follow_redirects"] = BoolQuestion("redir", "Yönlendirmeleri takip et?", default=True).ask()
-        cfg["user_agent"]  = TextQuestion(
-            "ua", "User-Agent",
-            default="Mozilla/5.0 (WebSecure Scanner/2.0)",
-        ).ask()
-
-        print("\n" + "=" * 60)
-        print("  10/10 — Tarama Kapsamı")
-        print("=" * 60)
-        cfg["scope"] = {
-            "included_paths": TextQuestion(
-                "inc_paths",
-                "Dahil edilecek path pattern (boşsa tümü, regex)",
-                default="",
-            ).ask() or "",
-            "excluded_paths": TextQuestion(
-                "exc_paths",
-                "Hariç tutulacak path pattern (regex)",
-                default="^/(logout|signout|delete)",
+        _section("8/9 — HTTP")
+        cfg["scan"] = {"max_workers": IntQuestion(
+            "threads", "Paralel istek (thread) sayısı",
+            default=8, min_val=1, max_val=200,
+        ).ask()}
+        cfg["http"] = {
+            "timeout_seconds": IntQuestion(
+                "timeout", "Bağlantı timeout (saniye)",
+                default=20, min_val=1, max_val=120,
             ).ask(),
-            "max_depth": IntQuestion(
-                "depth", "Maksimum tarama derinliği",
-                default=5, min_val=1, max_val=20,
-            ).ask(),
+            "tls_verify": BoolQuestion("ssl", "SSL sertifikasını doğrula?", default=True).ask(),
         }
+        ua = TextQuestion("ua", "Özel User-Agent (boş = varsayılan)", default="").ask()
+        if ua:
+            cfg["http"]["user_agent"] = ua
+
+        _section("9/9 — Tarama Kapsamı")
+        crawl: Dict[str, Any] = {"max_depth": IntQuestion(
+            "depth", "Maksimum tarama derinliği",
+            default=5, min_val=1, max_val=20,
+        ).ask()}
+        allow_rx = TextQuestion(
+            "inc_paths", "Yalnız bu URL regex'i taransın (boş = tümü)", default="",
+        ).ask()
+        if allow_rx:
+            crawl["allow_regex"] = [allow_rx]
+        deny_rx = TextQuestion(
+            "exc_paths", "Hariç tutulacak URL regex'i (boş = yok)",
+            default="/(logout|signout|delete)",
+        ).ask()
+        if deny_rx:
+            crawl["deny_regex"] = [deny_rx]
+        cfg["crawl"] = crawl
 
         return cfg
 
@@ -404,19 +395,28 @@ class ConfigWizard:
         print("  Yapılandırma Özeti")
         print("-" * 60)
         print(f"  Hedef   : {cfg.get('target')}")
-        print(f"  Profil  : {cfg.get('profile')}")
+        print(f"  Profil  : {cfg.get('settings', {}).get('scan_profile')}")
         print(f"  Auth    : {cfg.get('auth', {}).get('type', 'none')}")
-        print(f"  Proxy   : {cfg.get('proxy') or '(yok)'}")
-        print(f"  Rapor   : {', '.join(cfg.get('report_formats', []))}")
-        print(f"  Thread  : {cfg.get('concurrency')}")
-        print(f"  Timeout : {cfg.get('timeout')}s")
-        print(f"  Çıktı   : {cfg.get('output_dir')}")
+        print(f"  Proxy   : {(cfg.get('proxy') or {}).get('url') or '(yok)'}")
+        print(f"  Rapor   : {', '.join(cfg.get('reporting', {}).get('formats', []))}")
+        print(f"  Thread  : {cfg.get('scan', {}).get('max_workers')}")
+        print(f"  Timeout : {cfg.get('http', {}).get('timeout_seconds')}s")
+        print(f"  Çıktı   : {cfg.get('reporting', {}).get('output_dir')}")
         print("-" * 60)
 
     def _save(self, cfg: Dict[str, Any]) -> None:
+        """Mevcut config'in ÜZERİNE birleştirir — sihirbazın sormadığı ayarlar korunur."""
+        existing: Dict[str, Any] = {}
+        if self.output_path.is_file():
+            try:
+                loaded = json.loads(self.output_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError) as exc:
+                print(f"[!] Mevcut config okunamadı ({exc}); yalnız sihirbaz cevapları yazılacak.")
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         self.output_path.write_text(
-            json.dumps(cfg, indent=2, ensure_ascii=False),
+            json.dumps(deep_merge(existing, cfg), indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
 
@@ -425,15 +425,18 @@ class ConfigWizard:
 # CLI kısayol
 # ---------------------------------------------------------------------------
 
-def run_wizard(output_path: str = "config.json") -> bool:
+def run_wizard(output_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """
-    Sihirbazı çalıştır; hedef URL girilip config kaydedildiyse True döner.
+    Sihirbazı çalıştır; cevapları (kanonik config parçası) döndürür, hedef yoksa None.
 
-    main.py tarafından `--wizard` flag ve argümansız interactive mod için kullanılır.
-    True dönüşü "hemen tara" sinyali — main.py kaydedilen config'i yükler ve devam eder.
+    main.py `--wizard` ile çağırır ve dönen parçayı o anki çalışmanın config'ine de
+    birleştirir. Varsayılan çıktı, load_config'in okuduğu config.json'dur.
     """
+    if output_path is None:
+        from websecure.core.utils.config import _resolve_config_path
+        output_path = str(_resolve_config_path("config.json"))
     cfg = ConfigWizard(output_path=output_path).run()
-    return bool(cfg.get("target"))
+    return cfg if cfg.get("target") else None
 
 
 def run_wizard_cli(args: list) -> int:
@@ -464,6 +467,7 @@ __all__ = [
     "IntQuestion",
     "MultiChoiceQuestion",
     "ConfigWizard",
+    "deep_merge",
     "run_wizard",
     "run_wizard_cli",
 ]

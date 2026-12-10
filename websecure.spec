@@ -12,7 +12,7 @@ veya doğrudan:
 
 Notlar
 ------
-- Salt-okunur kaynaklar (config.json, wordlists, profiller, playbook'lar,
+- Salt-okunur kaynaklar (config.json, wordlists, playbook'lar,
   rapor şablonları) ``datas`` ile paketlenir; layout ``websecure.core.paths``
   ve ``__file__``-göreli okumalarla birebir uyumludur (``_MEIPASS/websecure/...``).
 - Harici binary araçlar (nuclei, ffuf, sqlmap, nmap…) PAKETLENMEZ; ilk
@@ -53,7 +53,7 @@ for _rel in [
     "config.json",
     "config.schema.json",
     "websecure/wordlists",
-    "websecure/config",            # YAML profiller + exploit playbook'ları
+    "websecure/config",            # exploit playbook'ları
 ]:
     datas += _collect(_rel)
 

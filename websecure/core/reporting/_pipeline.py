@@ -191,6 +191,7 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
                     )
     except Exception as _sf_exc:
         log_warn(f"[reporting] Severity filtresi atlandı: {_sf_exc!r}")
+    results = _filter_by_confidence(cfg, results)
 
     # Evidence bundle (optional side-car)
     _write_evidence_bundle(results, out_dir)
@@ -420,3 +421,40 @@ def _send_integrations(cfg: Dict, results: Dict, out_dir: str) -> None:
     data = _json.dumps(body, ensure_ascii=False).encode("utf-8")
     # Ağ hataları bastırılmaz; üst katmana yükselir.
     requests.post(url, headers=headers, data=data, timeout=10)
+
+
+_CONF_RANK = {"low": 1, "medium": 2, "high": 3}
+
+
+def _filter_by_confidence(cfg, results):
+    """``filter.min_confidence`` (bug_bounty profili: high) altındaki bulguları eler.
+
+    Güven derecesi core.evidence_policy'nin doldurduğu ``confidence`` alanıdır.
+    Severity filtresiyle aynı güvenlik kuralı: derecesi BİLİNMEYEN bulgu korunur.
+    """
+    from websecure.core.evidence_policy import normalize_confidence
+    try:
+        _min = normalize_confidence(((cfg.get("filter") or {}).get("min_confidence"))
+                                    if isinstance(cfg, dict) else None)
+        _thr = _CONF_RANK.get(_min or "", 0)
+        if _thr <= 1 or not (isinstance(results, dict) and isinstance(results.get("final"), list)):
+            return results
+        _kept, _dropped = [], 0
+        for _it in results["final"]:
+            _conf = normalize_confidence((_it or {}).get("confidence")) if isinstance(_it, dict) else None
+            if _conf is not None and _CONF_RANK[_conf] < _thr:
+                _dropped += 1
+                continue
+            _kept.append(_it)
+        if not _dropped:
+            return results
+        results = dict(results)
+        results["final"] = _kept
+        results["_final_authoritative"] = True
+        results["_confidence_filtered"] = {"min_confidence": _min, "dropped": _dropped,
+                                           "kept": len(_kept)}
+        log_info("[reporting] Güven filtresi (min=%s): %d bulgu rapordan düşürüldü, %d kaldı.",
+                 _min, _dropped, len(_kept))
+    except Exception as _cf_exc:
+        log_warn(f"[reporting] Güven filtresi atlandı: {_cf_exc!r}")
+    return results

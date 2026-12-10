@@ -66,13 +66,9 @@
           "*"
         ],
         "politeness_ms": 2500,
-        "backoff_factor": 3.0,
         "http": {
           "timeout": 30,
           "retries": 3
-        },
-        "crawler": {
-          "browser_max_pages": 30
         }
       },
       "aggressive": {
@@ -218,21 +214,6 @@
     "enabled": true
   },
   "fuzz": {
-    "per_param": 50,
-    "max_total": 2500,
-    "rate_ms": 150,
-    "heuristics": {
-      "enabled": true
-    },
-    "rate_limit": {
-      "backoff_factor": 2.0,
-      "max_rate_ms": 1000,
-      "max_consecutive_429": 6,
-      "jitter_ms": 150,
-      "burst": 10
-    },
-    "rps": 20,
-    "concurrency": 50,
     "learning": {
       "enabled": true,
       "learned_words_file": ""
@@ -481,13 +462,6 @@
       "new_findings": true
     }
   },
-  "content_discovery": {
-    "enabled": true,
-    "rate_limit": 50,
-    "recursive": false,
-    "extra_args": []
-  },
-  "verify_tls": true,
   "network": {
     "proxy_pool": [
       "socks5://127.0.0.1:9050"

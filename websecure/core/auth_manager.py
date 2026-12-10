@@ -31,6 +31,7 @@ Usage in phases/__init__.py:
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any, Dict, Optional
 from urllib.parse import urljoin, urlparse
@@ -120,6 +121,13 @@ class AuthManager:
     """
 
     def __init__(self, cfg: Dict[str, Any], session: Session, base_url: str):
+        # Sırlar config'e düz metin yazılmak zorunda değil: WS_PASSWORD / WS_TOKEN
+        # ortam değişkenleri boş alanları doldurur (kurulum sihirbazı bunu önerir).
+        cfg = dict(cfg)
+        if not (cfg.get("password") or cfg.get("pass")) and os.environ.get("WS_PASSWORD"):
+            cfg["password"] = os.environ["WS_PASSWORD"]
+        if not (cfg.get("token") or cfg.get("bearer")) and os.environ.get("WS_TOKEN"):
+            cfg["token"] = os.environ["WS_TOKEN"]
         self._cfg = cfg
         self._session = session
         self._base_url = base_url.rstrip("/")

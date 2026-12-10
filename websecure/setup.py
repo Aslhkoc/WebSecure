@@ -24,8 +24,6 @@ if __name__ == "__main__":
         include_package_data=True,
         package_data={
             "websecure": [
-                "config/profiles/*.yml",
-                "config/profiles/*.yaml",
                 "config/playbooks/*.yml",
                 "config/playbooks/*.yaml",
             ],

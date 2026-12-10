@@ -5,65 +5,20 @@ Profil seçme/uygulama yardımcıları.
 
 Profil sistemi ProfileRegistry (core/profiles.py) üzerinden 7 yerleşik profil
 sunar: aggressive, stealth, cicd, bug_bounty, compliance, api_only,
-authenticated (+ config/profiles/ altındaki YAML özel profiller). Hepsi hem
-interaktif menüden (_offer_scan_profile_and_confirm) hem komut satırından
-(apply_profile_by_name) seçilebilir.
-
-Aşağıdaki iki fonksiyon (_apply_aggressive_profile / _apply_stealth_profile)
-ProfileRegistry erişilemezse kullanılan yerel yedek (fallback) uygulamalardır:
-  - Agresif : Tam kapsam, maksimum hız, tüm araçlar/payload/wordlist/script aktif
-  - Stealth : Tam kapsam, yavaş, WAF bypass, sakin adımlar — kapsam AYNI
+authenticated (+ kullanıcının ~/.websecure/profiles/ altındaki YAML profilleri).
+Hepsi hem interaktif menüden (_offer_scan_profile_and_confirm) hem komut
+satırından (apply_profile_by_name) seçilebilir. Profillerin TEK uygulaması
+core/profiles.py'dedir; burada yedek kopya tutulmaz.
 """
 from __future__ import annotations
 
-import os
 import logging
-from websecure.core.utils.helpers import as_float, as_int
+from websecure.core.utils.helpers import as_float
 
 _logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Sistemdeki tüm modüller — her iki profilde de TAM AÇIK
-# ---------------------------------------------------------------------------
-_ALL_OFFENSIVE_MODULES = [
-    "request_smuggling", "mass_assignment", "jwt_attacks", "nosqli", "nosql_injection",
-    "websocket_fuzz", "ssrf", "xxe", "graphql",
-    "xss", "sqli", "ssti", "cmdi", "csrf", "crlf_injection",
-    "open_redirect", "idor", "race_condition", "prototype_pollution",
-    "file_upload", "dom_xss", "headers", "tls",
-    "auth_scanners", "owasp", "infrastructure", "passive_recon",
-    "js_analyzer", "session_scanner", "cors", "clickjacking",
-    "param_pollution", "bypass_403", "business_logic",
-    "lfi", "subdomain_takeover", "waf_fingerprint", "exploit_orchestrator",
-]
-
-def _enable_all_modules(cfg: dict) -> None:
-    """Sistemdeki tüm modülleri tek tek aktif et."""
-    off = cfg.setdefault("offensive", {})
-    off["enabled"] = True
-    off["profile"] = "deep"
-    for mod in _ALL_OFFENSIVE_MODULES:
-        node = off.setdefault(mod, {})
-        if isinstance(node, dict):
-            node["enabled"] = True
-
-    # Keşif / tarama modülleri
-    cfg.setdefault("content_discovery", {})["enabled"] = True
-    cfg.setdefault("subdomain", {})["enabled"] = True
-    cfg.setdefault("crawl", {})["enabled"] = True
-    cfg.setdefault("crawl", {})["deep"] = True
-    cfg.setdefault("waf_detect", {})["enabled"] = True
-    cfg.setdefault("nmap", {})["enabled"] = True
-    cfg.setdefault("nmap", {})["vuln_scripts"] = True
-    cfg.setdefault("oast", {})["enabled"] = True
-    cfg.setdefault("graphql", {})["enabled"] = True
-    cfg.setdefault("graphql", {})["deep"] = True
-
-    # OAST maksimum enjeksiyon
-    cfg.setdefault("oast", {})["max_injections_per_loc"] = 10
-
-    # Fuzz: maksimum payload
-    os.environ["WS_PAYLOADS_MAX"] = "100000"
+# Tahminde kullanılan kaba iş yükü: aktif tarama başına ~2000 istek.
+_BASELINE_REQUESTS = 2000
 
 
 # ---------------------------------------------------------------------------
@@ -71,19 +26,15 @@ def _enable_all_modules(cfg: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def _estimate_minutes(config: dict, profile: str) -> tuple[int, int]:
+    """Profilin GERÇEK ayarlarından (anti_blocking.http.rps, açık fazlar) süre aralığı."""
     cfg = config if isinstance(config, dict) else {}
-    fz = cfg.get("fuzz") or {}
-    rps = as_float(fz.get("rps"), 0.0)
+    ab_http = (cfg.get("anti_blocking") or {}).get("http") or {}
+    rps = as_float(ab_http.get("rps"), 0.0)
     if rps <= 0.0:
-        rate_ms = as_float(fz.get("rate_ms"), 0.0)
-        rps = 1000.0 / rate_ms if rate_ms > 0.0 else 10.0
-    max_total = as_int(fz.get("max_total"), 2000)
-    if max_total < 1:
-        max_total = 2000
-    base_sec = max_total / (rps if rps > 0.0 else 1.0)
-    disc = cfg.get("content_discovery") or {}
-    disc_over = 8 * 60 if bool(disc.get("enabled")) else 0
+        rps = 10.0
+    base_sec = _BASELINE_REQUESTS / rps
     off = cfg.get("offensive") or {}
+    disc_over = 8 * 60 if bool((off.get("ffuf") or {}).get("enabled", True)) else 0
     of_count = sum(1 for v in off.values() if isinstance(v, dict) and bool(v.get("enabled")))
     prof = profile.lower() if isinstance(profile, str) else ""
     off_over = of_count * (90 if prof == "aggressive" else 45)
@@ -94,209 +45,6 @@ def _estimate_minutes(config: dict, profile: str) -> tuple[int, int]:
         hi = lo + 1
     return (lo, hi)
 
-
-# ---------------------------------------------------------------------------
-# AGRESİF PROFİL
-# Tam kapsam + maksimum hız + WAF'tan kaçınmaya çalışır (ama hızdan ödün vermez)
-# ---------------------------------------------------------------------------
-
-def _apply_aggressive_profile(cfg: dict) -> dict:
-    """Agresif profil: tüm modüller, tüm araçlar, tüm payloadlar — maksimum hız."""
-    cfg.setdefault("settings", {})["scan_profile"] = "aggressive"
-    cfg.setdefault("_profile", {})["selected"] = "aggressive"
-    cfg["_scan_mode"] = "aggressive"
-
-    # Tüm modülleri aç
-    _enable_all_modules(cfg)
-
-    # --- HTTP / Anti-blocking ---
-    ab = cfg.setdefault("anti_blocking", {}).setdefault("http", {})
-    ab["rps"] = 15
-    ab["jitter_ms"] = 100
-    ab["max_extra_delay_ms"] = 200
-    ab["rotate_user_agent"] = True
-
-    # --- Fuzz ---
-    fz = cfg.setdefault("fuzz", {})
-    fz["rps"] = 15
-    fz["concurrency"] = 20
-    fz["per_param"] = 20
-    fz["max_total"] = 100000
-
-    # --- SQLMap: tam güç ---
-    cfg.setdefault("_sqlmap", {}).update({
-        "risk": 3, "level": 5,
-        "threads": 10,
-        "extra_args": ["--random-agent", "--batch", "--forms", "--crawl=3"],
-    })
-
-    # --- FFUF: çok thread ---
-    cfg.setdefault("_ffuf", {}).update({
-        "threads": 50,
-        "extra_args": ["-rate", "200", "-recursion", "-recursion-depth", "3"],
-    })
-
-    # --- Feroxbuster ---
-    cfg.setdefault("_feroxbuster", {}).update({
-        "threads": 50,
-        "extra_args": ["--depth", "5", "--auto-tune"],
-    })
-
-    # --- Nuclei: tam rate ---
-    cfg.setdefault("_nuclei", {}).update({
-        "rate_limit": 200,
-        "concurrency": 50,
-        "bulk_size": 50,
-        "extra_args": ["-severity", "critical,high,medium,low,info", "-tags", ""],
-    })
-
-    # --- Nmap: aggressive + hızlı + tüm portlar ---
-    cfg.setdefault("_nmap", {}).update({
-        "mode": "aggressive",
-        "extra_args": ["-T4", "--min-parallelism", "10", "-p-"],
-    })
-    cfg.setdefault("nmap", {}).update({"mode": "aggressive", "enabled": True})
-
-    # --- Content discovery ---
-    cd = cfg.setdefault("content_discovery", {})
-    cd["rate_limit"] = 200
-    cd["threads"] = 50
-    cd["recursive"] = True
-
-    # --- WAF bypass headers (agresif ama dener) ---
-    cfg.setdefault("waf_bypass", {}).update({
-        "enabled": True,
-        "rotate_headers": True,
-        "max_variants_per_payload": 10,
-    })
-
-    # --- Exploit pipeline: tam güç ---
-    cfg.setdefault("exploitation", {}).update({
-        "enabled": True,
-        "auto_exploit": True,
-        "dump_credentials": True,
-        "attempt_shell": True,
-        "file_read": True,
-    })
-
-    return cfg
-
-
-# ---------------------------------------------------------------------------
-# STEALTH PROFİL
-# Tam kapsam + yavaş + güçlü WAF bypass — kapsam Agresif ile AYNI
-# ---------------------------------------------------------------------------
-
-def _apply_stealth_profile(cfg: dict) -> dict:
-    """Stealth profil: tüm modüller, tüm araçlar, tüm payloadlar — yavaş & WAF bypass."""
-    cfg.setdefault("settings", {})["scan_profile"] = "stealth"
-    cfg.setdefault("_profile", {})["selected"] = "stealth"
-    cfg["_scan_mode"] = "stealth"
-
-    # Tüm modülleri aç (kapsam agresifle aynı)
-    _enable_all_modules(cfg)
-
-    # --- HTTP / Anti-blocking: insan gibi davran ---
-    ab = cfg.setdefault("anti_blocking", {}).setdefault("http", {})
-    ab["rps"] = 1
-    ab["jitter_ms"] = 2500
-    ab["max_extra_delay_ms"] = 4000
-    ab["rotate_user_agent"] = True
-    ab["human_like_delays"] = True
-
-    # --- Fuzz ---
-    fz = cfg.setdefault("fuzz", {})
-    fz["rps"] = 1
-    fz["concurrency"] = 2
-    fz["per_param"] = 20     # Payload sayısı aynı, tempo yavaş
-    fz["max_total"] = 100000
-
-    # --- SQLMap: tam güç + WAF tamper + gecikmeli ---
-    cfg.setdefault("_sqlmap", {}).update({
-        "risk": 3, "level": 5,
-        "threads": 1,
-        "timeout": 1800,  # --delay=5 ile 300+ istek = 1500s+ gerekebilir
-        "extra_args": [
-            "--delay=5", "--random-agent", "--batch", "--forms", "--crawl=3",
-            "--tamper=space2comment,between,randomcase,charencode,equaltolike,greatest",
-        ],
-    })
-
-    # --- FFUF: tek thread, çok yavaş ---
-    cfg.setdefault("_ffuf", {}).update({
-        "threads": 1,
-        "extra_args": ["-rate", "2", "-p", "1.0-3.0", "-recursion", "-recursion-depth", "3"],
-    })
-
-    # --- Feroxbuster: yavaş ---
-    cfg.setdefault("_feroxbuster", {}).update({
-        "threads": 1,
-        "extra_args": ["--depth", "5", "--rate-limit", "5"],
-    })
-
-    # --- Nuclei: çok düşük rate ---
-    cfg.setdefault("_nuclei", {}).update({
-        "rate_limit": 3,
-        "concurrency": 5,
-        "bulk_size": 5,
-        "extra_args": ["-severity", "critical,high,medium,low,info", "-tags", ""],
-    })
-
-    # --- Nmap: stealth + çok yavaş + SYN scan ---
-    cfg.setdefault("_nmap", {}).update({
-        "mode": "stealth",
-        "extra_args": [
-            "-T2", "--scan-delay", "5s", "--max-parallelism", "1",
-            "--randomize-hosts", "-sS",
-        ],
-    })
-    cfg.setdefault("nmap", {}).update({"mode": "stealth", "enabled": True})
-
-    # --- Content discovery ---
-    cd = cfg.setdefault("content_discovery", {})
-    cd["rate_limit"] = 2   # maks 2 req/sn
-    cd["threads"] = 1
-    cd["recursive"] = True
-
-    # --- WAF bypass: güçlü ---
-    cfg.setdefault("waf_bypass", {}).update({
-        "enabled": True,
-        "rotate_headers": True,
-        "max_variants_per_payload": 10,
-        "encoding_variants": True,
-        "case_variants": True,
-        "comment_variants": True,
-    })
-
-    # --- Proxy: stealth modda anonim çıkış ZORUNLU ---
-    # Etkin mekanizma: proxy.* -> current_identity() -> session_factory; proxy yoksa
-    # privacy.egress.required taramayı _enforce_egress_policy ile durdurur (IP sızmaz).
-    proxy = cfg.setdefault("proxy", {})
-    proxy["enabled"] = True
-    if not proxy.get("url"):
-        proxy["url"] = "socks5://127.0.0.1:9050"  # Tor SOCKS (varsayılan)
-    cfg.setdefault("privacy", {}).setdefault("egress", {})["required"] = True
-    _logger.info("[stealth] Egress proxy zorunlu — proxy=%s", proxy["url"])
-
-    # --- Exploit pipeline: tam güç (stealth = yavaş ama tam) ---
-    cfg.setdefault("exploitation", {}).update({
-        "enabled": True,
-        "auto_exploit": True,
-        "dump_credentials": True,
-        "attempt_shell": True,
-        "file_read": True,
-    })
-
-    # --- Brute force: agresif brute force yok ---
-    cfg.setdefault("brute_force", {})["enabled"] = False
-    cfg.setdefault("auth_scanners", {})["brute_force"] = False
-
-    return cfg
-
-
-# ---------------------------------------------------------------------------
-# Kullanıcıya profil sor
-# ---------------------------------------------------------------------------
 
 def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
     """
@@ -394,10 +142,10 @@ def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
             print("    WAF bypass aktif, dusuk RPS, rastgele gecikmeler.")
         elif profile_id == "cicd":
             print(f"\n[*] {label} secildi. Hedef: < 5 dk, sadece Critical/High.")
-            print("    SQLMap devre disi. Fail-fast mod aktif.")
+            print("    SQLMap, nmap, subdomain ve icerik kesfi devre disi.")
         elif profile_id == "bug_bounty":
             print(f"\n[*] {label} secildi. Min. false positive, OAST aktif, WAF bypass.")
-            print("    Sadece dogrulanmis Critical/High bulgular raporlanir.")
+            print("    Sadece yuksek guvenli (dogrulanmis) Critical/High bulgular raporlanir.")
         elif profile_id == "compliance":
             print(f"\n[*] {label} secildi.")
             print("    OWASP Top 10 + PCI-DSS/HIPAA/ISO27001 uyumluluk raporu uretilecek.")
@@ -406,7 +154,7 @@ def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
             print("    Sadece REST/GraphQL/gRPC yuzey. Nmap/subdomain devre disi.")
         elif profile_id == "authenticated":
             print(f"\n[*] {label} secildi.")
-            print("    Giris kimlik bilgilerini --auth-user / --auth-pass ile verin.")
+            print("    Giris bilgileri: config auth.* (login_url/username) + WS_PASSWORD; ya da --wizard.")
         else:
             print(f"\n[*] {label} secildi.")
 
@@ -414,20 +162,9 @@ def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
         if ans.startswith("b"):
             continue
 
-        # Profili uygula
-        try:
-            from websecure.core.profiles import apply_profile
-            cfg = apply_profile(profile_id, cfg)
-        except Exception as _pe:
-            _logger.warning(
-                "[ScanProfile] ProfileRegistry '%s' uygulanamadi (%s) — built-in fallback kullaniliyor.",
-                profile_id, _pe,
-            )
-            # Fallback: built-in uygulamalar
-            if profile_id == "aggressive":
-                cfg = _apply_aggressive_profile(cfg)
-            else:
-                cfg = _apply_stealth_profile(cfg)
+        # Profili uygula (tek kaynak: ProfileRegistry)
+        from websecure.core.profiles import apply_profile
+        cfg = apply_profile(profile_id, cfg)
 
         # Sync scan_profile setting so apply_active_profile re-applies the SAME profile
         cfg.setdefault("settings", {})["scan_profile"] = profile_id
@@ -480,26 +217,14 @@ def apply_profile_by_name(name: str, cfg: dict) -> dict:
 
     Desteklenen profil adlari:
       aggressive, stealth, cicd, bug_bounty, compliance, api_only, authenticated
-      + websecure/config/profiles/ altindaki YAML profiller
+      + ~/.websecure/profiles/ altindaki kullanici YAML profilleri
     """
-    try:
-        from websecure.core.profiles import apply_profile
-        return apply_profile(name, cfg)
-    except Exception as exc:
-        fallback = "aggressive" if name == "aggressive" else "stealth"
-        _logger.warning(
-            "[scan_profile] ProfileRegistry '%s' uygulanamadi: %r. '%s' fallback uygulanıyor.",
-            name, exc, fallback,
-        )
-        if name == "aggressive":
-            return _apply_aggressive_profile(cfg)
-        return _apply_stealth_profile(cfg)
+    from websecure.core.profiles import apply_profile
+    return apply_profile(name, cfg)
 
 
 __all__ = [
     "_estimate_minutes",
-    "_apply_aggressive_profile",
-    "_apply_stealth_profile",
     "_offer_scan_profile_and_confirm",
     "_pick_from_config",
     "_choose_mode_from_config",

@@ -139,10 +139,6 @@
       "type": "object",
       "additionalProperties": true
     },
-    "content_discovery": {
-      "type": "object",
-      "additionalProperties": true
-    },
     "discovery": {
       "type": "object",
       "additionalProperties": true

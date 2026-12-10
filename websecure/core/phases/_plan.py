@@ -187,7 +187,7 @@ def _offensive_phases(ctx) -> List[Phase]:
             runner=lambda c: _safe(c, lambda: _runner_http_crawler_orchestrator(c), "http_crawler_orchestrator"),
             tags=["crawl", "recon", "endpoints", "openapi", "graphql"],
         ),
-        Phase(id="passive_recon", title="Pasif Keşif", enabled=True, runner=lambda c: _safe(c, lambda: _runner_passive_recon(c), "passive_recon"), tags=["passive"]),
+        Phase(id="passive_recon", title="Pasif Keşif", enabled=_flag("passive_recon", default=True), runner=lambda c: _safe(c, lambda: _runner_passive_recon(c), "passive_recon"), tags=["passive"]),
         Phase(
             id="httpx_probe",
             title="httpx HTTP/2 Prob & Teknoloji Tespiti",
@@ -550,8 +550,9 @@ def build_plan(ctx) -> List[Dict[str, Any]]:
         from websecure.core.analysis import discover_login_urls_with_config
         url = (getattr(ctx, "url", "") or getattr(ctx, "base_url", "")
                or getattr(ctx, "target", ""))
-        if url and not getattr(ctx, "login_urls", None):
-            cfg = getattr(ctx, "config", {}) or {}
+        cfg = getattr(ctx, "config", {}) or {}
+        if (url and not getattr(ctx, "login_urls", None)
+                and (cfg.get("login_discovery") or {}).get("enabled", True)):
             session = getattr(ctx, "session", None)
             login_urls = discover_login_urls_with_config(session, url, cfg=cfg)
             if login_urls:

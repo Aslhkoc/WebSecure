@@ -18,7 +18,7 @@ Built-in Profiller:
   ComplianceProfile    : OWASP Top 10 odakli (PCI-DSS, HIPAA, ISO 27001)
   APIOnlyProfile       : Sadece REST/GraphQL/gRPC yuzey
   AuthenticatedProfile : Login -> token -> tam tarama sablonu
-  CustomProfile        : YAML'dan yuklenen ozel profil
+  CustomProfile        : Kullanicinin YAML'dan yuklenen ozel profili (~/.websecure/profiles)
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 _logger = logging.getLogger(__name__)
 
@@ -38,30 +38,80 @@ _YAML_MISSING_WARNED = False
 # Sabitler
 # ---------------------------------------------------------------------------
 
-_ALL_MODULES = [
-    "xss", "sqli", "ssrf", "xxe", "cmdi", "ssti", "csrf", "crlf_injection",
-    "open_redirect", "idor", "race_condition", "file_upload", "dom_xss",
-    "lfi", "request_smuggling", "mass_assignment", "jwt_attacks", "nosqli", "nosql_injection",
-    "auth_scanners", "cors", "headers", "tls", "graphql", "websocket_fuzz",
-    "prototype_pollution", "js_analyzer", "session_scanner", "subdomain_takeover",
-    "waf_fingerprint", "oast", "nmap", "subdomain", "passive_recon",
-    "infrastructure", "owasp",
-    "clickjacking", "bypass_403", "param_pollution", "business_logic",
-    "exploit_orchestrator",
-]
+# Profil modül adı → GERÇEK faz bayrak yolu(ları), ``offensive.<yol>.enabled``
+# (phases._plan._flag ve runner içi kapılar bunu okur). Eskiden profiller faz
+# kimliğiyle eşleşmeyen adlar yazıyordu (jwt_attacks, headers, tls, file_upload,
+# websocket_fuzz, js_analyzer, oast …) → bu modülleri açıp kapamak HİÇ etki etmiyordu.
+_MODULE_FLAGS: Dict[str, Tuple[str, ...]] = {
+    "xss": ("xss",),
+    "sqli": ("sqli",),
+    "ssrf": ("ssrf", "scanners.ssrf_xxe"),
+    "xxe": ("xxe",),
+    "cmdi": ("cmdi",),
+    "ssti": ("ssti",),
+    "csrf": ("csrf",),
+    "crlf_injection": ("crlf_injection",),
+    "open_redirect": ("open_redirect",),
+    "idor": ("idor",),
+    "race_condition": ("race_condition", "races"),
+    "file_upload": ("scanners.file_upload",),
+    "dom_xss": ("dom_xss",),
+    "lfi": ("lfi",),
+    "request_smuggling": ("scanners.request_smuggling",),
+    "mass_assignment": ("mass_assignment",),
+    "jwt_attacks": ("jwt",),
+    "nosqli": ("nosqli",),
+    "auth_scanners": ("auth_matrix", "authorization_matrix"),
+    "cors": ("cors",),
+    "headers": ("headers_scanner",),
+    "tls": ("scanners.tls",),
+    "graphql": ("scanners.graphql", "graphql_attacks"),
+    "websocket_fuzz": ("scanners.ws_fuzz",),
+    "prototype_pollution": ("prototype_pollution",),
+    "js_analyzer": ("scanners.js_analysis",),
+    "session_scanner": ("session_scanner",),
+    "subdomain_takeover": ("subdomain_takeover",),
+    "waf_fingerprint": ("waf_fingerprint",),
+    "oast": ("oast_active", "oast_verification"),
+    "subdomain": ("subdomain",),
+    "passive_recon": ("passive_recon",),
+    "owasp": ("owasp_nuclei",),
+    "clickjacking": ("clickjacking",),
+    "bypass_403": ("bypass_403",),
+    "param_pollution": ("param_pollution",),
+    "business_logic": ("business_logic",),
+    "exploit_orchestrator": ("exploit_orchestrator",),
+    "sqlmap": ("sqlmap",),
+    "content_discovery": ("ffuf", "feroxbuster"),
+}
+
+# offensive altında OLMAYAN aç/kapa: port taraması üst-seviye ``nmap.enabled``
+# (phases._recon.run_portscan) okur.
+_TOP_LEVEL_TOGGLES: Dict[str, str] = {"nmap": "nmap"}
+
+# Saldırı modülü sayılmayan araç/keşif fazları: YAML disabled_modules ile tek tek
+# kapatılabilir, ama "_enable_only" (cicd) bunları KAPATMAZ (keşif sürmeli).
+_TOOL_PHASE_FLAGS: Tuple[str, ...] = (
+    "nuclei", "ffuf", "feroxbuster", "katana", "browser_crawler",
+    "http_crawler_orchestrator", "httpx_probe", "dalfox_verify",
+    "fuzz_param_discovery", "polyglot_probe", "waf_bypass_validate",
+    "chain_reactor", "human_adapter",
+)
+
+_ALL_MODULES: List[str] = [*_MODULE_FLAGS, *_TOP_LEVEL_TOGGLES]
 
 _OWASP_TOP10_MODULES = [
-    "sqli",          # A01 - Injection
-    "auth_scanners", # A02 - Broken Authentication
-    "xss",           # A03 - XSS
+    "sqli",          # A03 - Injection
+    "auth_scanners", # A07 - Identification & Authentication Failures
+    "xss",           # A03 - Injection (XSS)
     "idor",          # A01 - Broken Access Control
     "ssrf",          # A10 - SSRF
     "xxe",           # A05 - Security Misconfiguration / XXE
-    "file_upload",   # A08 - Insecure Deserialization / Upload
+    "file_upload",   # A08 - Software & Data Integrity
     "cors",          # A05 - Security Misconfiguration
     "headers",       # A05 - Security Misconfiguration
     "tls",           # A02 - Cryptographic Failures
-    "jwt_attacks",   # A02 - Broken Authentication
+    "jwt_attacks",   # A07 - Authentication Failures
     "csrf",          # A01 - Broken Access Control
 ]
 
@@ -90,11 +140,6 @@ class ProfileMetadata:
 
 
 # ---------------------------------------------------------------------------
-# Veri Sinifi: Adaptif Olcumler
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # ScanProfile — Soyut Taban Sinifi
 # ---------------------------------------------------------------------------
 
@@ -104,8 +149,10 @@ class ScanProfile(ABC):
 
     Alt siniflar apply() metodunu implement eder:
       - cfg dict'ini alir, degistirir, geri doner
-      - PRIORITY_MODULES: once calistirilacak moduller
+      - PRIORITY_MODULES: profilin odaklandigi (acik tuttugu) moduller
       - EXCLUDED_MODULES: hicbir kosulda calistirilmayacak moduller
+
+    Yalniz tarayicinin GERCEKTEN okudugu anahtarlar yazilir (config-hayaleti yok).
     """
 
     NAME:             str = "base"
@@ -135,44 +182,88 @@ class ScanProfile(ABC):
 
     # -- Paylasilmis yardimci metotlar ------------------------------------
 
+    @staticmethod
+    def _set_module(cfg: dict, module: str, enabled: bool) -> None:
+        """Modül adını gerçek faz bayrak(lar)ına çevirip yazar; bilinmeyen ad yok sayılır.
+
+        Açma, açıkça KAPATILMIŞ bir bayrağı ezmez: profil başlangıçtaki araç
+        menüsünden (ToolManager: ffuf/nmap "hayır") SONRA uygulanır ve fazlar
+        zaten varsayılan olarak açıktır.
+        """
+        top = _TOP_LEVEL_TOGGLES.get(module)
+        nodes: List[dict] = []
+        if top:
+            nodes.append(cfg.setdefault(top, {}))
+        else:
+            paths = _MODULE_FLAGS.get(module) or (
+                (module,) if module in _TOOL_PHASE_FLAGS else None)
+            if not paths:
+                _logger.debug("[ScanProfile] Bilinmeyen modul adi yok sayildi: %r", module)
+                return
+            off = cfg.setdefault("offensive", {})
+            for path in paths:
+                node = off
+                for part in path.split("."):
+                    node = node.setdefault(part, {})
+                nodes.append(node)
+        for node in nodes:
+            if enabled and node.get("enabled") is False:
+                continue
+            node["enabled"] = enabled
+
     def _enable_modules(self, cfg: dict, modules: List[str]) -> None:
-        off = cfg.setdefault("offensive", {})
-        off["enabled"] = True
+        cfg.setdefault("offensive", {})["enabled"] = True
         for mod in modules:
-            off.setdefault(mod, {})["enabled"] = True
+            self._set_module(cfg, mod, True)
 
     def _disable_modules(self, cfg: dict, modules: List[str]) -> None:
-        off = cfg.setdefault("offensive", {})
         for mod in modules:
-            off.setdefault(mod, {})["enabled"] = False
+            self._set_module(cfg, mod, False)
 
     def _enable_all_modules(self, cfg: dict) -> None:
         self._enable_modules(cfg, _ALL_MODULES)
 
-    def _set_fuzz(self, cfg: dict, *, rps: int, concurrency: int,
-                  per_param: int, max_total: int) -> None:
-        fz = cfg.setdefault("fuzz", {})
-        fz["rps"] = rps
-        fz["concurrency"] = concurrency
-        fz["per_param"] = per_param
-        fz["max_total"] = max_total
+    def _enable_only(self, cfg: dict, modules: List[str]) -> None:
+        """Yalniz verilen modulleri ac, digerlerini kapat (faz varsayilani 'acik'tir)."""
+        self._disable_modules(cfg, [m for m in _ALL_MODULES if m not in modules])
+        self._enable_modules(cfg, modules)
 
     def _set_http(self, cfg: dict, *, timeout: int = 15,
                   retries: int = 2, rps: float = 10.0) -> None:
         h = cfg.setdefault("http", {})
         h["timeout_seconds"] = timeout
         h["retries"] = retries
-        ab = cfg.setdefault("anti_blocking", {}).setdefault("http", {})
-        ab["rps"] = rps
+        cfg.setdefault("anti_blocking", {}).setdefault("http", {})["rps"] = rps
 
-    def _set_filter(self, cfg: dict, min_severity: str) -> None:
-        cfg.setdefault("filter", {})["min_severity"] = min_severity
+    def _set_filter(self, cfg: dict, min_severity: str,
+                    min_confidence: Optional[str] = None) -> None:
+        """Rapor filtresi (reporting._pipeline): severity ve evidence_policy güveni."""
+        flt = cfg.setdefault("filter", {})
+        flt["min_severity"] = min_severity
+        if min_confidence:
+            flt["min_confidence"] = min_confidence
 
+    @staticmethod
+    def _set_waf(cfg: dict, max_variants: int) -> None:
+        """WAF-bypass payload mutasyonu: analysis.get_waf_cfg 'waf' bölümünü okur."""
+        cfg.setdefault("waf", {}).update({"enabled": True, "max_variants_per_payload": max_variants})
+
+    @staticmethod
+    def _set_nuclei(cfg: dict, *, rate_limit: int, concurrency: int,
+                    severity: Optional[str] = None, bulk_size: Optional[int] = None,
+                    tags: Optional[str] = None) -> None:
+        nc: Dict[str, Any] = {"rate_limit": rate_limit, "concurrency": concurrency}
+        if severity:
+            nc["severity"] = severity
+        if bulk_size:
+            nc["bulk_size"] = bulk_size
+        if tags:
+            nc["tags"] = tags
+        cfg.setdefault("_nuclei", {}).update(nc)
 
     def _mark_profile(self, cfg: dict) -> None:
         cfg.setdefault("settings", {})["scan_profile"] = self.NAME
         cfg.setdefault("_profile", {})["selected"] = self.NAME
-        cfg["_scan_mode"] = self.NAME
 
     def __repr__(self) -> str:
         return f"<{self.__class__.__name__} name={self.NAME!r}>"
@@ -197,8 +288,6 @@ class AggressiveProfile(ScanProfile):
     def apply(self, cfg: dict) -> dict:
         self._mark_profile(cfg)
         self._enable_all_modules(cfg)
-
-        self._set_fuzz(cfg, rps=15, concurrency=20, per_param=20, max_total=100_000)
         self._set_http(cfg, timeout=20, retries=2, rps=15.0)
 
         cfg.setdefault("_sqlmap", {}).update({
@@ -209,28 +298,11 @@ class AggressiveProfile(ScanProfile):
             "threads": 50,
             "extra_args": ["-rate", "200", "-recursion", "-recursion-depth", "3"],
         })
-        cfg.setdefault("_nuclei", {}).update({
-            "rate_limit": 200, "concurrency": 50, "bulk_size": 50,
-            "extra_args": ["-severity", "critical,high,medium,low,info"],
-        })
-        cfg.setdefault("_nmap", {}).update({
-            "mode": "deep", "extra_args": ["-T4", "--min-parallelism", "10"],
-        })
-        cfg.setdefault("nmap", {})["mode"] = "deep"
-        cfg.setdefault("content_discovery", {}).update({
-            "rate_limit": 200, "threads": 50, "recursive": True,
-        })
-        cfg.setdefault("waf_bypass", {}).update({
-            "enabled": True, "rotate_headers": True, "max_variants_per_payload": 10,
-        })
-        cfg.setdefault("oast", {})["enabled"] = True
-        cfg.setdefault("exploitation", {}).update({
-            "enabled": True,
-            "auto_exploit": True,
-            "dump_credentials": True,
-            "attempt_shell": True,
-            "file_read": True,
-        })
+        cfg.setdefault("_feroxbuster", {}).update({"threads": 50, "extra_args": ["--auto-tune"]})
+        self._set_nuclei(cfg, rate_limit=200, concurrency=50, bulk_size=50)
+        self._set_waf(cfg, max_variants=10)
+        cfg.setdefault("oast", {}).update({"enabled": True, "max_injections_per_loc": 10})
+        cfg.setdefault("exploitation", {})["enabled"] = True
         return cfg
 
 
@@ -253,15 +325,11 @@ class StealthProfile(ScanProfile):
     def apply(self, cfg: dict) -> dict:
         self._mark_profile(cfg)
         self._enable_all_modules(cfg)
-
-        self._set_fuzz(cfg, rps=1, concurrency=2, per_param=20, max_total=100_000)
         self._set_http(cfg, timeout=30, retries=3, rps=1.0)
 
         ab = cfg.setdefault("anti_blocking", {}).setdefault("http", {})
         ab["jitter_ms"] = 2500
         ab["max_extra_delay_ms"] = 4000
-        ab["human_like_delays"] = True
-        ab["rotate_user_agent"] = True
 
         cfg.setdefault("_sqlmap", {}).update({
             "risk": 3, "level": 5, "threads": 1,
@@ -275,33 +343,13 @@ class StealthProfile(ScanProfile):
             "threads": 1,
             "extra_args": ["-rate", "2", "-p", "1.0-3.0", "-recursion", "-recursion-depth", "3"],
         })
-        cfg.setdefault("_nuclei", {}).update({
-            "rate_limit": 3, "concurrency": 5, "bulk_size": 5,
-            "extra_args": ["-severity", "critical,high,medium,low,info"],
-        })
-        cfg.setdefault("_nmap", {}).update({
-            "mode": "deep",
-            "extra_args": ["-T1", "--scan-delay", "5s", "--max-parallelism", "1", "-sS"],
-        })
-        cfg.setdefault("nmap", {})["mode"] = "deep"
-        cfg.setdefault("content_discovery", {}).update({
-            "rate_limit": 5, "threads": 1, "recursive": True,
-        })
-        cfg.setdefault("waf_bypass", {}).update({
-            "enabled": True, "rotate_headers": True, "max_variants_per_payload": 10,
-            "encoding_variants": True, "case_variants": True, "comment_variants": True,
-        })
+        cfg.setdefault("_feroxbuster", {}).update({"threads": 1, "extra_args": ["--rate-limit", "5"]})
+        self._set_nuclei(cfg, rate_limit=3, concurrency=5, bulk_size=5)
+        self._set_waf(cfg, max_variants=10)
         cfg.setdefault("oast", {})["enabled"] = True
-        cfg.setdefault("exploitation", {}).update({
-            "enabled": True,
-            "auto_exploit": True,
-            "dump_credentials": True,
-            "attempt_shell": True,
-            "file_read": True,
-        })
+        cfg.setdefault("exploitation", {})["enabled"] = True
 
         # --- Privacy/proxy: stealth modunda anonim çıkış ZORUNLU ---
-        # Gerçek IP sızıntısını önlemek için egress proxy'sini zorla.
         # Asıl yönlendirme: proxy.enabled + proxy.url -> current_identity()
         #   -> session_factory (s.proxies). privacy.egress.required ise
         #   proxy hiç yoksa _enforce_egress_policy taramayı durdurarak sızıntıyı engeller.
@@ -309,8 +357,7 @@ class StealthProfile(ScanProfile):
         proxy["enabled"] = True
         if not proxy.get("url"):
             proxy["url"] = "socks5://127.0.0.1:9050"  # Tor SOCKS (varsayılan)
-        egress = cfg.setdefault("privacy", {}).setdefault("egress", {})
-        egress["required"] = True
+        cfg.setdefault("privacy", {}).setdefault("egress", {})["required"] = True
         _logger.info(
             "[StealthProfile] Egress proxy zorunlu (privacy.egress.required=True, "
             "proxy=%s).", proxy.get("url"),
@@ -327,69 +374,38 @@ class CICDProfile(ScanProfile):
     CI/CD boru hatti icin optimize edilmis profil.
 
     Hedef: < 5 dakikada kritik bulgulari bulmak.
-      - Sadece kritik/high scanner'lar
-      - Kisa timeout (10 sn)
-      - Yuksek concurrency (hizli)
-      - Nmap / subdomain / crawl devre disi
+      - YALNIZ hizli/kritik scanner'lar (geri kalan fazlar kapatilir)
+      - Kisa timeout (10 sn), global tarama butcesi 5 dk
+      - Nmap / subdomain / icerik kesfi / SQLMap devre disi
       - Nuclei sadece critical/high template'leri
-      - SQLMap yok (cok yavas)
-      - Fail-fast: ilk kritik bulguda dur (opsiyonel)
     """
 
     NAME          = "cicd"
     DESCRIPTION   = "CI/CD optimize: < 5 dk, sadece Critical/High, hizli timeout."
-    PRIORITY_MODULES = ["sqli", "xss", "ssrf", "cmdi", "auth_scanners", "idor"]
-    EXCLUDED_MODULES = ["nmap", "subdomain", "passive_recon", "waf_fingerprint",
-                        "infrastructure", "js_analyzer", "websocket_fuzz",
-                        "prototype_pollution", "race_condition"]
+    PRIORITY_MODULES = list(_FAST_MODULES)
     MIN_SEVERITY  = "high"
     ESTIMATED_MIN = 5
     TAGS          = ["cicd", "fast", "critical-first", "pipeline"]
 
     def apply(self, cfg: dict) -> dict:
         self._mark_profile(cfg)
-
-        # Sadece hizli modulleri ac
-        self._enable_modules(cfg, _FAST_MODULES)
-        self._disable_modules(cfg, self.EXCLUDED_MODULES)
-
-        self._set_fuzz(cfg, rps=20, concurrency=15, per_param=5, max_total=5_000)
+        self._enable_only(cfg, _FAST_MODULES)
         self._set_http(cfg, timeout=10, retries=1, rps=20.0)
         self._set_filter(cfg, min_severity="high")
 
-        # Oncelikli modul sirasini kaydet
-        cfg.setdefault("scan", {})["priority_modules"] = self.PRIORITY_MODULES
-        cfg.setdefault("scan", {})["timeout_seconds"] = 300   # 5 dakika hard limit
-        cfg.setdefault("scan", {})["fail_fast"] = True        # ilk Critical'da dur
+        # 5 dakika global tarama bütçesi (phases._plan global_timeout_s).
+        cfg["global_timeout_s"] = 300
+        # run_sqlmap_scan kendi kapısını da okur (sqlmap.enabled).
+        cfg.setdefault("sqlmap", {})["enabled"] = False
 
-        # Araclar: hafif konfigurasyon
-        # SQLMap'i GERÇEKTEN kapat: runner sqlmap.enabled (phases:5039/1006) ve faz
-        # gate _flag('sqlmap') -> offensive.sqlmap.enabled okur. Yalniz _sqlmap.enabled
-        # yazmak YETMIYORDU (yanlis section) -> sqlmap yine calisiyordu.
-        cfg.setdefault("_sqlmap", {})["enabled"] = False        # arg-config tutarliligi
-        cfg.setdefault("sqlmap", {})["enabled"] = False         # run_sqlmap_scan gate
-        cfg.setdefault("offensive", {}).setdefault("sqlmap", {})["enabled"] = False  # _flag gate
-        cfg.setdefault("_nuclei", {}).update({
-            "rate_limit": 300, "concurrency": 100, "bulk_size": 100,
-            "extra_args": ["-severity", "critical,high", "-timeout", "5"],
-        })
-        # Nmap'i GERÇEKTEN kapat: port-scan faz gate top-level nmap.enabled (phases:720)
-        # okur; _nmap.enabled / offensive.nmap.enabled yanlis section idi.
-        cfg.setdefault("_nmap", {})["enabled"] = False
-        cfg.setdefault("nmap", {})["enabled"] = False           # phase_port_scan gate
+        self._set_nuclei(cfg, rate_limit=300, concurrency=100, bulk_size=100,
+                         severity="critical,high")
         cfg.setdefault("_ffuf", {}).update({
             "threads": 30,
             "extra_args": ["-rate", "300", "-timeout", "5"],
         })
-        cfg.setdefault("content_discovery", {}).update({
-            "enabled": False,   # CI/CD'de crawler yok
-        })
-        cfg.setdefault("crawl", {}).update({
-            "enabled": True, "deep": False, "max_pages": 50,
-        })
-        cfg.setdefault("waf_bypass", {}).update({
-            "enabled": True, "max_variants_per_payload": 3,
-        })
+        cfg.setdefault("crawl", {})["max_pages"] = 50
+        self._set_waf(cfg, max_variants=3)
         cfg.setdefault("oast", {})["enabled"] = True
 
         _logger.info("[CICDProfile] CI/CD profili uygulandi: max 5 dk, sadece Critical/High.")
@@ -405,19 +421,17 @@ class BugBountyProfile(ScanProfile):
     Bug bounty programlari icin optimize edilmis profil.
 
     Hedef: Minimum false positive, maksimum gercek bulgu.
-      - Sadece yuksek guvenlikli tespitler raporlanir
+      - Yalniz yuksek-guvenli (evidence_policy confidence=high) Critical/High raporlanir
       - OOB/OAST her modulde aktif (blind tespitler icin)
-      - WAF bypass maksimum (program'in WAF'u olabilir)
-      - SQLMap dogrulama asama
-      - Cok sayida payload varyanti (daha az, daha iyi)
-      - Interactsh ile blind XSS/SSRF/XXE dogrulama
+      - WAF bypass guclu
+      - SQLMap dogrulama ayari (agresif degil)
     """
 
     NAME          = "bug_bounty"
     DESCRIPTION   = "Bug bounty: min false positive, OOB/OAST, WAF bypass, sadece Critical/High."
     PRIORITY_MODULES = ["ssrf", "sqli", "xss", "xxe", "auth_scanners",
                         "idor", "file_upload", "cmdi", "ssti"]
-    EXCLUDED_MODULES = ["infrastructure", "passive_recon"]
+    EXCLUDED_MODULES = ["passive_recon"]
     MIN_SEVERITY  = "high"
     ESTIMATED_MIN = 90
     TAGS          = ["bug-bounty", "low-fp", "oast", "waf-bypass"]
@@ -426,47 +440,23 @@ class BugBountyProfile(ScanProfile):
         self._mark_profile(cfg)
         self._enable_all_modules(cfg)
         self._disable_modules(cfg, self.EXCLUDED_MODULES)
-
-        self._set_fuzz(cfg, rps=8, concurrency=10, per_param=15, max_total=50_000)
         self._set_http(cfg, timeout=20, retries=3, rps=8.0)
-        self._set_filter(cfg, min_severity="high")
+        # Doğrulanmamış (düşük/orta güvenli) bulgular rapora girmez.
+        self._set_filter(cfg, min_severity="high", min_confidence="high")
 
-        cfg.setdefault("scan", {})["priority_modules"] = self.PRIORITY_MODULES
-
-        # OAST her yerde aktif — blind tespitler icin kritik
-        cfg.setdefault("oast", {}).update({
-            "enabled": True,
-            "max_injections_per_loc": 5,
-            "protocols": ["dns", "http", "smtp"],
-        })
-
-        # WAF bypass guclu
-        cfg.setdefault("waf_bypass", {}).update({
-            "enabled": True, "rotate_headers": True, "max_variants_per_payload": 8,
-            "encoding_variants": True, "case_variants": True,
-            "ml_scoring": True,
-        })
-
-        # SQLMap: dogrulama modunda (agresif degil)
+        cfg.setdefault("oast", {}).update({"enabled": True, "max_injections_per_loc": 5})
+        self._set_waf(cfg, max_variants=8)
         cfg.setdefault("_sqlmap", {}).update({
             "risk": 2, "level": 3, "threads": 5,
             "extra_args": ["--random-agent", "--batch", "--flush-session"],
         })
-
-        cfg.setdefault("_nuclei", {}).update({
-            "rate_limit": 100, "concurrency": 30, "bulk_size": 30,
-            "extra_args": ["-severity", "critical,high"],
-        })
-
-        # Confirmation mode: bulgu dogrulanmadan raporlanmaz
-        cfg.setdefault("scan", {})["confirm_findings"] = True
-        cfg.setdefault("scan", {})["min_confidence"] = "high"
+        self._set_nuclei(cfg, rate_limit=100, concurrency=30, bulk_size=30,
+                         severity="critical,high")
 
         # Rate limiting — hedefin rate limit'ini asma
         ab = cfg.setdefault("anti_blocking", {}).setdefault("http", {})
         ab["jitter_ms"] = 500
         ab["max_extra_delay_ms"] = 1000
-        ab["rotate_user_agent"] = True
 
         _logger.info("[BugBountyProfile] Bug bounty profili uygulandi.")
         return cfg
@@ -480,14 +470,8 @@ class ComplianceProfile(ScanProfile):
     """
     Uyumluluk denetimi profili: OWASP Top 10 odakli.
 
-    Desteklenen standartlar:
-      PCI-DSS v4 / HIPAA / ISO 27001:2022 / NIST SP 800-53 / GDPR
-
-    Hedef:
-      - OWASP Top 10 kategorilerinin tamamini kapsama
-      - Her bulgu icin CWE esleme
-      - Remediation rehberi ile raporlama
-      - Compliance raporu otomatik uret
+    Desteklenen standartlar: PCI-DSS v4 / HIPAA / ISO 27001:2022.
+    Rapor: OWASP eslemesi + uyumluluk raporu (reporting._pipeline / _compliance).
     """
 
     NAME          = "compliance"
@@ -516,42 +500,19 @@ class ComplianceProfile(ScanProfile):
         self._mark_profile(cfg)
         self._enable_modules(cfg, _OWASP_TOP10_MODULES)
         self._disable_modules(cfg, self.EXCLUDED_MODULES)
-
-        self._set_fuzz(cfg, rps=5, concurrency=8, per_param=10, max_total=20_000)
         self._set_http(cfg, timeout=20, retries=2, rps=5.0)
         self._set_filter(cfg, min_severity="medium")
 
         cfg.setdefault("scan", {}).update({
-            "priority_modules": self.PRIORITY_MODULES,
             "owasp_mapping": True,
-            "cwe_mapping": True,
             "generate_compliance_report": True,
             "compliance_standards": ["PCI-DSS", "HIPAA", "ISO27001"],
         })
-
-        # Compliance raporlama zenginlestirme
-        cfg.setdefault("reporting", {}).update({
-            "include_remediation": True,
-            "include_owasp_mapping": True,
-            "include_cwe": True,
-            "include_cvss": True,
-            "compliance_standards": ["PCI-DSS v4", "HIPAA", "ISO 27001:2022"],
-            "executive_summary": True,
-        })
-
-        # OWASP map'i cfg'ye ekle (raporlama icin)
+        # OWASP map'i cfg'ye ekle (reporting._compliance okur)
         cfg["_owasp_coverage"] = self.OWASP_MAP
 
-        cfg.setdefault("_nmap", {}).update({
-            "mode": "normal", "extra_args": ["-T3"],
-        })
-        cfg.setdefault("_nuclei", {}).update({
-            "rate_limit": 50, "concurrency": 20,
-            "extra_args": ["-severity", "critical,high,medium"],
-        })
-        cfg.setdefault("waf_bypass", {}).update({
-            "enabled": True, "max_variants_per_payload": 5,
-        })
+        self._set_nuclei(cfg, rate_limit=50, concurrency=20, severity="critical,high,medium")
+        self._set_waf(cfg, max_variants=5)
         cfg.setdefault("oast", {})["enabled"] = True
 
         _logger.info("[ComplianceProfile] Uyumluluk profili: OWASP Top 10 + PCI-DSS/HIPAA.")
@@ -566,7 +527,7 @@ class APIOnlyProfile(ScanProfile):
     """
     Sadece REST / GraphQL / gRPC API yuzeyini tarayan profil.
 
-    Browser-based scanner'lar, Nmap, subdomain, DNS devre disi.
+    Browser-based scanner'lar, Nmap, subdomain, icerik kesfi devre disi.
     API guvenligi: Auth, IDOR, SQLi, NoSQLi, SSRF, Mass Assignment, Rate Limit.
     """
 
@@ -574,8 +535,8 @@ class APIOnlyProfile(ScanProfile):
     DESCRIPTION   = "Yalnizca REST/GraphQL/gRPC yuzey: Auth, IDOR, SQLi, SSRF, Mass Assignment."
     PRIORITY_MODULES = ["auth_scanners", "idor", "sqli", "nosqli", "ssrf",
                         "mass_assignment", "jwt_attacks", "cors", "graphql", "race_condition"]
-    EXCLUDED_MODULES = ["nmap", "subdomain", "passive_recon", "infrastructure",
-                        "dom_xss", "csrf", "clickjacking", "hsts",
+    EXCLUDED_MODULES = ["nmap", "subdomain", "passive_recon", "content_discovery",
+                        "dom_xss", "csrf", "clickjacking",
                         "prototype_pollution", "websocket_fuzz",
                         "js_analyzer", "subdomain_takeover"]
     MIN_SEVERITY  = "medium"
@@ -586,51 +547,21 @@ class APIOnlyProfile(ScanProfile):
         self._mark_profile(cfg)
         self._enable_modules(cfg, self.PRIORITY_MODULES)
         self._disable_modules(cfg, self.EXCLUDED_MODULES)
-
-        self._set_fuzz(cfg, rps=25, concurrency=20, per_param=15, max_total=30_000)
         self._set_http(cfg, timeout=15, retries=2, rps=25.0)
         self._set_filter(cfg, min_severity="medium")
 
-        cfg.setdefault("scan", {}).update({
-            "priority_modules": self.PRIORITY_MODULES,
-            "api_mode": True,
-            "follow_openapi": True,    # OpenAPI/Swagger otomatik import
-            "follow_graphql": True,    # GraphQL schema introspection
-        })
+        # Crawler: minimal (API uçları keşif fazından gelir)
+        cfg.setdefault("crawl", {})["max_pages"] = 20
 
-        # GraphQL derin tarama
-        cfg.setdefault("graphql", {}).update({
-            "enabled": True, "deep": True,
-            "introspection": True, "mutation_fuzzing": True,
-        })
-
-        # Crawler: minimal (sadece API endpoint'leri)
-        cfg.setdefault("crawl", {}).update({
-            "enabled": True, "deep": False, "max_pages": 20,
-            "api_only": True,
-        })
-
-        # Nmap / subdomain yok
-        cfg.setdefault("nmap", {})["enabled"] = False
-        cfg.setdefault("subdomain", {})["enabled"] = False
-        cfg.setdefault("content_discovery", {})["enabled"] = False
-
-        # SQLMap: API-uyumlu
         cfg.setdefault("_sqlmap", {}).update({
             "risk": 2, "level": 3, "threads": 8,
             "extra_args": ["--random-agent", "--batch", "--data", "{}",
                            "--headers", "Content-Type: application/json"],
         })
-
-        cfg.setdefault("_nuclei", {}).update({
-            "rate_limit": 150, "concurrency": 40,
-            "extra_args": ["-severity", "critical,high,medium", "-tags", "api"],
-        })
-
+        self._set_nuclei(cfg, rate_limit=150, concurrency=40,
+                         severity="critical,high,medium", tags="api")
         cfg.setdefault("oast", {})["enabled"] = True
-        cfg.setdefault("waf_bypass", {}).update({
-            "enabled": True, "max_variants_per_payload": 5,
-        })
+        self._set_waf(cfg, max_variants=5)
 
         _logger.info("[APIOnlyProfile] API-only profili: REST/GraphQL/gRPC.")
         return cfg
@@ -651,7 +582,7 @@ class AuthenticatedProfile(ScanProfile):
     NAME          = "authenticated"
     DESCRIPTION   = "Login -> token -> tam tarama. Auth bypass, PrivEsc, IDOR odakli."
     PRIORITY_MODULES = ["auth_scanners", "idor", "mass_assignment", "jwt_attacks",
-                        "sqli", "xss", "ssrf", "csrf", "race_condition"]
+                        "sqli", "xss", "ssrf", "csrf", "race_condition", "session_scanner"]
     EXCLUDED_MODULES = ["passive_recon"]
     MIN_SEVERITY  = "medium"
     ESTIMATED_MIN = 60
@@ -661,56 +592,20 @@ class AuthenticatedProfile(ScanProfile):
         self._mark_profile(cfg)
         self._enable_all_modules(cfg)
         self._disable_modules(cfg, self.EXCLUDED_MODULES)
-
-        self._set_fuzz(cfg, rps=10, concurrency=12, per_param=15, max_total=60_000)
         self._set_http(cfg, timeout=20, retries=2, rps=10.0)
         self._set_filter(cfg, min_severity="medium")
 
-        cfg.setdefault("scan", {}).update({
-            "priority_modules": self.PRIORITY_MODULES,
-            "authenticated": True,
-            "test_privilege_escalation": True,
-            "test_horizontal_privesc": True,   # diger kullanicilarin kaynaklari
-            "test_vertical_privesc": True,     # admin yetkisi kazanma
-            "multi_role_testing": True,
-        })
-
-        # Auth akisi yapilandirmasi
         auth_cfg = cfg.setdefault("auth", {})
         if not auth_cfg.get("type"):
             auth_cfg["type"] = "form"
-            auth_cfg["_note"] = (
-                "login_url, username_field, password_field, "
-                "credentials degerlerini yapilandirin."
-            )
-
-        # Session guvenligi testleri
-        cfg.setdefault("offensive", {}).setdefault("session_scanner", {}).update({
-            "enabled": True,
-            "test_fixation": True,
-            "test_entropy": True,
-            "test_concurrent": True,
-        })
-
-        # IDOR: birden fazla rol ile test
-        cfg.setdefault("offensive", {}).setdefault("idor", {}).update({
-            "enabled": True,
-            "multi_role": True,
-            "id_range": 200,
-        })
 
         cfg.setdefault("_sqlmap", {}).update({
             "risk": 2, "level": 4, "threads": 6,
             "extra_args": ["--random-agent", "--batch", "--forms"],
         })
-        cfg.setdefault("_nuclei", {}).update({
-            "rate_limit": 80, "concurrency": 25,
-            "extra_args": ["-severity", "critical,high,medium"],
-        })
+        self._set_nuclei(cfg, rate_limit=80, concurrency=25, severity="critical,high,medium")
         cfg.setdefault("oast", {})["enabled"] = True
-        cfg.setdefault("waf_bypass", {}).update({
-            "enabled": True, "max_variants_per_payload": 6,
-        })
+        self._set_waf(cfg, max_variants=6)
 
         _logger.info("[AuthenticatedProfile] Kimlik dogrulumali tarama profili uygulandi.")
         return cfg
@@ -741,34 +636,30 @@ class CustomProfile(ScanProfile):
         return m
 
     def apply(self, cfg: dict) -> dict:
+        """YAML alanlarini YALNIZ tarayicinin okudugu yerlere yazar.
+
+        Desteklenen YAML alanlari:
+          scan.enabled_modules / scan.disabled_modules / scan.rps
+          http.timeout_seconds / http.retries
+          filter.min_severity / filter.min_confidence
+          tools.{sqlmap,nuclei,ffuf,feroxbuster}  -> _<arac> (entegrasyon profil ayari)
+          crawl.*  auth.*  oast.*  waf.max_variants_per_payload
+        """
         self._mark_profile(cfg)
+        data = self._data
 
-        # Modüller
-        scan_cfg = self._data.get("scan", {})
-        enabled_mods  = scan_cfg.get("enabled_modules", [])
-        disabled_mods = scan_cfg.get("disabled_modules", [])
-
+        scan_cfg = data.get("scan") or {}
+        enabled_mods = scan_cfg.get("enabled_modules") or []
         if enabled_mods:
             self._enable_modules(cfg, enabled_mods)
         else:
             self._enable_all_modules(cfg)
-
+        disabled_mods = scan_cfg.get("disabled_modules") or []
         if disabled_mods:
             self._disable_modules(cfg, disabled_mods)
 
-        # Fuzz
-        if "concurrency" in scan_cfg or "rps" in scan_cfg:
-            self._set_fuzz(
-                cfg,
-                rps=int(scan_cfg.get("rps", 10)),
-                concurrency=int(scan_cfg.get("concurrency", 10)),
-                per_param=int(scan_cfg.get("per_param", 15)),
-                max_total=int(scan_cfg.get("max_total_requests", 50_000)),
-            )
-
-        # HTTP
-        http_cfg = self._data.get("http", {})
-        if http_cfg:
+        http_cfg = data.get("http") or {}
+        if http_cfg or "rps" in scan_cfg:
             self._set_http(
                 cfg,
                 timeout=int(http_cfg.get("timeout_seconds", 15)),
@@ -776,40 +667,24 @@ class CustomProfile(ScanProfile):
                 rps=float(scan_cfg.get("rps", 10)),
             )
 
-        # Filtre
-        filter_cfg = self._data.get("filter", {})
+        filter_cfg = data.get("filter") or {}
         if filter_cfg.get("min_severity"):
-            self._set_filter(cfg, filter_cfg["min_severity"])
+            self._set_filter(cfg, filter_cfg["min_severity"], filter_cfg.get("min_confidence"))
 
-        # Araçlar
-        tools = self._data.get("tools", {})
-        for tool in ("sqlmap", "nuclei", "nmap", "ffuf"):
-            if tool in tools:
-                t_cfg = tools[tool]
-                if isinstance(t_cfg, dict):
-                    cfg.setdefault(f"_{tool}", {}).update(t_cfg)
+        tools = data.get("tools") or {}
+        for tool in ("sqlmap", "nuclei", "ffuf", "feroxbuster"):
+            t_cfg = tools.get(tool)
+            if isinstance(t_cfg, dict):
+                cfg.setdefault(f"_{tool}", {}).update(t_cfg)
 
-        # Auth
-        auth_cfg = self._data.get("auth", {})
-        if auth_cfg:
-            cfg.setdefault("auth", {}).update(auth_cfg)
+        for section in ("crawl", "auth", "oast"):
+            sec = data.get(section)
+            if isinstance(sec, dict) and sec:
+                cfg.setdefault(section, {}).update(sec)
 
-        # WAF bypass
-        waf_cfg = self._data.get("waf_bypass", {})
-        if waf_cfg:
-            cfg.setdefault("waf_bypass", {}).update(waf_cfg)
-
-        # OAST
-        oast_cfg = self._data.get("oast", {})
-        if oast_cfg:
-            cfg.setdefault("oast", {}).update(oast_cfg)
-
-        # Scan ayarlari
-        scan_opts = {k: v for k, v in scan_cfg.items()
-                     if k not in ("enabled_modules", "disabled_modules", "priority_modules",
-                                  "rps", "concurrency", "per_param", "max_total_requests")}
-        if scan_opts:
-            cfg.setdefault("scan", {}).update(scan_opts)
+        waf_variants = (data.get("waf") or {}).get("max_variants_per_payload")
+        if waf_variants:
+            self._set_waf(cfg, max_variants=int(waf_variants))
 
         _logger.info(f"[CustomProfile] '{self.NAME}' profili uygulandi.")
         return cfg
@@ -823,11 +698,12 @@ class ProfileLoader:
     """
     YAML profil dosyalarini yukler ve CustomProfile ornekleri doner.
 
-    Arama yollari (oncelik sirasiyla):
-      1. websecure/config/profiles/*.yml
-      2. ~/.websecure/profiles/*.yml
-      3. WEBSECURE_PROFILE_DIR ortam degiskeni
-      4. extra_dirs constructor parametresi
+    Kullanicinin kendi profilleri; arama yollari (sirasiyla):
+      1. ~/.websecure/profiles/*.yml
+      2. WEBSECURE_PROFILE_DIR ortam degiskeni
+      3. extra_dirs constructor parametresi
+    Yerlesik profiller (aggressive, stealth, cicd, bug_bounty, compliance, api_only,
+    authenticated) siniftir; ayni profile_id'li YAML onlari bilincli olarak ezer.
     """
 
     # Zorunlu YAML alanlari
@@ -880,7 +756,6 @@ class ProfileLoader:
 
     def _find_profile_files(self):
         search_dirs: List[Path] = [
-            Path(__file__).parent.parent / "config" / "profiles",
             Path.home() / ".websecure" / "profiles",
         ]
         env_dir = os.environ.get("WEBSECURE_PROFILE_DIR")
@@ -922,8 +797,6 @@ class ProfileValidator:
         scan = data.get("scan", {})
         if "rps" in scan and not isinstance(scan["rps"], (int, float)):
             warnings.append("scan.rps sayisal olmali.")
-        if "concurrency" in scan and not isinstance(scan["concurrency"], int):
-            warnings.append("scan.concurrency tam sayi olmali.")
 
         filt = data.get("filter", {})
         if filt.get("min_severity") and filt["min_severity"] not in cls.VALID_SEVERITIES:

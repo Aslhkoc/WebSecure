@@ -356,7 +356,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="WebSecure hedef seçimi")
     p.add_argument("--version", "-V", action="version", version=f"WebSecure {__version__}")
     p.add_argument("--waf", action="store_true", help="WAF bypass modunu etkinleştir")
-    p.add_argument("--fuzz-ml", action="store_true", help="Heuristik tabanlı anomali tespiti")
     p.add_argument("--target", "-t", help="Hedef domain veya URL")
     p.add_argument("--attack", action="store_true", help="Offensive D-fazını etkinleştir (güvenli mod)")
     p.add_argument("--attack-unsafe", action="store_true",
@@ -459,9 +458,12 @@ def _startup_phase(cfg: dict) -> None:
     is_wizard = "--wizard" in sys.argv
     if is_wizard:
         try:
-            from websecure.cli.wizard import run_wizard  # noqa: PLC0415
-            if not run_wizard():
+            from websecure.cli.wizard import deep_merge, run_wizard  # noqa: PLC0415
+            _answers = run_wizard()
+            if not _answers:
                 sys.exit(0)
+            # Kaydedilen cevaplar bu çalışmada da geçerli olsun (cfg yerinde güncellenir).
+            cfg.update(deep_merge(cfg, _answers))
         except ImportError:
             print("[!] Wizard module not found.")
             sys.exit(1)
@@ -474,8 +476,6 @@ def _startup_phase(cfg: dict) -> None:
         if tool_choices.get("sqlmap"):
             tm.prepare_sqlmap()
         if "ffuf" in tool_choices:
-            if cfg.get("content_discovery"):
-                cfg["content_discovery"]["enabled"] = tool_choices["ffuf"]
             cfg.setdefault("offensive", {}).setdefault("ffuf", {})["enabled"] = tool_choices["ffuf"]
         if "feroxbuster" in tool_choices:
             cfg.setdefault("offensive", {}).setdefault("feroxbuster", {})["enabled"] = tool_choices["feroxbuster"]
@@ -525,8 +525,6 @@ def _apply_cli_args(cfg: dict, args) -> None:
             oast["http_base"] = args.oast_url
 
     # Misc flags
-    if args.fuzz_ml:
-        cfg.setdefault("fuzz", {}).setdefault("heuristics", {})["enabled"] = True
     if args.waf:
         cfg.setdefault("waf", {})["enabled"] = True
 
@@ -618,9 +616,8 @@ def _select_profile(cfg: dict, args) -> tuple[str, dict]:
         if profile not in ("aggressive", "deep"):
             print(f"[WARN] Saldırı modu seçildi ancak profil ‘{profile}’. ‘AGGRESSIVE’ olarak zorlanıyor.")
         profile = "aggressive"
-        # noinspection PyProtectedMember
-        from websecure.core.scan_profile import _apply_aggressive_profile  # noqa: PLC0415
-        cfg = _apply_aggressive_profile(cfg)
+        from websecure.core.scan_profile import apply_profile_by_name  # noqa: PLC0415
+        cfg = apply_profile_by_name("aggressive", cfg)
         cfg = apply_active_profile(cfg)
 
     return profile, cfg
