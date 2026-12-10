@@ -157,13 +157,8 @@ def _setup_session_from_config(config: dict):
 
     s = ensure_session(cfg)
 
-    # User-Agent
-    _default_uas = [
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
-    ]
+    # User-Agent — TEK KAYNAK: core.identity_profiles (güncel havuz)
+    from websecure.core.identity_profiles import USER_AGENTS as _default_uas
     ua_cfg = _pick_from_config(cfg, "user_agent", "")
     ua = ua_cfg if isinstance(ua_cfg, str) and ua_cfg.strip() and "WebSec" not in ua_cfg else random.choice(_default_uas)
     s.headers.update({"User-Agent": ua})

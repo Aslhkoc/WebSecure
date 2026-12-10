@@ -251,41 +251,25 @@ def _alpn_prefs(cfg: Mapping[str, Any] | None) -> tuple[bool, bool]:
 
 
 def _impersonation_headers(profile: str) -> dict:
-    p = str(profile or "chrome_122").lower()
-    if p.startswith("chrome"):
-        return {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/122.0.0.0 Safari/537.36"
-            ),
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Sec-Ch-Ua": '"Chromium";v="122", "Not(A:Brand";v="24"',
-            "Sec-Ch-Ua-Mobile": "?0",
-            "Sec-Ch-Ua-Platform": '"Windows"',
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-User": "?1",
-            "Sec-Fetch-Dest": "document",
-            "Upgrade-Insecure-Requests": "1",
-        }
-    if p.startswith("firefox"):
-        return {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Upgrade-Insecure-Requests": "1",
-        }
+    """Profil adına karşılık gelen, UA ile TUTARLI tam başlık seti.
+
+    TEK KAYNAK: core.identity_profiles. Profil bir kimlik adıyla eşleşirse o
+    kimliğin başlıkları; aile adıyla (chrome/firefox/safari) eşleşirse o aileden
+    güncel bir kimlik; hiçbiri değilse rastgele güncel bir kimlik kullanılır.
+    """
+    from websecure.core.identity_profiles import (
+        identity_by_name,
+        random_identity,
+        BROWSER_IDENTITIES,
+    )
     import random as _r
-    _fallback_uas = [
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    ]
-    return {"User-Agent": _r.choice(_fallback_uas)}
+
+    p = str(profile or "").lower()
+    ident = identity_by_name(p)
+    if ident is None:
+        fam = [bi for bi in BROWSER_IDENTITIES if bi.cffi_profile.startswith(p[:6])] if p else []
+        ident = _r.choice(fam) if fam else random_identity(mobile=False)
+    return ident.as_headers()
 
 
 def note_http_response(status: int, rt_ms: int) -> None:

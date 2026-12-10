@@ -10,7 +10,7 @@
       "max": 12,
       "low_ms": 300,
       "high_ms": 1500,
-      "error_rate": 0.20,
+      "error_rate": 0.2,
       "max_wait_s": 120.0
     }
   },
@@ -52,7 +52,10 @@
     "_no_timeout_comment": "TAM GUC modu: true iken faz-watchdog skip, 90dk global deadline ve TUM harici arac (nmap/ffuf/nuclei/katana/sqlmap/amass/dalfox...) subprocess timeout'lari devre disi kalir — hicbir tarama 'timeout/skipped' ile atlanmaz. Tek durdurma yolu Ctrl+C. Hizli/CI taramasi icin false yapin.",
     "no_timeout": true,
     "_tor_timeout_floor_comment": "Tor/SOCKS aktifken her HTTP istegine uygulanan minimum (connect, read) saniye. Onion gecikmesi 4-5s timeout'u patlatip circuit breaker'i acmasin diye.",
-    "tor_timeout_floor": [20, 45],
+    "tor_timeout_floor": [
+      20,
+      45
+    ],
     "wordlists": {
       "root": "./websecure/wordlists"
     },
@@ -516,7 +519,7 @@
     },
     "impersonation": {
       "enabled": true,
-      "profile": "chrome_120",
+      "profile": "chrome_146_win",
       "mode": "curl",
       "bin_map": {
         "chrome_120": "./tools/curl/bin/curl.exe",
@@ -526,7 +529,16 @@
         "chrome_124": "./tools/curl/bin/curl.exe",
         "firefox_115": "./tools/curl/bin/curl.exe",
         "firefox_120": "./tools/curl/bin/curl.exe",
-        "firefox_128": "./tools/curl/bin/curl.exe"
+        "firefox_128": "./tools/curl/bin/curl.exe",
+        "chrome_146_win": "./tools/curl/bin/curl.exe",
+        "chrome_145_win": "./tools/curl/bin/curl.exe",
+        "chrome_146_mac": "./tools/curl/bin/curl.exe",
+        "chrome_145_linux": "./tools/curl/bin/curl.exe",
+        "edge_146_win": "./tools/curl/bin/curl.exe",
+        "firefox_147_win": "./tools/curl/bin/curl.exe",
+        "firefox_144_linux": "./tools/curl/bin/curl.exe",
+        "safari_26_mac": "./tools/curl/bin/curl.exe",
+        "tor_browser": "./tools/curl/bin/curl.exe"
       }
     }
   },

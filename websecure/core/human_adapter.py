@@ -124,123 +124,27 @@ class BrowserProfile:
         }
 
 
-# Pre-defined realistic browser fingerprints
-BROWSER_PROFILES: List[BrowserProfile] = [
-    BrowserProfile(
-        name="Chrome 120 Windows",
-        user_agent=(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/120.0.0.0 Safari/537.36"
-        ),
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-        accept_language="en-US,en;q=0.9",
-        accept_encoding="gzip, deflate, br",
-        sec_ch_ua='"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
-        sec_ch_ua_mobile="?0",
-        sec_ch_ua_platform='"Windows"',
-    ),
-    BrowserProfile(
-        name="Chrome 120 Mac",
-        user_agent=(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/120.0.0.0 Safari/537.36"
-        ),
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-        accept_language="en-US,en;q=0.9",
-        accept_encoding="gzip, deflate, br",
-        sec_ch_ua='"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
-        sec_ch_ua_mobile="?0",
-        sec_ch_ua_platform='"macOS"',
-    ),
-    BrowserProfile(
-        name="Firefox 121 Linux",
-        user_agent=(
-            "Mozilla/5.0 (X11; Linux x86_64; rv:121.0) "
-            "Gecko/20100101 Firefox/121.0"
-        ),
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        accept_language="en-US,en;q=0.5",
-        accept_encoding="gzip, deflate, br",
-        sec_ch_ua="",
-        sec_ch_ua_mobile="?0",
-        sec_ch_ua_platform='"Linux"',
-        sec_fetch_dest="document",
-        sec_fetch_mode="navigate",
-        sec_fetch_site="none",
-        sec_fetch_user="?1",
-    ),
-    BrowserProfile(
-        name="Safari 17 Mac",
-        user_agent=(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_2_1) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) "
-            "Version/17.2 Safari/605.1.15"
-        ),
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        accept_language="en-US,en;q=0.9",
-        accept_encoding="gzip, deflate, br",
-        sec_ch_ua="",
-        sec_ch_ua_mobile="?0",
-        sec_ch_ua_platform='"macOS"',
-    ),
-    BrowserProfile(
-        name="Edge 120 Windows",
-        user_agent=(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0"
-        ),
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
-        accept_language="en-US,en;q=0.9",
-        accept_encoding="gzip, deflate, br",
-        sec_ch_ua='"Not_A Brand";v="8", "Chromium";v="120", "Microsoft Edge";v="120"',
-        sec_ch_ua_mobile="?0",
-        sec_ch_ua_platform='"Windows"',
-    ),
-    BrowserProfile(
-        name="Chrome 119 Android",
-        user_agent=(
-            "Mozilla/5.0 (Linux; Android 10; K) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/119.0.0.0 Mobile Safari/537.36"
-        ),
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-        accept_language="en-US,en;q=0.9",
-        accept_encoding="gzip, deflate, br",
-        sec_ch_ua='"Google Chrome";v="119", "Chromium";v="119", "Not?A_Brand";v="24"',
-        sec_ch_ua_mobile="?1",
-        sec_ch_ua_platform='"Android"',
-    ),
-    BrowserProfile(
-        name="Firefox 121 Windows",
-        user_agent=(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) "
-            "Gecko/20100101 Firefox/121.0"
-        ),
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        accept_language="en-US,en;q=0.5",
-        accept_encoding="gzip, deflate, br",
-        sec_ch_ua="",
-        sec_ch_ua_mobile="?0",
-        sec_ch_ua_platform='"Windows"',
-    ),
-    BrowserProfile(
-        name="Chrome Mobile iOS",
-        user_agent=(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) "
-            "AppleWebKit/605.1.15 (KHTML, like Gecko) "
-            "CriOS/120.0.6099.119 Mobile/15E148 Safari/604.1"
-        ),
-        accept="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        accept_language="en-US,en;q=0.9",
-        accept_encoding="gzip, deflate, br",
-        sec_ch_ua='"Chromium";v="120", "Not?A_Brand";v="24"',
-        sec_ch_ua_mobile="?1",
-        sec_ch_ua_platform='"iOS"',
-    ),
-]
+# Pre-defined realistic browser fingerprints — TEK KAYNAK: core.identity_profiles.
+# Eskiden burada 2023 sürümlü (Chrome 120 / Firefox 121) elle yazılmış bir liste
+# vardı; kaldırılıp güncel merkezi havuzdan türetildi (TLS katmanıyla tutarlı).
+def _build_browser_profiles() -> List[BrowserProfile]:
+    from websecure.core.identity_profiles import BROWSER_IDENTITIES as _IDS
+    out: List[BrowserProfile] = []
+    for _id in _IDS:
+        out.append(BrowserProfile(
+            name=_id.name,
+            user_agent=_id.user_agent,
+            accept=_id.accept,
+            accept_language=_id.accept_language,
+            accept_encoding=_id.accept_encoding,
+            sec_ch_ua=_id.sec_ch_ua,
+            sec_ch_ua_mobile=("?1" if _id.mobile else "?0"),
+            sec_ch_ua_platform=_id.platform,
+        ))
+    return out
+
+
+BROWSER_PROFILES: List[BrowserProfile] = _build_browser_profiles()
 
 
 # ---------------------------------------------------------------------------

@@ -36,33 +36,17 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Profil Haritası  (websecure profil adı -> curl_cffi impersonate değeri)
 # ---------------------------------------------------------------------------
-CFFI_PROFILE_MAP: Dict[str, str] = {
-    # Chrome
-    "chrome_120":  "chrome120",
-    "chrome_122":  "chrome122",
-    "chrome_124":  "chrome124",
-    "chrome_131":  "chrome131",
-    # Firefox
-    "firefox_115": "firefox115",
-    "firefox_120": "ff120",
-    "firefox_133": "firefox133",
-    # Safari macOS
-    "safari_17":   "safari17_0",
-    "safari_18":   "safari18_0",
-    # Safari iOS
-    "safari_ios":  "safari_ios17_2",
-    "safari_ios18":"safari_ios18_1_1",
-    # Edge
-    "edge_122":    "edge122",
-    "edge_131":    "edge131",
-}
+# TEK KAYNAK: core.identity_profiles — profil adı/takma adı güncel curl_cffi
+# impersonate değerine eşler. Eski elle-yazılı harita kaldırıldı (chrome124'te
+# tıkanmış, kurulu curl_cffi'nin desteklediği chrome146/firefox147/safari260/tor145
+# gibi güncel profilleri kaçırıyordu + UA katmanıyla tutarsızdı).
+from websecure.core.identity_profiles import CFFI_PROFILE_MAP as _CFFI_PROFILE_MAP
+from websecure.core.identity_profiles import DEFAULT_CFFI_PROFILE as _DEFAULT_CFFI_PROFILE
+from websecure.core.identity_profiles import cffi_profile_for as _resolve_profile
 
-DEFAULT_PROFILE = "chrome124"
-
-
-def _resolve_profile(profile: str) -> str:
-    """İç profil adını curl_cffi impersonate string'ine çevirir."""
-    return CFFI_PROFILE_MAP.get(profile, profile or DEFAULT_PROFILE)
+# waf_bypass/__init__ bu iki adı buradan re-export eder — tek kaynağa köprü.
+CFFI_PROFILE_MAP = _CFFI_PROFILE_MAP
+DEFAULT_PROFILE = _DEFAULT_CFFI_PROFILE
 
 
 # ---------------------------------------------------------------------------

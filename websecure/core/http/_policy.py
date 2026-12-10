@@ -305,56 +305,15 @@ def install_http_phase_policies(cfg: dict) -> None:
 # yalnızca yoksa/"python-requests" ise döndürdüğünden, "Mozilla/5.0" sessizce
 # kalıp gerçek rotasyonu da etkisiz bırakıyordu. Artık fallback'te de gerçek,
 # rotasyonlu tarayıcı kimlikleri kullanılır.
-_FALLBACK_UA_POOL = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-]
+# TEK KAYNAK: core.identity_profiles — güncel, TLS katmanıyla tutarlı havuz.
+from websecure.core.identity_profiles import USER_AGENTS as _FALLBACK_UA_POOL
 # Gerçek tarayıcıların gönderdiği tam Accept başlığı (Chrome/Firefox tarzı).
 _FALLBACK_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
 _FALLBACK_ACCEPT_LANG = "en-US,en;q=0.9"
 
-def _client_hints_for_ua(ua: str) -> Dict[str, str]:
-    """UA string'ine TUTARLI sec-ch-ua client-hint başlıkları üretir.
-
-    Modern Chromium tarayıcıları (Chrome/Edge) bu başlıkları gönderir; Firefox/
-    Safari göndermez (boş döner). UA "Chrome/124" derken client-hints'in farklı
-    bir sürüm/platform söylemesi WAF'lar için bot sinyalidir — bu yüzden ikisini
-    aynı UA'dan türetip tutarlı tutuyoruz.
-    """
-    import re as _re
-    hints: Dict[str, str] = {}
-    if "Windows" in ua:
-        platform = '"Windows"'
-    elif "Macintosh" in ua or "Mac OS X" in ua:
-        platform = '"macOS"'
-    elif "Android" in ua:
-        platform = '"Android"'
-    elif "iPhone" in ua or "iPad" in ua:
-        platform = '"iOS"'
-    elif "Linux" in ua:
-        platform = '"Linux"'
-    else:
-        platform = '"Unknown"'
-    mobile = "?1" if any(s in ua for s in ("Mobile", "Android", "iPhone")) else "?0"
-
-    if "Edg/" in ua:
-        me = _re.search(r"Edg/(\d+)", ua)
-        v = me.group(1) if me else "124"
-        hints["sec-ch-ua"] = f'"Chromium";v="{v}", "Microsoft Edge";v="{v}", "Not.A/Brand";v="99"'
-        hints["sec-ch-ua-mobile"] = mobile
-        hints["sec-ch-ua-platform"] = platform
-    else:
-        mc = _re.search(r"Chrome/(\d+)", ua)
-        if mc and "Firefox" not in ua and "OPR/" not in ua:
-            v = mc.group(1)
-            hints["sec-ch-ua"] = f'"Chromium";v="{v}", "Google Chrome";v="{v}", "Not.A/Brand";v="99"'
-            hints["sec-ch-ua-mobile"] = mobile
-            hints["sec-ch-ua-platform"] = platform
-    return hints
+# UA → sec-ch-ua türetimi TEK KAYNAK: core.identity_profiles.client_hints_for_ua
+# (ikiz implementasyon kaldırıldı; modern "Not?A_Brand" formatı orada).
+from websecure.core.identity_profiles import client_hints_for_ua as _client_hints_for_ua
 
 def _choose_identity_for_phase(phase: str) -> Dict[str, str]:
     ua_pool = _IDENTITY_POOLS["user_agents"] or _FALLBACK_UA_POOL

@@ -443,7 +443,7 @@ class HttpClient:
                 _imp = (self.cfg.get("privacy", {}).get("impersonation", {}) or {}) if isinstance(self.cfg, dict) else {}
                 _proxy = self._proxy_pool.next() if self._proxy_pool.enabled else None
                 _cffi = make_cffi_driver(
-                    profile=str(_imp.get("profile", "chrome_124")),
+                    profile=str(_imp.get("profile", "chrome_146_win")),
                     proxy_url=_proxy,
                     verify=self.verify,
                     timeout_connect=self._timeout_pair[0],
@@ -583,7 +583,7 @@ class HttpClient:
             ident = current_identity(self.cfg) if self.cfg else {}
             proxy_url = ident.get("proxy_url") or self._proxy_pool.next(url)
             hdrs = dict(kw.get("headers") or {})
-            hdrs.update(_impersonation_headers(str(imp_cfg.get("profile", "chrome_120"))))
+            hdrs.update(_impersonation_headers(str(imp_cfg.get("profile", "chrome_146_win"))))
             use_h2, use_h1 = _alpn_prefs(self.cfg)
             resp = _request_via_curl(
                 method,
@@ -593,11 +593,11 @@ class HttpClient:
                 json_body=kw.get("json"),
                 proxy_url=proxy_url,
                 timeout=int(self._timeout_pair[0]),
-                profile=str(imp_cfg.get("profile", "chrome_120")),
+                profile=str(imp_cfg.get("profile", "chrome_146_win")),
                 alpn_prefs=(use_h2, use_h1),
                 tls_min=str((((self.cfg.get("anti_blocking") or {}).get("tls") or {}).get("min_version", "")) or None),
                 ciphers=str((((self.cfg.get("anti_blocking") or {}).get("tls") or {}).get("ciphers", "")) or None),
-                bin_name=_bin_map_from_cfg(self.cfg, str(imp_cfg.get("profile", "chrome_120"))),
+                bin_name=_bin_map_from_cfg(self.cfg, str(imp_cfg.get("profile", "chrome_146_win"))),
             )
             counters_inc("http_requests", 1)
             counters_add_bytes(len(getattr(resp, "content", b"") or b""))

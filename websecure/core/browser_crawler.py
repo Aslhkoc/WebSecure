@@ -215,13 +215,13 @@ _ACCEPT_LANGUAGES = [
     "fr-FR,fr;q=0.9,en;q=0.8",
 ]
 
+# TEK KAYNAK: core.identity_profiles — ama Playwright motoru Chromium olduğundan
+# yalnız Chrome/Edge masaüstü UA'ları (Firefox/Safari UA = motor uyuşmazlığı).
+from websecure.core.identity_profiles import USER_AGENTS as _ALL_UAS
 _USER_AGENTS = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0",
-]
+    u for u in _ALL_UAS
+    if "Chrome/" in u and "Firefox" not in u and "Mobile" not in u
+] or _ALL_UAS
 
 
 def _random_browser_fingerprint() -> Dict[str, Any]:
