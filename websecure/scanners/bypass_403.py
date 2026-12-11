@@ -60,28 +60,93 @@ def _body_length_diff_pct(a: Optional[str], b: Optional[str]) -> float:
     return abs(la - lb) / mx
 
 
-def _is_served_status(status: int) -> bool:
-    """True only when a *blocked* (401/403) path's variant was actually SERVED.
-
-    FALSE-POSITIVE FIX (2026-06-23): a 403/401-blocked resource is only
-    "bypassed" when the variant returns a 2xx success or a 3xx redirect — i.e.
-    the resource was actually reached. Any other status (405 Method Not Allowed,
-    429 throttle, 400/404/410, every 5xx) is just a *different* form of
-    rejection, NOT access to the protected resource. Treating a 403→405 (or
-    403→429/5xx) transition as a "bypass" produced a flood of phantom High
-    findings on WAF-fronted sites (atlassian.com: 21 sahte 403-Bypass — hepsi
-    probe_status=405). The VerbTampering path already excluded 405; this unifies
-    that correct gate across Path-Normalisation and Encoding-Variant probes too.
-    """
-    try:
-        return 200 <= int(status) < 400
-    except (TypeError, ValueError):
-        return False
-
-
 def _join_url(base: str, path: str) -> str:
     """Join base URL and path segment safely."""
     return base.rstrip("/") + "/" + path.lstrip("/")
+
+
+def _location_path(resp: Any) -> str:
+    """Path of a 3xx Location header (lower-case, no trailing slash), '' if none."""
+    loc = ""
+    try:
+        loc = str((getattr(resp, "headers", None) or {}).get("Location", "") or "")
+    except Exception:
+        return ""
+    if not loc:
+        return ""
+    return (urllib.parse.urlparse(loc).path or "/").rstrip("/").lower() or "/"
+
+
+_AUTH_REDIRECT_HINTS = ("/login", "/auth", "/sign", "/error",
+                        "/403", "/401", "/forbidden", "/access-denied")
+
+
+def _is_access_response(resp: Any, path: str) -> bool:
+    """Does this probe response actually REACH the blocked resource?
+
+    2xx = served. 405/429/400/404/5xx are just *different* rejections, never
+    access (atlassian 2026-06-23: 21 sahte bypass, hepsi 405). A 301/302 counts only when it does not bounce to an auth/error
+    page and does not just normalise back to the blocked path itself (e.g. Next.js
+    ``/admin/`` -> 308/301 ``/admin``): a redirect to the resource that is still
+    forbidden is not access.
+    """
+    try:
+        status = int(getattr(resp, "status_code", 0) or 0)
+    except (TypeError, ValueError):
+        return False
+    if 200 <= status < 300:
+        return True
+    if status in (301, 302):
+        loc = _location_path(resp)
+        if any(h in loc for h in _AUTH_REDIRECT_HINTS):
+            return False
+        return loc != ((path.rstrip("/").lower()) or "/")
+    return False
+
+
+def _still_blocked(session: Any, target: str, path: str) -> bool:
+    """Re-request the ORIGINAL path right now: is it still 401/403?
+
+    FALSE-POSITIVE FIX (2026-12-11, circlecoffee Tor): on a WAF-fronted site the
+    "blocked" baseline was an IP/Tor-exit BAN (the homepage itself returned 403),
+    not an ACL on /admin. When the ban lifted or Tor rotated the exit, the next
+    variant answered 200 and was reported as a Critical "Confirmed" bypass — even
+    for the variant ``/admin`` itself. A bypass is only real while the plain path
+    is STILL forbidden at the same moment. Errors count as "not proven blocked".
+    """
+    try:
+        r = session.get(_join_url(target, path.lstrip("/")), timeout=7,
+                        verify=False, allow_redirects=False)
+        return int(r.status_code) in _BLOCKED_STATUSES
+    except Exception as exc:
+        logger.debug("[bypass_403] re-check %s failed: %r", path, exc)
+        return False
+
+
+def _bypass_holds(session: Any, target: str, path: str, resp: Any) -> bool:
+    """Single confirmation gate shared by every bypass technique."""
+    return _is_access_response(resp, path) and _still_blocked(session, target, path)
+
+
+def _blanket_block_status(session: Any, target: str) -> Optional[int]:
+    """401/403 status if the block is NOT path-specific, else None.
+
+    When the site root or a random, certainly-nonexistent path is also 401/403,
+    the 403 on /admin is a WAF/IP ban or a catch-all deny — there is no per-path
+    access control to bypass, and every later 200 would only mirror the ban
+    lifting. Probing 18 paths x 7 techniques against such a wall is also what
+    burned the whole phase budget (48 min "süre doldu") under a Tor ban.
+    """
+    import uuid
+    for probe in ("", f"wsc-{uuid.uuid4().hex[:10]}"):
+        try:
+            r = session.get(_join_url(target, probe), timeout=7,
+                            verify=False, allow_redirects=False)
+            if int(r.status_code) in _BLOCKED_STATUSES:
+                return int(r.status_code)
+        except Exception as exc:
+            logger.debug("[bypass_403] blanket probe %r failed: %r", probe, exc)
+    return None
 
 
 def _path_variants(path: str) -> List[str]:
@@ -187,13 +252,7 @@ class PathNormalizationBypass(BaseScanner):
                     status = resp.status_code
                     body = resp.text
 
-                    if status in (200, 301, 302):
-                        if status in (301, 302):
-                            location = resp.headers.get("Location", "").lower()
-                            _auth_paths = ("/login", "/auth", "/sign", "/error",
-                                           "/403", "/401", "/forbidden", "/access-denied")
-                            if any(p in location for p in _auth_paths):
-                                continue  # redirect to auth page — not a bypass
+                    if _bypass_holds(self.session, target, path, resp):
                         finding = {
                             "vuln_type": "403 Bypass — Path Normalisation (Confirmed)",
                             "url": url,
@@ -211,7 +270,9 @@ class PathNormalizationBypass(BaseScanner):
                         }
                         results.append(finding)
                         self.report_finding(**finding)
-                    elif _is_served_status(status) and _body_length_diff_pct(baseline_body, body) > 0.20:
+                    elif (200 <= status < 300
+                          and _body_length_diff_pct(baseline_body, body) > 0.20
+                          and _still_blocked(self.session, target, path)):
                         finding = {
                             "vuln_type": "403 Bypass — Path Normalisation (Potential)",
                             "url": url,
@@ -338,7 +399,9 @@ class HeaderInjectionBypass(BaseScanner):
                         timeout=7, verify=False, allow_redirects=False,
                     )
                     status = resp.status_code
-                    if status in (200, 301, 302):
+                    if is_path_header and not self._differs_from_root(root_url, resp):
+                        continue  # header ignored → plain homepage, not the blocked path
+                    if _bypass_holds(self.session, target, path, resp):
                         finding = {
                             "vuln_type": "403 Bypass — Header Injection (Confirmed)",
                             "url": full_url,
@@ -360,6 +423,22 @@ class HeaderInjectionBypass(BaseScanner):
                 except Exception as exc:
                     logger.debug("[bypass_headers] %s headers=%s: %s", path, list(headers.keys()), exc)
         return results
+
+    def _differs_from_root(self, root_url: str, resp: Any) -> bool:
+        """X-Original-URL/X-Rewrite-URL style headers are sent to ``/``. When the
+        server ignores them, the answer is simply the homepage (200) — that is not
+        the blocked resource. Require a materially different body from plain ``/``."""
+        cache = self.__dict__.setdefault("_root_body_cache", {})
+        if root_url not in cache:
+            try:
+                cache[root_url] = self.session.get(root_url, timeout=7, verify=False,
+                                                   allow_redirects=False).text or ""
+            except Exception:
+                cache[root_url] = None
+        root_body = cache[root_url]
+        if root_body is None:
+            return False
+        return _body_length_diff_pct(root_body, getattr(resp, "text", "") or "") > 0.20
 
     def _discover_blocked(self, target: str) -> List[Tuple[str, int]]:
         blocked: List[Tuple[str, int]] = []
@@ -432,7 +511,7 @@ class VerbTamperingBypass(BaseScanner):
                     # HEAD 200 on a 403 GET is particularly interesting.
                     # Only a SERVED (2xx/3xx) response is a real verb-tampering
                     # bypass — 405/429/5xx are different rejections, not access.
-                    is_interesting = _is_served_status(status)
+                    is_interesting = _bypass_holds(self.session, target, path, resp)
                     if is_interesting:
                         note = ""
                         if method == "HEAD" and status == 200:
@@ -496,7 +575,7 @@ class EncodingBypass(BaseScanner):
                 try:
                     resp = self.session.get(url, timeout=7, verify=False, allow_redirects=False)
                     status = resp.status_code
-                    if _is_served_status(status):
+                    if _bypass_holds(self.session, target, path, resp):
                         finding = {
                             "vuln_type": "403 Bypass — Encoding Variant",
                             "url": url,
@@ -613,7 +692,7 @@ class APIVersionBypass(BaseScanner):
                 try:
                     resp = self.session.get(url, timeout=7, verify=False, allow_redirects=False)
                     status = resp.status_code
-                    if status in (200, 301, 302):
+                    if _bypass_holds(self.session, target, path, resp):
                         finding = {
                             "vuln_type": "403 Bypass — API Version / Path Variant (Confirmed)",
                             "url": url,
@@ -727,7 +806,7 @@ class ContentTypeBypass(BaseScanner):
                         allow_redirects=False,
                     )
                     status = resp.status_code
-                    if status in (200, 301, 302):
+                    if _bypass_holds(self.session, target, path, resp):
                         finding = {
                             "vuln_type": "403 Bypass — Content-Type Switching (Confirmed)",
                             "url": url,
@@ -814,7 +893,7 @@ class AcceptHeaderBypass(BaseScanner):
                         allow_redirects=False,
                     )
                     status = resp.status_code
-                    if status in (200, 301, 302):
+                    if _bypass_holds(self.session, target, path, resp):
                         finding = {
                             "vuln_type": "403 Bypass — Accept Header Variation (Confirmed)",
                             "url": url,
@@ -884,6 +963,20 @@ class FourOhThreeScanner(BaseScanner):
 
         if not blocked_paths:
             logger.debug("[bypass_403] No blocked paths found on %s", target)
+            return all_results
+
+        # Step 1b: the block must be PATH-SPECIFIC (see _blanket_block_status).
+        blanket = _blanket_block_status(self.session, target)
+        if blanket is not None:
+            logger.info("[bypass_403] Root/random path also returns %d — blanket WAF/IP "
+                        "block, not a per-path ACL; bypass tests skipped.", blanket)
+            try:
+                from websecure.core.reporting import add_result
+                add_result("meta", {"stage": "bypass_403",
+                                    "status": f"skipped:blanket-block-{blanket}",
+                                    "blocked_paths": len(blocked_paths)})
+            except Exception as exc:
+                logger.debug("[bypass_403] meta record failed: %r", exc)
             return all_results
 
         logger.debug("[bypass_403] Found %d blocked path(s), running bypass modules.", len(blocked_paths))

@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin
 
 from websecure.scanners.base import BaseScanner
@@ -107,6 +107,21 @@ def _build_url(base: str, path: str) -> str:
     return urljoin(base.rstrip("/") + "/", path.lstrip("/"))
 
 
+def _is_served_page(scanner: Any, resp: Any) -> bool:
+    """A real, SERVED page (2xx) that exists (soft-404/catch-all aware).
+
+    Framing a 401/403 block page, a 5xx or a WAF ban page exposes nothing: it
+    is not the protected content. On a Tor-banned run /admin answered 403 and
+    still produced three High clickjacking findings (circlecoffee 2026-12-11).
+    """
+    try:
+        if not 200 <= int(getattr(resp, "status_code", 0) or 0) < 300:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return scanner.path_exists(resp)
+
+
 def _is_high_risk(path: str) -> bool:
     return any(path.rstrip("/").startswith(p) for p in _HIGH_RISK_PATHS)
 
@@ -190,7 +205,7 @@ class FrameOptionsAnalyzer(BaseScanner):
                 continue
 
             # Skip 404 / 410 — path doesn't exist
-            if not self.path_exists(resp):  # soft-404 baseline: catch-all hedefte hayalet-sayfa FP'sini önler
+            if not _is_served_page(self, resp):  # 2xx + soft-404 baseline
                 continue
 
             xfo = _get_xfo(resp)
@@ -228,7 +243,10 @@ class FrameOptionsAnalyzer(BaseScanner):
             }
 
         if xfo is None:
-            sev = "High" if high_risk else "Medium"
+            # Başlık yokluğu tek başına Medium'dur (CVSS ~4.3-6.1); yol adının
+            # "admin" olması gösterilmiş hassas eylem DEĞİL. Hassas POST formu /
+            # çift-tık yüzeyi olan sayfalar ayrı prober'larda yükseltilir.
+            sev = "Medium" if high_risk else "Low"
             return {
                 "vuln_type": "Missing X-Frame-Options Header",
                 "url": url,
@@ -327,7 +345,7 @@ class CSPFrameAncestorsAnalyzer(BaseScanner):
                 logger.debug("[CSPFrameAncestors] %s fetch failed: %r", url, exc)
                 continue
 
-            if not self.path_exists(resp):  # soft-404 baseline: catch-all hedefte hayalet-sayfa FP'sini önler
+            if not _is_served_page(self, resp):  # 2xx + soft-404 baseline
                 continue
 
             csp = _get_csp(resp)
@@ -445,7 +463,7 @@ class CSPFrameAncestorsAnalyzer(BaseScanner):
                     # koruması yokluğu en fazla HIGH'dır (CVSS ~6.5 Medium-High). Eski
                     # "Critical" hem CVSS skoruyla (6.5) çelişiyordu hem rapor manşetini
                     # şişiriyordu (kick.com'da 54x dual-missing → 54 sahte Critical).
-                    "severity": "High",
+                    "severity": "Medium",
                     "description": (
                         f"Sensitive page '{label}' has neither a Content-Security-Policy "
                         "frame-ancestors directive nor an X-Frame-Options header. "
@@ -522,7 +540,7 @@ class ClickjackingExplorer(BaseScanner):
                 logger.debug("[ClickjackingExplorer] %s fetch failed: %r", url, exc)
                 continue
 
-            if not self.path_exists(resp):  # soft-404 baseline: catch-all hedefte hayalet-sayfa FP'sini önler
+            if not _is_served_page(self, resp):  # 2xx + soft-404 baseline
                 continue
 
             body = resp.text
@@ -743,7 +761,7 @@ class ClickjackingPoCGenerator(BaseScanner):
                 logger.debug("[PoCGenerator] %s fetch failed: %r", url, exc)
                 continue
 
-            if not self.path_exists(resp):  # soft-404 baseline: catch-all hedefte hayalet-sayfa FP'sini önler
+            if not _is_served_page(self, resp):  # 2xx + soft-404 baseline
                 continue
 
             xfo = _get_xfo(resp)
@@ -758,8 +776,11 @@ class ClickjackingPoCGenerator(BaseScanner):
             poc_html = _POC_TEMPLATE.format(target_url=url)
             poc_b64 = base64.b64encode(poc_html.encode("utf-8")).decode("ascii")
 
-            severity = "High" if _is_high_risk(path) else "Medium"
+            # PoC, aynı eksik-başlık bulgusunun KANIT eki — ayrı bir açık değil.
+            # Info + kilit: CVSS tip eşlemesi onu ikinci/üçüncü kez Medium/High saymasın.
+            severity = "Info"
             finding = {
+                "severity_locked": True,
                 "vuln_type": "Clickjacking PoC Generated",
                 "url": url,
                 "severity": severity,
@@ -844,7 +865,7 @@ class FrameBustingBypassProber(BaseScanner):
                 logger.debug("[FrameBustBypass] %s fetch failed: %r", url, exc)
                 continue
 
-            if not self.path_exists(resp):  # soft-404 baseline: catch-all hedefte hayalet-sayfa FP'sini önler
+            if not _is_served_page(self, resp):  # 2xx + soft-404 baseline
                 continue
 
             body = resp.text
@@ -961,7 +982,7 @@ class DoubleClickJackingProber(BaseScanner):
                 logger.debug("[DblClickJacking] %s fetch failed: %r", url, exc)
                 continue
 
-            if not self.path_exists(resp):  # soft-404 baseline: catch-all hedefte hayalet-sayfa FP'sini önler
+            if not _is_served_page(self, resp):  # 2xx + soft-404 baseline
                 continue
 
             body = resp.text

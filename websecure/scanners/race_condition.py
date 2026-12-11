@@ -713,7 +713,13 @@ class RaceAuthBypassProber(BaseScanner):
                 
                 s = _hardened_session({})
                 r = s.post(login_url, json=creds, timeout=6)
-                if r.status_code not in (429, 423, 403):
+                # Only an attempt the login logic actually EVALUATED counts as
+                # "not throttled". 404/405/5xx (no JSON login here) or a 200 HTML
+                # page (Next.js page route answering a POST) never checked the
+                # credentials — counting them reported a phantom bypass.
+                ctype = str(r.headers.get("Content-Type", "")).lower()
+                if self.attempt_processed(r.status_code) and not (
+                        r.status_code == 200 and "text/html" in ctype):
                     with lock:
                         successes.append(r.status_code)
             except Exception as _fix_e:

@@ -1694,10 +1694,11 @@ def _runner_race_condition(ctx) -> None:
             findings = scanner_cls(session=sess, results=results, debug=debug).run(url) or []
         else:
             findings = mod.run(url, session=sess, debug=debug) or []
+        # Prober'lar bulguyu zaten report_finding ile "offensive"e yazıyor; ham
+        # dict'i oraya tekrar eklemek aynı açığı 2-3 kez (ve `type`sız → başlıksız
+        # "offensive"/"race_condition" satırı olarak) gösteriyordu.
         for f in findings:
             add_result("race_condition", f)
-            if f.get("severity") in ("Critical", "High", "Medium"):
-                add_result("offensive", f)
         add_result("meta", {"stage": "race_condition", "findings": len(findings)})
     except Exception as e:
         _logger.warning(f"[phases] Race Condition runner error: {e}")

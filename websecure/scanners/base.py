@@ -159,6 +159,21 @@ class BaseScanner:
         finding.update(kwargs)
         return finding
 
+    # Statuses that mean an auth/abuse request was actually PROCESSED by the app
+    # (credentials evaluated, input validated). 403/423/429/503 = blocked or
+    # throttled (a WAF ban IS rate limiting); 404/405/3xx/5xx = the endpoint never
+    # handled the attempt. Neither may count as "accepted" in a rate-limit test.
+    _PROCESSED_ATTEMPT_STATUSES = frozenset({200, 201, 202, 204, 400, 401, 422})
+    RATE_LIMITED_STATUSES = frozenset({403, 423, 429, 503})
+
+    @classmethod
+    def attempt_processed(cls, status: Any) -> bool:
+        """True when a brute/abuse attempt reached app logic (see the sets above)."""
+        try:
+            return int(status) in cls._PROCESSED_ATTEMPT_STATUSES
+        except (TypeError, ValueError):
+            return False
+
     def path_exists(self, resp: Any) -> bool:
         """Robust replacement for the ``status_code not in (404, 410)`` existence test.
 

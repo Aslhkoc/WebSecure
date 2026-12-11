@@ -1688,9 +1688,20 @@ class BOLAIDORChain(BaseScanner):
             return results
 
         # Param'sız KONTROL: app param'ı yok sayıyorsa enjekte edilenler buna eşittir.
+        # İKİ KEZ çekilir: sayfa kendiliğinden değişiyorsa (CSP nonce, istek-id,
+        # RSC/build verisi — Next.js'te HER yanıt farklı) gövde eşitsizliği kanıt
+        # DEĞİLDİR; o zaman fark, bu doğal gürültünün belirgin üstünde olmalı.
+        # (circlecoffee 2026-12-11: ana sayfada ?user_id / ?userId → 2 sahte IDOR.)
+        ctrl_body: Optional[str] = None
+        ctrl_noise = 0
         try:
-            _c = self.session.get(endpoint, headers=attacker_hdrs or victim_hdrs, timeout=8)
-            ctrl_body = (_c.text or "") if _c.status_code == 200 else None
+            hdrs = attacker_hdrs or victim_hdrs
+            _c = self.session.get(endpoint, headers=hdrs, timeout=8)
+            if _c.status_code == 200:
+                ctrl_body = _c.text or ""
+                _c2 = self.session.get(endpoint, headers=hdrs, timeout=8)
+                if _c2.status_code == 200 and (_c2.text or "") != ctrl_body:
+                    ctrl_noise = max(1, abs(len(_c2.text or "") - len(ctrl_body)))
         except Exception:
             ctrl_body = None
 
@@ -1723,6 +1734,13 @@ class BOLAIDORChain(BaseScanner):
             )
             # (2) farklı id'ler farklı nesne mi döndürüyor (sadece reflection değil)
             varies_across_ids = len(set(normed.values())) > 1
+            if ctrl_noise:
+                # Dinamik sayfa: byte-eşitsizliği anlamsız → uzunluk farkı gürültünün
+                # (3× + %2 + 64B) üstünde olmalı, hem id'ler arasında hem kontrole göre.
+                lens = [len(nb) for nb in normed.values()]
+                margin = 3 * ctrl_noise + max(64, int(0.02 * max(lens + [len(ctrl_body or "")])))
+                varies_across_ids = (max(lens) - min(lens)) > margin
+                differs_from_ctrl = any(abs(n - len(ctrl_body or "")) > margin for n in lens)
             if differs_from_ctrl and varies_across_ids:
                 tid = sorted(bodies.keys())[0]
                 results.append({

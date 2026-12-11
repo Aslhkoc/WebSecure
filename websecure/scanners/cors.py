@@ -58,10 +58,15 @@ class CORSWildcardProber(BaseScanner):
                 acao = resp.headers.get("Access-Control-Allow-Origin", "")
                 acac = resp.headers.get("Access-Control-Allow-Credentials", "").lower()
                 if acao == "*":
-                    sev = "Critical" if acac == "true" else "Medium"
+                    # ACAO:* never carries cookies: browsers refuse credentials with a
+                    # wildcard (even when ACAC:true is sent), so only data readable
+                    # WITHOUT a session is exposed. Public page → Low; ACAC:true is a
+                    # broken policy but still not exploitable → Medium. (Eskiden
+                    # Critical/Medium; Vercel/CDN'de her statik sayfada ACAO:* var.)
+                    sev = "Medium" if acac == "true" else "Low"
                     results.append({
                         "vuln_type": "CORS Wildcard Origin" + (" + credentials" if acac == "true" else ""),
-                        "url": url, "severity": sev,
+                        "url": url, "severity": sev, "severity_locked": True,
                         "description": (
                             "CORS ACAO: * detected. "
                             + ("ACAC: true with wildcard is a critical misconfiguration — "

@@ -1431,6 +1431,7 @@ class TemplateLiteralInjectionProber:
                     "7*7" in payload
                     and "49" in resp.text
                     and payload not in resp.text
+                    and self._confirm_evaluation(url, param, payload, session, inject_fn, timeout)
                 )
                 if evaluated:
                     findings.append({
@@ -1438,13 +1439,42 @@ class TemplateLiteralInjectionProber:
                         "url": url,
                         "param": param,
                         "payload": payload,
-                        "evidence": "Expression 7*7=49 evaluated (payload no longer reflected verbatim)",
+                        "evidence": ("Expression 7*7=49 evaluated and re-confirmed with a random "
+                                     "product in the same syntax (payload no longer reflected verbatim)"),
                         "confidence": "high",
                     })
             except Exception as _exc:
                 logger.debug(f"[TemplateLiteralInjection] probe failed for {url} param={param}: {_exc!r}")
                 continue
         return findings
+
+
+    @staticmethod
+    def _confirm_evaluation(
+        url: str,
+        param: str,
+        payload: str,
+        session: Any,
+        inject_fn: Callable[[str, str, str], str],
+        timeout: int,
+    ) -> bool:
+        """Re-send the SAME syntax with a random product (e.g. ``${4127*8093}``).
+
+        FALSE-POSITIVE FIX (2026-12-11, circlecoffee): "49" is everywhere in real
+        pages — Next.js RSC flight data (``?_rsc=``), chunk ids, nonces, WAF block
+        page ids — so "49 present + payload gone" fired 3 Critical findings on
+        pages that never evaluated anything (a WAF 403 page also drops the payload).
+        A random 7-8 digit product cannot appear by chance: it must be computed.
+        """
+        a, b = random.randint(1013, 9973), random.randint(1013, 9973)
+        probe = payload.replace("7*7", f"{a}*{b}", 1)
+        try:
+            r = session.get(inject_fn(url, param, probe), timeout=timeout)
+        except Exception as exc:
+            logger.debug(f"[TemplateLiteralInjection] confirm failed for {url} param={param}: {exc!r}")
+            return False
+        text = getattr(r, "text", "") or ""
+        return str(a * b) in text and probe not in text
 
 
 class BlindXSSProber:

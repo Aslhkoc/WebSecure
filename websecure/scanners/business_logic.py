@@ -849,8 +849,15 @@ class LimitBypassProber(BaseScanner):
                 except Exception as exc:
                     logger.debug("[limit_bypass] burst future: %s", exc)
 
+        # 403/423/429/503 = throttled or WAF-blocked (that IS rate limiting);
+        # only attempts the app actually processed count as "not limited" —
+        # 404/405 means the endpoint never handled them (circlecoffee 2026-12-11:
+        # "No Rate Limiting" reported while the WAF had banned us 5029 times).
+        # The "partial bypass" verdict needs a TRUE rate-limit signal (429): a
+        # WAF that flaps 403/200 under Tor rotation is not header-rotation evasion.
         rate_limited = sum(1 for s in statuses if s == 429)
-        non_limited = [s for s in statuses if s not in (429, 503, 0)]
+        blocked = sum(1 for s in statuses if s in self.RATE_LIMITED_STATUSES)
+        non_limited = [s for s in statuses if self.attempt_processed(s)]
 
         # If there are some rate-limited AND some non-limited, bypass is partial
         if rate_limited > 0 and len(non_limited) > 2:
@@ -875,13 +882,14 @@ class LimitBypassProber(BaseScanner):
             return finding
 
         # If NO rate limiting whatsoever after 20 requests
-        if rate_limited == 0 and len(non_limited) >= int(n * 0.8):
+        if blocked == 0 and len(non_limited) >= int(n * 0.8):
             finding = {
                 "vuln_type": "Business Logic — No Rate Limiting Detected",
                 "url": url,
                 "severity": "Medium",
                 "description": (
-                    f"{n} rapid requests to '{url}' were all accepted (no 429/503 returned). "
+                    f"{len(non_limited)}/{n} rapid requests to '{url}' were processed by the app "
+                    "(no 403/423/429/503 throttling). "
                     "Endpoint appears to have no rate limiting, enabling brute-force attacks."
                 ),
                 "evidence": {

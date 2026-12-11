@@ -48,7 +48,14 @@ def _normalize_item(item: Any) -> Dict[str, Any]:
         return {}
 
     if isinstance(item, dict):
-        return dict(item)
+        out = dict(item)
+        # Tek kanonik başlık alanı `type`: tarayıcıların bir kısmı `vuln_type`
+        # yazıyor; eksikse canlı panel ve rapor kova adını ("offensive",
+        # "race_condition") başlık sanıyor, tekilleştirme de aynı açığı ayrı
+        # sayıyordu. (`title` bilerek alınmaz: keşif kayıtlarında sayfa başlığıdır.)
+        if not out.get("type") and out.get("vuln_type"):
+            out["type"] = str(out["vuln_type"])
+        return out
 
     # Dataclass benzeri nesne: __dataclass_fields__ ipucuyla alanları çıkar
     flds = getattr(item, "__dataclass_fields__", None)

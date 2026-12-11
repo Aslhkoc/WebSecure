@@ -342,6 +342,31 @@ def _detect_xml_endpoints(base_url: str, session) -> List[str]:
     return list(cached) or [base_url]
 
 
+# Bounded proximity: the words must belong to ONE parser error message. The old
+# unbounded ``XML.*parse.*error`` matched anywhere inside a single-line minified
+# HTML page (``xmlns`` … ``JSON.parse`` … ``error``) → 6 sahte High XXE on a Next.js
+# site's /soap /wsdl /services (circlecoffee 2026-12-11). "DOCTYPE not allowed" /
+# "entity not permitted" were dropped: those messages mean XXE is BLOCKED.
+_XML_PARSE_ERROR_RE = re.compile(r"(?i)\bxml.{0,40}?pars(?:e|ing|er).{0,40}?error")
+
+
+def _xml_parser_error_signal(session, url: str, resp, text: str) -> bool:
+    """The XML parser choked on OUR DTD payload — not a block page, not page chrome.
+
+    * blocked/absent/throttled answers (401/403/404/405/429) are not parser output;
+    * the error must be absent from a DTD-less benign XML POST to the same URL —
+      if plain XML also yields it, the endpoint just doesn't take XML at all.
+    """
+    try:
+        if int(getattr(resp, "status_code", 0) or 0) in (0, 401, 403, 404, 405, 429):
+            return False
+    except (TypeError, ValueError):
+        return False
+    if not _XML_PARSE_ERROR_RE.search(text or ""):
+        return False
+    return not _XML_PARSE_ERROR_RE.search(_xxe_baseline(session, url) or "")
+
+
 def _xml_targets_for(endpoints: List[str], session, per_origin: int) -> List[str]:
     """Uç listesinden TEKİL XML hedefleri (yol bazında; sıra korunur).
 
@@ -1048,13 +1073,18 @@ class XXEScanner(BaseScanner):
                     })
                     logger.warning(f"[XXE] File read confirmed at {url} via {target_file}")
                     return
-                if re.search(r"(?i)XML.*parse.*error|DOCTYPE.*not.*allowed|entity.*not.*permitted", text):
+                if _xml_parser_error_signal(self.session, url, resp, text):
                     self.add(bucket, {
                         "type": "XXE — DOCTYPE Processing Detected",
-                        "severity": "Medium",
+                        # Gösterge, kanıt değil: parser DTD'li girdiye hata verdi
+                        # (erişilebilir XML parser). Dosya okuma/OOB yok → CVSS
+                        # tip eşlemesi (XXE → High) şişirmesin.
+                        "severity": "Low",
+                        "severity_locked": True,
                         "url": url,
                         "payload_target": target_file,
-                        "evidence": "Server references DOCTYPE in error — XXE processing likely enabled",
+                        "evidence": ("XML parser error on the DTD payload but not on plain XML — "
+                                     "parser is reachable; entity expansion not proven"),
                     })
                     return
             except requests.exceptions.RequestException as exc:

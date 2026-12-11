@@ -46,6 +46,17 @@ _STATE_CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _NON_VISIBLE_TYPES = frozenset({"hidden", "submit", "button", "image", "reset", "checkbox", "radio"})
 _PASSWORD_NAMES = frozenset({"password", "passwd", "pwd", "pass"})
 _SAMESITE_KEYS = ("SameSite", "samesite", "Samesite", "sameSite")
+# Altyapı / bot-koruma / analitik çerezleri kimlik taşımaz: siteler-arası
+# gönderilmeleri CSRF'i sömürülebilir yapmaz (Vercel/Cloudflare/AWS LB/GA/FB …).
+# circlecoffee 2026-12-11: kimliksiz taramada kavanozda yalnız WAF çerezleri
+# (_vcrcs vb.) vardı → "ambient" sayılıp 2 sahte High CSRF üretildi.
+_NON_AUTH_COOKIE_RE = re.compile(
+    r"^(?:__cf_bm|cf_clearance|__cflb|__cfruid|_cfuvid|_vcrcs|__vercel\w*|_vercel\w*"
+    r"|awsalb\w*|awselb\w*|incap_ses\w*|visid_incap\w*|nlbi_\w*|ak_bmsc|bm_\w+|_abck"
+    r"|_ga\w*|_gid|_gat\w*|_gcl_\w+|_fbp|_fbc|_hj\w*|_clck|_clsk|ajs_\w+|mp_\w+"
+    r"|NEXT_LOCALE|locale|lang|i18n\w*|cookie_?consent\w*|cookieyes\w*|OptanonConsent\w*)$",
+    re.IGNORECASE,
+)
 
 
 class _FormParser(HTMLParser):
@@ -163,7 +174,9 @@ class CSRFScanner(BaseScanner):
         host = (urlparse(target).hostname or "").lower()
         jar = getattr(self.session, "cookies", None)
         try:
-            cookies = [c for c in (jar or []) if self._domain_matches(host, getattr(c, "domain", ""))]
+            cookies = [c for c in (jar or [])
+                       if self._domain_matches(host, getattr(c, "domain", ""))
+                       and not _NON_AUTH_COOKIE_RE.match(str(getattr(c, "name", "") or ""))]
         except TypeError:        # cookie jar'ı olmayan/özel oturum
             cookies = []
         if not cookies:

@@ -221,7 +221,7 @@ def analyze_response_headers(resp, origin_for_cors: t.Optional[str] = None) -> t
         if acac and acac.lower() == "true":
             findings.append(HeaderFinding(
                 "CORS Wildcard + Credentials",
-                "Critical",
+                "Medium",  # browsers refuse credentials with ACAO:* → broken, not exploitable
                 "Access-Control-Allow-Origin: * combined with Allow-Credentials: true — "
                 "browsers block this but some frameworks strip the restriction silently.",
                 evidence={"ACAO": acao, "ACAC": acac},
@@ -231,8 +231,8 @@ def analyze_response_headers(resp, origin_for_cors: t.Optional[str] = None) -> t
         else:
             findings.append(HeaderFinding(
                 "CORS Wildcard Origin",
-                "Medium",
-                "Any origin can read responses from this endpoint.",
+                "Low",  # no cookies ride along with ACAO:* → only session-less data
+                "Any origin can read responses from this endpoint (without the user's session).",
                 evidence={"ACAO": acao},
                 recommendation="Restrict ACAO to trusted origins.",
                 tags=["CORS"],
