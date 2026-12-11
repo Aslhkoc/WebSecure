@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import requests
 import time
-from websecure.core.circuit_breaker import cb_check as _cb_check
+from websecure.core.circuit_breaker import cb_wait_check as _cb_wait_check
 from websecure.core.circuit_breaker import cb_record as _cb_record
 from websecure.core.circuit_breaker import cb_record_error as _cb_record_error
 from websecure.core.circuit_breaker import cb_reset as _cb_reset
@@ -79,8 +79,10 @@ def _smart_request(self, method, url, **kwargs):
     kwargs["headers"] = hdrs
 
     # --- Circuit breaker pre-check ---
-    # Raises CircuitBreakerTripped immediately if circuit is OPEN
-    _cb_check()
+    # Waits out a short OPEN window (bounded), then raises CircuitBreakerTripped
+    # only if the breaker is still open — a phase starting inside the 10 s
+    # recovery window no longer dies instantly.
+    _cb_wait_check(should_abort=lambda: is_phase_abandoned(phase))
 
     # Global adaptive concurrency gate (Madde 4 — Adım A). Resolved once per
     # logical request; the slot is acquired/released around each network send.
@@ -178,7 +180,7 @@ def _smart_request(self, method, url, **kwargs):
                 _logger.debug(f"[HTTP] metrics record failed: {_mx!r}")
 
             # Feed status into circuit breaker
-            _cb_record(status)
+            _cb_record(status, url)
             # Host answered (any status, even 4xx/5xx) → reset mid-scan
             # "target unreachable" streak so a transient blip never alarms.
             note_target_response()

@@ -300,6 +300,17 @@ class _BaseOSAT:
         (json=/params=) kabul eder; SOCKS proxy PySocks ile taşınır."""
         import requests as _rq
         proxy = getattr(self.cfg, "proxy", None)
+        # Çift-SOCKS koruması: global Tor socket yaması aktifken süreçteki tüm
+        # socket'ler ZATEN Tor'dan geçer. Buna ek olarak requests'e proxies vermek
+        # PySocks'u PySocks üzerine sarar → "argument 1 must be str, not bytes"
+        # (interactsh kaydının kök nedeni). Yama aktifse proxy'yi atla; trafik yine
+        # Tor'dan çıkar (gerçek IP sızmaz).
+        try:
+            from websecure.core.egress import is_global_tor_socket_active as _tor_sock
+            if _tor_sock():
+                proxy = None
+        except Exception:
+            pass
         proxies = {"http": proxy, "https": proxy} if proxy else None
         fn = getattr(_rq, method)
         return fn(

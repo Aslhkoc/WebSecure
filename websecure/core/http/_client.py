@@ -13,7 +13,7 @@ from requests.adapters import HTTPAdapter
 from typing import Any
 from typing import Mapping
 from typing import Optional
-from websecure.core.circuit_breaker import cb_check as _cb_check
+from websecure.core.circuit_breaker import cb_wait_check as _cb_wait_check
 from websecure.core.circuit_breaker import cb_record as _cb_record
 from websecure.core.circuit_breaker import cb_record_error as _cb_record_error
 from websecure.core.reporting import add_result
@@ -214,8 +214,9 @@ class _RequestsDriver:
             _logger.debug(f"[http] Tor identity rotation failed: {e}")
 
     def request_once(self, method: str, url: str, **kw) -> requests.Response:
-        # Circuit breaker pre-check — raises if scan is halted
-        _cb_check()
+        # Circuit breaker pre-check — waits out a short OPEN window, raises only
+        # if the scan is still halted afterwards.
+        _cb_wait_check()
 
         kw.pop("verify", None)
         kw.setdefault("timeout", self.timeout_pair)
@@ -279,7 +280,7 @@ class _RequestsDriver:
         record_status(st)
         note_status_location(url, st)
         hpm_record_status(st)
-        _cb_record(st)  # feed circuit breaker
+        _cb_record(st, url)  # feed circuit breaker (path-aware 403)
 
         if st == 429:
             ra = getattr(resp, "headers", {}).get("Retry-After") or None

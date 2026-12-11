@@ -13,19 +13,22 @@ State machine
 Thresholds that trip CLOSED -> OPEN
 ------------------------------------
   • 403 ratio >= 50 % over a sliding window of the last N responses
+    (path-aware: a 403 on a path that never answered 2xx/3xx is a content
+    result — e.g. IIS filtering /.env — and counts as neutral, not as a ban)
   • Consecutive 429s >= max_consecutive_429 (default 10)
   • Consecutive connection errors >= max_consecutive_errors (default 5)
 
 Recovery path
 -------------
   OPEN -> HALF_OPEN  after recovery_timeout seconds
-  HALF_OPEN -> CLOSED   on first 2xx probe response
+  HALF_OPEN -> CLOSED   on first 2xx/3xx/404 probe response
   HALF_OPEN -> OPEN     on any non-2xx probe response (timer reset)
 
 Integration
 -----------
-  Call cb_check()       before every HTTP request (auto-wired in http._smart_request)
-  Call cb_record(status) after every HTTP response
+  Call cb_wait_check()  before every HTTP request (auto-wired in http); it waits
+                        out a short OPEN window instead of failing the phase
+  Call cb_record(status, url) after every HTTP response
   Call cb_record_error() on ConnectionError / Timeout
   Call cb_reset()        after successful IP/identity rotation (Tor NEWNYM etc.)
 """
@@ -124,7 +127,7 @@ class ScanCircuitBreaker:
 
     Typical usage (already wired via module-level helpers)::
 
-        cb_check()          # before request — raises if OPEN
+        cb_wait_check()     # before request — waits out a short OPEN window
         cb_record(status)   # after response
         cb_record_error()   # on connection failure
         cb_reset()          # after successful identity rotation
@@ -152,6 +155,14 @@ class ScanCircuitBreaker:
 
         # Trip history — each OPEN transition is recorded here for reporting
         self._trip_log: list[dict] = []
+
+        # (netloc, path) pairs that have answered 2xx/3xx at least once. A 403 on
+        # a path that has NEVER answered OK is a *content* result (IIS request
+        # filtering on /.env, /web.config, /config.php …), not a ban. Only a 403
+        # on a path known to be reachable is block evidence. Without this, a
+        # sensitive-file sweep (60× 403) tripped the breaker and every attack
+        # phase that started next (SSTI/SSRF/XXE/IDOR/open-redirect) died at once.
+        self._good_paths: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------
     # Public API
@@ -208,14 +219,43 @@ class ScanCircuitBreaker:
                     )
                 self._half_open_probes += 1
 
-    def record(self, status: int) -> None:
+    @staticmethod
+    def _path_key(url: Optional[str]) -> Optional[tuple[str, str]]:
+        if not url:
+            return None
+        try:
+            from urllib.parse import urlsplit
+            parts = urlsplit(str(url))
+        except ValueError:
+            return None
+        if not parts.netloc:
+            return None
+        return (parts.netloc.lower(), parts.path or "/")
+
+    def record(self, status: int, url: Optional[str] = None) -> None:
         """
         Called after every HTTP response with the status code.
 
         Special sentinel: status = -1 means connection error (use record_error() instead).
+
+        ``url`` (optional) makes 403 handling path-aware: a 403 on a path that has
+        never answered 2xx/3xx is recorded as a neutral "server answered" event,
+        not as block evidence (see ``_good_paths``).
         """
         with self._lock:
             s = int(status)
+            key = self._path_key(url)
+            if key is not None and 200 <= s < 400:
+                if len(self._good_paths) < 20000:
+                    self._good_paths.add(key)
+            neutral_403 = (s == 403 and key is not None and key not in self._good_paths)
+            if neutral_403:
+                if self._state == CBState.HALF_OPEN and self._half_open_probes > 0:
+                    # Ambiguous probe (content 403) — neither proves a ban nor
+                    # recovery; refund it so it can't exhaust the probe budget.
+                    self._half_open_probes -= 1
+                # Server answered normally for this resource → neutral sample.
+                s = 0
 
             # --- Update sliding window ---
             self._window.append(s)
@@ -236,8 +276,12 @@ class ScanCircuitBreaker:
 
             # --- State-specific logic ---
             if self._state == CBState.HALF_OPEN:
-                if 200 <= s < 300:
+                # 2xx/3xx and 404 are normal answers — a banned client gets 403/429,
+                # not a redirect or a "not found" for a missing resource.
+                if 200 <= s < 400 or s == 404:
                     self._transition(CBState.CLOSED, f"probe succeeded ({s})")
+                elif s == 0:
+                    pass  # neutral content-403 (already refunded above)
                 elif s == -1 or s >= 500:
                     # Only trip OPEN on actual failures (network error or 5xx).
                     # 4xx (403, 429, etc.) means the server is alive and responding —
@@ -416,14 +460,43 @@ def reset_circuit_breaker(cfg: Optional[CBConfig] = None) -> ScanCircuitBreaker:
         return _GLOBAL_CB
 
 
-def cb_check() -> None:
-    """Check the global circuit breaker. Raises CircuitBreakerTripped if OPEN."""
-    get_circuit_breaker().check()
+def cb_wait_check(max_wait: Optional[float] = None, should_abort=None) -> None:
+    """
+    Checks the global breaker but WAITS out a short OPEN window instead of failing.
+
+    An OPEN breaker announces ``retry_in`` (recovery_timeout, 10-30 s). Raising at
+    once made every phase that happened to start inside that window die with
+    "PHASE_ERROR … retry in 10s" (SSTI/SSRF/XXE/IDOR/open-redirect all aborted in
+    the same second). Sleeping until HALF_OPEN lets the request become the
+    recovery probe. Bounded by ``max_wait`` (default 3× recovery_timeout) so a
+    genuinely banned scan still stops; ``should_abort()`` (e.g. phase abandoned)
+    is honoured while waiting.
+    """
+    cb = get_circuit_breaker()
+    budget = max_wait if max_wait is not None else 3.0 * cb._cfg.recovery_timeout
+    deadline = time.monotonic() + max(0.0, budget)
+    while True:
+        try:
+            cb.check()
+            return
+        except CircuitBreakerTripped as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or exc.retry_in <= 0:
+                raise
+            if should_abort is not None:
+                try:
+                    if should_abort():
+                        raise
+                except CircuitBreakerTripped:
+                    raise
+                except Exception:  # noqa: BLE001 — abort hook must never mask the CB error
+                    _logger.debug("[CircuitBreaker] should_abort hook failed", exc_info=True)
+            time.sleep(min(exc.retry_in + 0.05, remaining, 2.0))
 
 
-def cb_record(status: int) -> None:
-    """Record an HTTP status code into the global circuit breaker."""
-    get_circuit_breaker().record(status)
+def cb_record(status: int, url: Optional[str] = None) -> None:
+    """Record an HTTP status code (and optionally its URL) into the global breaker."""
+    get_circuit_breaker().record(status, url)
 
 
 def cb_record_error() -> None:

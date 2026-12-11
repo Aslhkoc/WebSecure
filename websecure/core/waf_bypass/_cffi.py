@@ -50,6 +50,55 @@ DEFAULT_PROFILE = _DEFAULT_CFFI_PROFILE
 
 
 # ---------------------------------------------------------------------------
+# Çalışma-zamanı destek doğrulaması
+# ---------------------------------------------------------------------------
+# curl_cffi'nin Python literal listesi derlenmiş ikilinin GERÇEK desteğinden
+# fazla olabilir: `impersonate=chrome146` literal'da var ama bu platformdaki
+# derlenmiş libcurl-impersonate onu tanımıyorsa curl_cffi çalışma anında
+# "Impersonating chrome146 is not supported" fırlatır ve TÜM faz çöker. Hedef
+# desteklenmezse güvenli, geniş-derlenmiş profillere düş; kazananı önbellekle.
+_IMPERSONATE_FALLBACKS = ("chrome124", "chrome120", "chrome110", "chrome99", "chrome")
+_IMPERSONATE_CACHE: Dict[str, str] = {}
+
+
+def _is_unsupported_impersonate_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "not supported" in msg and ("impersonat" in msg or "chrome" in msg
+                                       or "firefox" in msg or "safari" in msg or "edge" in msg)
+
+
+def _supported_impersonate(target: str) -> str:
+    """Hedefi doğrula; derlenmiş ikili desteklemiyorsa fallback zincirine düş."""
+    if not _CURL_CFFI_AVAILABLE:
+        return target
+    if target in _IMPERSONATE_CACHE:
+        return _IMPERSONATE_CACHE[target]
+    candidates = [target] + [c for c in _IMPERSONATE_FALLBACKS if c != target]
+    for cand in candidates:
+        try:
+            _probe = _CffiSession(impersonate=cand)
+            try:
+                _probe.close()
+            except Exception:
+                pass
+            if cand != target:
+                _logger.warning(
+                    "[TLSDriver] impersonate=%s bu derlemede desteklenmiyor → %s kullanılacak",
+                    target, cand,
+                )
+            _IMPERSONATE_CACHE[target] = cand
+            return cand
+        except Exception as exc:
+            if _is_unsupported_impersonate_error(exc):
+                continue
+            # Desteklenmeme dışı bir hata (ör. ağ yok) — hedefi olduğu gibi kullan.
+            _IMPERSONATE_CACHE[target] = target
+            return target
+    _IMPERSONATE_CACHE[target] = target
+    return target
+
+
+# ---------------------------------------------------------------------------
 # Hafif yanıt sarmalayıcısı — requests.Response ile aynı arayüz
 # ---------------------------------------------------------------------------
 class CffiResponse:
@@ -130,7 +179,8 @@ class CurlCffiDriver:
                 "curl_cffi kurulu değil. "
                 "Kurulum: pip install 'websecure-scanner[bypass]' veya pip install curl-cffi"
             )
-        impersonate = _resolve_profile(self.profile)
+        impersonate = _supported_impersonate(_resolve_profile(self.profile))
+        self._impersonate = impersonate
         proxies = {"https": self.proxy_url, "http": self.proxy_url} if self.proxy_url else None
 
         self._session = _CffiSession(
@@ -184,8 +234,46 @@ class CurlCffiDriver:
             )
             return CffiResponse(raw)
         except Exception as exc:
+            # The compiled libcurl-impersonate may reject a profile only at request
+            # time (session creation passed). Rebuild once with a supported profile
+            # and retry so the whole phase doesn't die with "… not supported".
+            if _is_unsupported_impersonate_error(exc) and self._rebuild_with_fallback():
+                _logger.warning(
+                    "[TLSDriver] impersonate=%s istek anında reddedildi → %s ile yeniden denendi",
+                    getattr(self, "_impersonate", "?"), self._impersonate,
+                )
+                raw = self._session.request(method.upper(), url, **kw)
+                return CffiResponse(raw)
             _logger.warning(f"[TLSDriver] İstek hatası: {exc}")
             raise
+
+    def _rebuild_with_fallback(self) -> bool:
+        """Mevcut impersonate profilini bir sonraki fallback'e düşürüp oturumu yeniden kurar."""
+        current = getattr(self, "_impersonate", None)
+        chain = [c for c in _IMPERSONATE_FALLBACKS if c != current]
+        for cand in chain:
+            try:
+                new_sess = _CffiSession(
+                    impersonate=cand,
+                    verify=self.verify,
+                    proxies=({"https": self.proxy_url, "http": self.proxy_url}
+                             if self.proxy_url else None),
+                )
+                if self.extra_headers:
+                    new_sess.headers.update(self.extra_headers)
+            except Exception:
+                continue
+            try:
+                self.close()
+            except Exception:
+                pass
+            self._session = new_sess
+            self._impersonate = cand
+            # Bu hedefe gelen tüm gelecekteki istekler de doğrudan bu fallback'i alsın.
+            if current:
+                _IMPERSONATE_CACHE[current] = cand
+            return True
+        return False
 
     # ------------------------------------------------------------------
     def close(self) -> None:

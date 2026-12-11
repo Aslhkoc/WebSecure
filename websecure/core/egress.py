@@ -108,6 +108,16 @@ def enable_global_tor_socket(host: str = "127.0.0.1", port: int = 9050) -> bool:
         return False
 
 
+def is_global_tor_socket_active() -> bool:
+    """True iken süreçteki TÜM socket'ler zaten Tor SOCKS'tan (PySocks) geçer.
+
+    Bu aktifken requests/httpx'e AYRICA ``proxies=socks5h://...`` vermek PySocks'u
+    PySocks üzerine sarar (çift-SOCKS) → "argument 1 must be str, not bytes".
+    OAST gibi dış-IO yolları buna bakıp proxy'yi atlamalıdır.
+    """
+    return bool(_TOR_SOCKET_STATE.get("patched"))
+
+
 def disable_global_tor_socket() -> None:
     """Restore the original socket / getaddrinfo (e.g. at scan end)."""
     if not _TOR_SOCKET_STATE["patched"]:
@@ -226,6 +236,7 @@ def _egress_health_check(session, cfg: dict, results: dict) -> None:
 
 
 __all__ = [
+    "is_global_tor_socket_active",
     "_enforce_egress_policy",
     "_egress_health_check",
 ]
