@@ -374,10 +374,12 @@ class CmdiScanner(BaseScanner):
             if not fuzzable:
                 continue
             base_data = {i["name"]: (i.get("value") or "test") for i in inputs if i.get("name")}
+            _captured = form if form.get("source") == "spa_submit_capture" else None
             # Benign baseline across both content types (form + JSON).
             base_text = ""
             try:
-                for _s, _r in self.submit_form_variants(action, base_data, method, timeout=REQUEST_TIMEOUT):
+                for _s, _r in self.submit_form_variants(action, base_data, method, timeout=REQUEST_TIMEOUT,
+                                                       form=_captured):
                     if _r is not None:
                         try:
                             base_text += (_r.text or "")
@@ -396,7 +398,8 @@ class CmdiScanner(BaseScanner):
                     data = dict(base_data)
                     data[p_name] = str(base_data.get(p_name, "")) + payload
                     try:
-                        responses = self.submit_form_variants(action, data, method, timeout=REQUEST_TIMEOUT)
+                        responses = self.submit_form_variants(action, data, method, timeout=REQUEST_TIMEOUT,
+                                                              form=_captured)
                     except Exception:
                         responses = []
                     for strat, r in responses:

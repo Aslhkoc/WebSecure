@@ -18,6 +18,17 @@ from urllib.parse import urljoin, urlparse
 _logger = logging.getLogger(__name__)
 
 
+# Yakalanan SPA isteğini tekrar ederken taşınması gereken başlıklar. BaaS uçları
+# (Supabase/Firebase/Parse) `apikey`/`authorization` olmadan her isteği 401 ile
+# reddeder → payload alana hiç ulaşmaz. Çerez/UA/içerik-tipi gibi oturuma ya da
+# taşımaya ait başlıklar ALINMAZ (tarama oturumu kendisininkini kullanır).
+_REPLAY_HEADERS = frozenset({
+    "apikey", "authorization", "x-api-key", "x-client-info", "x-requested-with",
+    "x-csrf-token", "x-xsrf-token", "x-supabase-api-version",
+    "x-firebase-gmpid", "x-parse-application-id",
+})
+
+
 def _first_json_submission(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Yakalanan XHR/fetch kayıtlarından form gönderimine karşılık gelen İLK
     yazma isteği (POST/PUT/PATCH, JSON nesne gövdesi) → tarayıcıların tükettiği
@@ -35,18 +46,36 @@ def _first_json_submission(records: List[Dict[str, Any]]) -> Optional[Dict[str, 
             continue
         if not isinstance(data, dict) or not data:
             continue
+        headers = {str(k).lower(): str(v) for k, v in (rec.get("headers") or {}).items()
+                   if str(k).lower() in _REPLAY_HEADERS}
         return {
             "action": url,
             "method": method,
             "enctype": "application/json",
             "source": "spa_submit_capture",
+            "headers": headers,
             "inputs": [
                 {"name": k, "type": "text",
-                 "value": v if isinstance(v, str) else json.dumps(v)}
+                 "value": v if isinstance(v, str) else json.dumps(v),
+                 **({} if isinstance(v, str) else {"raw_json": True})}
                 for k, v in data.items() if isinstance(k, str) and k
             ],
         }
     return None
+
+
+def _submission_scope(action: str, page_url: str, extra_hosts) -> str:
+    """Yakalanan form gönderiminin kapsam kararı.
+
+    ``in_scope``: hedefle aynı site (api.hedef.com dahil). ``authorized``: hedef
+    dışı ama kullanıcı ``scope.extra_hosts`` ile açıkça yetki verdi (ör. sitenin
+    Supabase projesi). ``external``: üçüncü taraf — saldırı hedefi OLMAZ, yalnız
+    "test edilmedi" notu düşülür."""
+    if _in_scope(action, page_url):
+        return "in_scope"
+    if _host_matches(action, extra_hosts):
+        return "authorized"
+    return "external"
 
 
 def _infer_form_methods(forms, page_url: str) -> None:
@@ -75,6 +104,8 @@ try:
     from websecure.core.utils.net import same_site as _same_site
 except Exception:  # pragma: no cover - import güvenliği
     _same_site = None
+
+from websecure.core.utils.net import host_matches as _host_matches
 
 try:
     from websecure.core.utils.net import is_junk_url as _is_junk_url
@@ -173,6 +204,10 @@ class BrowserCrawlConfig:
     proxy_url: Optional[str] = None
     auth_cookies: List[Dict] = field(default_factory=list)
     auth_storage_state: Optional[str] = None  # path to playwright storage state JSON
+    # Hedef dışı ama kullanıcının açıkça yetki verdiği host'lar (config
+    # scope.extra_hosts). SPA formu verisini buraya gönderiyorsa (ör. sitenin
+    # Supabase projesi) yakalanan istek saldırı hedefi olur; değilse yalnız not.
+    extra_scope_hosts: List[str] = field(default_factory=list)
     user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
 
@@ -190,6 +225,9 @@ class BrowserCrawlResult:
     # Adım-2 eklentileri: SPA route discovery + full request interception
     spa_routes: List[str] = field(default_factory=list)
     intercepted_requests: List[Dict[str, Any]] = field(default_factory=list)
+    # SPA formunun verisini hedef DIŞI bir host'a gönderdiği, yetki olmadığı için
+    # test EDİLMEYEN gönderimler: {"page","action","method","fields"}.
+    external_submissions: List[Dict[str, Any]] = field(default_factory=list)
 
 
 _VIEWPORTS = [
@@ -280,6 +318,9 @@ class BrowserCrawler:
         self._result = BrowserCrawlResult()
         self._api_requests: List[str] = []
         self._intercepted_requests: List[Dict[str, Any]] = []
+        # Form-gönderim yakalaması için TÜM host'lardaki yazma istekleri (keşif
+        # havuzuna girmez; kapsam kararı _capture_spa_submissions'ta verilir).
+        self._submission_requests: List[Dict[str, Any]] = []
 
     def overall_budget_seconds(self) -> float:
         """
@@ -314,6 +355,7 @@ class BrowserCrawler:
         self._result = BrowserCrawlResult()
         self._api_requests = []
         self._intercepted_requests = []
+        self._submission_requests = []
 
         launch_opts = self._build_launch_options()
 
@@ -457,6 +499,21 @@ class BrowserCrawler:
             # 'g/collect' beacon'ları gibi binlerce alakasız URL fuzz fazına
             # sızıp taramayı saatlerce uzatır. same_site alt-domain'lere izin
             # verir (api.site.com), yalnız farklı siteyi eler.
+            # İSTİSNA: form gönderimi yakalaması. SPA formları veriyi çoğu zaman
+            # başka bir host'a yollar (Supabase/Firebase projesi, ayrı API alanı);
+            # bu yazma istekleri kapsamdan bağımsız ayrı listeye alınır — saldırı
+            # hedefi olup olmayacağına _submission_scope karar verir.
+            if resource_type in ("xhr", "fetch") and method in ("POST", "PUT", "PATCH") \
+                    and len(self._submission_requests) < self._MAX_SUBMISSION_RECORDS:
+                try:
+                    _sub_body = request.post_data
+                except Exception:
+                    _sub_body = None
+                self._submission_requests.append({
+                    "url": url, "method": method,
+                    "headers": dict(request.headers) if request.headers else {},
+                    "body": (_sub_body or "")[:4096],
+                })
             if not _in_scope(url, base_url):
                 return
 
@@ -644,6 +701,8 @@ class BrowserCrawler:
     # SPA formu başına en çok bu kadar sn (doldur + gönder + XHR bekle); sayfa başına
     # en çok _MAX_SUBMIT_CAPTURES form → keşif bütçesini yemez.
     _MAX_SUBMIT_CAPTURES = 3
+    # Gönderim yakalama listesinin üst sınırı (bellek; uzun SPA'larda beacon seli).
+    _MAX_SUBMISSION_RECORDS = 400
     _SUBMIT_SETTLE_MS = 1500
     # Ödeme alanı içeren formlar gönderilmez (keşif aşamasında yan etki istemeyiz).
     _NO_SUBMIT_CONTEXTS = frozenset({"card", "cvv", "iban", "expiry"})
@@ -677,11 +736,21 @@ class BrowserCrawler:
                     meta = await el.evaluate(
                         "e => ({name: e.name || '', id: e.id || '', type: (e.type || 'text').toLowerCase(),"
                         " placeholder: e.placeholder || '', autocomplete: e.autocomplete || '',"
-                        " aria: e.getAttribute('aria-label') || '', visible: !!e.offsetParent})")
+                        " aria: e.getAttribute('aria-label') || '', visible: !!e.offsetParent,"
+                        " required: !!e.required})")
                     fields.append((el, meta, _classify_input_context(meta)))
                 if not fields or any(c in self._NO_SUBMIT_CONTEXTS for _, _, c in fields):
                     continue
                 for el, meta, ctx in fields:
+                    # Zorunlu onay kutusu (kayıt formundaki "koşulları kabul
+                    # ediyorum") işaretlenmezse form istemci tarafında reddedilir
+                    # ve gerçek API isteği HİÇ gitmez.
+                    if meta.get("type") == "checkbox" and meta.get("required"):
+                        try:
+                            await el.check(timeout=1500)
+                        except Exception as exc:
+                            _logger.debug("[BrowserCrawler] check %s: %s", meta.get("name"), exc)
+                        continue
                     if not meta.get("visible") or meta.get("type") in (
                             "hidden", "submit", "button", "file", "range", "checkbox", "radio"):
                         continue
@@ -689,13 +758,27 @@ class BrowserCrawler:
                         await el.fill(_BENIGN_BY_CONTEXT.get(ctx, "test"), timeout=1500)
                     except Exception as exc:
                         _logger.debug("[BrowserCrawler] fill %s: %s", meta.get("name"), exc)
-                before = len(self._intercepted_requests)
+                before = len(self._submission_requests)
                 await self._submit_form_handle(form)
                 await page.wait_for_timeout(self._SUBMIT_SETTLE_MS)
-                rec = _first_json_submission(self._intercepted_requests[before:])
-                if rec is not None:
-                    rec["captured_from"] = page_url
-                    out.append(rec)
+                rec = _first_json_submission(self._submission_requests[before:])
+                if rec is None:
+                    continue
+                rec["captured_from"] = page_url
+                scope = _submission_scope(rec["action"], page_url,
+                                          self.config.extra_scope_hosts)
+                if scope == "external":
+                    self._result.external_submissions.append({
+                        "page": page_url, "action": rec["action"], "method": rec["method"],
+                        "fields": [i["name"] for i in rec["inputs"]],
+                    })
+                    _logger.info(
+                        "[BrowserCrawler] %s formu veriyi kapsam dışı %s adresine "
+                        "gönderiyor — test EDİLMEDİ (yetkiniz varsa config "
+                        "scope.extra_hosts'a ekleyin).", page_url, urlparse(rec["action"]).hostname)
+                    continue
+                rec["scope"] = scope
+                out.append(rec)
             except Exception as exc:
                 _logger.debug("[BrowserCrawler] SPA submit capture %s #%d: %s", page_url, i, exc)
         return out

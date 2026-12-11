@@ -1113,7 +1113,8 @@ class SQLInjectionScanner(BaseScanner):
 
             # Form baseline
             base_data = {i.get("name"): i.get("value", "") for i in inputs if i.get("name")}
-            baseline_resp = self.fetch_baseline(action, method=method, data=base_data, timeout=10)
+            baseline_resp = self.fetch_baseline(action, method=method, data=base_data, timeout=10,
+                                                form=form if form.get("source") == "spa_submit_capture" else None)
             baseline_errors: set = set()
             if baseline_resp:
                 baseline_errors = self._extract_error_fingerprints(baseline_resp.text)
@@ -1140,7 +1141,7 @@ class SQLInjectionScanner(BaseScanner):
                 # have several vulnerable fields (e.g. username AND password both injectable)
                 self._test_form_param_parallel(
                     action, method, inputs, p_name, payloads,
-                    baseline_errors, time_threshold
+                    baseline_errors, time_threshold, form=form,
                 )
 
     def _test_form_param_parallel(
@@ -1152,8 +1153,10 @@ class SQLInjectionScanner(BaseScanner):
         payloads: List[str],
         baseline_errors: set,
         time_threshold: float,
+        form: Optional[Dict] = None,
     ) -> bool:
         base_data = {i.get("name"): i.get("value", "") for i in inputs if i.get("name")}
+        _captured = form if (form or {}).get("source") == "spa_submit_capture" else None
 
         def probe(payload: str) -> Optional[Dict]:
             form_data = dict(base_data)
@@ -1161,7 +1164,8 @@ class SQLInjectionScanner(BaseScanner):
             # Submit across content types — form-encoded AND JSON for POST — so
             # SPA JSON-only auth/payment endpoints are reached and the field gets
             # the injection in the request BODY (not the URL).
-            for _strat, res in self.submit_form_variants(action, form_data, method, timeout=12):
+            for _strat, res in self.submit_form_variants(action, form_data, method, timeout=12,
+                                                         form=_captured):
                 if res is None:
                     continue
                 try:

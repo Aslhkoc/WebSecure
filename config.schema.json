@@ -159,6 +159,17 @@
       "type": "object",
       "additionalProperties": true
     },
+    "scope": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "extra_hosts": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Hedef dışı ama yetkili backend host'ları: tam ad veya *.sonek"
+        }
+      }
+    },
     "privacy": {
       "type": "object",
       "additionalProperties": true,

@@ -253,13 +253,17 @@ class SSTIScanner(BaseScanner):
             if _time.monotonic() < deadline:
                 self._scan_url_as_json(url)
 
-        for form in forms:
+        for _fi, form in enumerate(forms):
             if _time.monotonic() > deadline:
+                # Sessiz çıkış e2e'de "SSTI bazen kaçıyor" kararsızlığını gizliyordu.
+                _logger.warning("[SSTI] Süre bütçesi doldu — %d form test EDİLMEDİ",
+                                len(forms) - _fi)
                 break
             action = form.get("action") or target
             method = (form.get("method") or "GET").upper()
             inputs = form.get("inputs") or []
-            self._scan_form(action, method, inputs)
+            self._scan_form(action, method, inputs,
+                            form=form if form.get("source") == "spa_submit_capture" else None)
 
         # --- Adım 5: Auto-exploit on confirmed SSTI findings -------------
         if _time.monotonic() < deadline:
@@ -752,11 +756,18 @@ class SSTIScanner(BaseScanner):
     # Surface: POST form data and JSON body
     # ------------------------------------------------------------------
 
-    def _scan_form(self, action: str, method: str, inputs: List[Dict]):
-        """Test each form field for SSTI via POST/GET submission."""
+    def _scan_form(self, action: str, method: str, inputs: List[Dict],
+                   form: Optional[Dict] = None):
+        """Test each form field for SSTI via POST/GET submission.
+
+        *form*: tarayıcıda yakalanmış SPA isteği → uç yalnız JSON (+ yakalanan
+        başlıklar) kabul eder; form-encoded tur boşa istek olur, atlanır."""
         skipped_types = {"submit", "button", "image", "reset", "file"}
         fuzzable = [i for i in inputs if i.get("type", "text") not in skipped_types]
         base_data = {i["name"]: i.get("value", "") for i in inputs if i.get("name")}
+        if form is not None:
+            self._scan_json_body(action, fuzzable, base_data, form=form)
+            return
 
         for inp in fuzzable:
             p_name = inp.get("name")
@@ -804,7 +815,8 @@ class SSTIScanner(BaseScanner):
                     self._emit_finding(url, f"json_body:{key}", payload, body[:200], None, None)
                     break
 
-    def _scan_json_body(self, url: str, fields: List[Dict], base_data: Dict):
+    def _scan_json_body(self, url: str, fields: List[Dict], base_data: Dict,
+                        form: Optional[Dict] = None):
         """Test POST JSON body parameters for SSTI."""
         for inp in fields:
             p_name = inp.get("name")
@@ -813,10 +825,10 @@ class SSTIScanner(BaseScanner):
             for payload, expected_re in _TIER1_PROBES:
                 json_data = dict(base_data)
                 json_data[p_name] = payload
-                body = self._post_json(url, json_data)
+                body = self._post_json(url, json_data, form=form)
                 if body and re.search(expected_re, body):
                     if not self._confirm_canary_via(
-                            lambda v, _d=json_data, _k=p_name: self._post_json(url, {**_d, _k: v})):
+                            lambda v, _d=json_data, _k=p_name: self._post_json(url, {**_d, _k: v}, form=form)):
                         continue
                     _logger.info(f"[SSTI] JSON body hit: {url} field={p_name}")
                     self._emit_finding(url, f"json:{p_name}", payload, body[:200], None, None)
@@ -839,10 +851,11 @@ class SSTIScanner(BaseScanner):
             _logger.warning(f"[SSTI] Form submit failed for {action}: {exc!r}")
             return None
 
-    def _post_json(self, url: str, data: Dict) -> Optional[str]:
+    def _post_json(self, url: str, data: Dict, form: Optional[Dict] = None) -> Optional[str]:
         try:
-            headers = {"Content-Type": "application/json"}
-            resp = self.session.post(url, json=data, headers=headers, timeout=self.timeout)
+            _extra, _, body = self.captured_form_shape(form, data)
+            headers = {"Content-Type": "application/json", **_extra}
+            resp = self.session.post(url, json=body, headers=headers, timeout=self.timeout)
             return resp.text
         except _requests.exceptions.Timeout as exc:
             _logger.debug(f"[SSTI] JSON POST timed out for {url}: {exc!r}")

@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import threading
 import time as _t
+from urllib.parse import urlparse
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result
 from websecure.core.phases._common import (
     _logger,
+    _extra_scope_hosts,
     _merge_endpoints,
     _merge_forms_meta,
     _report_phase_error,
@@ -187,6 +189,7 @@ def _runner_browser_crawler(ctx) -> None:
             wait_after_load_ms=int(bc_cfg.get("wait_after_load_ms") or 1500),
             # Tor/proxy üzerinden geçir ki tarayıcı da gerçek IP'yi gizlesin
             proxy_url=_resolve_proxy(ctx),
+            extra_scope_hosts=_extra_scope_hosts(cfg),
         )
 
         crawler = BrowserCrawler(config)
@@ -273,6 +276,30 @@ def _runner_browser_crawler(ctx) -> None:
                 ctx.technologies = existing_tech
             except AttributeError:
                 pass
+
+        # Verisini kapsam DIŞI bir host'a gönderen formlar (ör. sitenin Supabase
+        # projesi) yetki verilmediği için test EDİLMEDİ — sessiz kalırsa kullanıcı
+        # "giriş formu tarandı" sanır. Görünür Info notu + nasıl açılacağı.
+        _seen_ext: set = set()
+        for sub in getattr(result, "external_submissions", None) or []:
+            _key = (sub.get("action"), sub.get("method"))
+            if _key in _seen_ext:
+                continue
+            _seen_ext.add(_key)
+            _host = urlparse(str(sub.get("action") or "")).hostname or ""
+            add_result("offensive", {
+                "type": "Form Backend Out of Scope (Not Tested)",
+                "severity": "Info",
+                "severity_locked": True,
+                "url": sub.get("page") or url,
+                "endpoint": sub.get("action"),
+                "detail": (f"{sub.get('page')} formu verisini ({', '.join(sub.get('fields') or [])}) "
+                           f"hedef dışı {_host} adresine {sub.get('method')} ile gönderiyor. "
+                           "Bu uca enjeksiyon testi YAPILMADI. Yazılı test yetkiniz varsa "
+                           f"config 'scope.extra_hosts' listesine \"{_host}\" ekleyip yeniden tarayın."),
+                "tool": "browser_crawler",
+                "verified": False,
+            })
 
         # Exposed secret'ler bulgu olarak kaydet
         for secret in result.secrets_found:

@@ -294,6 +294,16 @@ def _proxy_from_config(cfg: Any) -> str | None:
     return effective_proxy(cfg)
 
 
+def _extra_scope_hosts(cfg) -> List[str]:
+    """config ``scope.extra_hosts``: hedef dışı ama kullanıcının yetki verdiği
+    backend host'ları (tam ad veya ``*.sonek``). Bozuk değer → boş liste
+    (güvenli taraf: kapsam genişlemez)."""
+    raw = ((cfg or {}).get("scope") or {}).get("extra_hosts") if isinstance(cfg, dict) else None
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(h).strip() for h in raw if isinstance(h, str) and h.strip()]
+
+
 def _resolve_proxy(ctx) -> str | None:
     """ctx'in çıkış proxy'si (bkz. _proxy_from_config)."""
     return _proxy_from_config(getattr(ctx, "config", {}) or {})

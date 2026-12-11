@@ -213,7 +213,8 @@ class NoSQLiScanner(BaseScanner):
             action = form.get("action") or url
             method = (form.get("method") or "POST").upper()
             inputs = form.get("inputs") or []
-            self._fuzz_form(action, method, inputs)
+            self._fuzz_form(action, method, inputs,
+                            form=form if form.get("source") == "spa_submit_capture" else None)
 
         # JS injection phase — with time budget to prevent hang
         self._run_js_injection_phase(endpoints)
@@ -223,8 +224,13 @@ class NoSQLiScanner(BaseScanner):
     # Form field fuzzing (issue 5 fix)
     # -------------------------------------------------------------------------
 
-    def _fuzz_form(self, action: str, method: str, inputs: List[Dict]):
-        """Inject NoSQLi payloads into each HTML form field."""
+    def _fuzz_form(self, action: str, method: str, inputs: List[Dict],
+                   form: Optional[Dict] = None):
+        """Inject NoSQLi payloads into each HTML form field.
+
+        *form*: tarayıcıda yakalanmış SPA isteği → JSON + yakalanan başlıklarla
+        gönderilir ve operatör ({"$ne": …}) dizeye çevrilmeden NESNE olarak gider
+        (Mongo tarzı enjeksiyonun asıl biçimi; form-encoded'da yalnız dize olur)."""
         skipped_types = {"submit", "button", "image", "reset", "file", "hidden", "checkbox", "radio"}
         fuzzable = [i for i in inputs if i.get("type", "text") not in skipped_types and i.get("name")]
         if not fuzzable:
@@ -232,9 +238,14 @@ class NoSQLiScanner(BaseScanner):
 
         base_data = {i["name"]: i.get("value", "test") for i in inputs if i.get("name")}
 
+        _hdrs, _, base_json = self.captured_form_shape(form, base_data)
+
         # Baseline
         try:
-            if method == "POST":
+            if form is not None and method != "GET":
+                base_resp = self.session.request(method, action, json=base_json,
+                                                 headers=_hdrs or None, timeout=5)
+            elif method == "POST":
                 base_resp = self.session.post(action, data=base_data, timeout=5)
             else:
                 base_resp = self.session.get(action, params=base_data, timeout=5)
@@ -244,6 +255,9 @@ class NoSQLiScanner(BaseScanner):
             return
 
         def _submit(field_name: str, value: Any):
+            if form is not None and method != "GET":
+                return self.session.request(method, action, json={**base_json, field_name: value},
+                                            headers=_hdrs or None, timeout=5)
             data = dict(base_data)
             data[field_name] = value if isinstance(value, str) else json.dumps(value)
             if method == "POST":

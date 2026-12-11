@@ -966,7 +966,9 @@ class XSSScanner(BaseScanner):
 
             # Form baseline — uses fetch_baseline() with proper logging
             base_data = {i.get("name"): i.get("value", "") for i in inputs if i.get("name")}
-            baseline_resp = self.fetch_baseline(action, method=method, data=base_data, timeout=8)
+            _captured = form if form.get("source") == "spa_submit_capture" else None
+            baseline_resp = self.fetch_baseline(action, method=method, data=base_data, timeout=8,
+                                                form=_captured)
             baseline_text = baseline_resp.text if baseline_resp else ""
 
             for inp in fuzzable:
@@ -974,7 +976,7 @@ class XSSScanner(BaseScanner):
                 if not p_name:
                     continue
                 self._fuzz_form_param_parallel(
-                    action, method, inputs, p_name, baseline_text
+                    action, method, inputs, p_name, baseline_text, form=_captured
                 )
 
     def _fuzz_form_param_parallel(
@@ -984,6 +986,7 @@ class XSSScanner(BaseScanner):
         inputs: List[Dict],
         p_name: str,
         baseline_text: str,
+        form: Optional[Dict] = None,
     ):
         payloads = self.get_smart_payloads("xss", p_name)
         if not payloads:
@@ -999,7 +1002,7 @@ class XSSScanner(BaseScanner):
             # Submit across content types — form-encoded AND JSON for POST — so SPA
             # JSON-only auth/registration/payment endpoints are actually reached and
             # the field (name/email/password/card) receives the payload in the body.
-            for _strat, res in self.submit_form_variants(action, form_data, method):
+            for _strat, res in self.submit_form_variants(action, form_data, method, form=form):
                 if res is None or not _renders_as_html(res):
                     continue
                 try:

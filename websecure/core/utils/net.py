@@ -321,6 +321,31 @@ def same_site(url_a: str, url_b: str) -> bool:
         return False
 
 
+def host_matches(url: str, patterns) -> bool:
+    """URL'in host'u kullanıcının yetki verdiği kalıplardan birine uyuyor mu?
+
+    Kalıp tam host adıdır (``abc.supabase.co``) ya da ``*.sonek`` (yalnız alt
+    alan adları; sonekin kendisi değil). Hedef dışı ama müşterinin kendi
+    backend'i olan host'lar (Supabase/Firebase projesi, ayrı API alanı) ancak
+    böyle açıkça listelenirse saldırı kapsamına girer — sezgiyle asla."""
+    try:
+        host = (urlparse(url).hostname or "").rstrip(".").lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    for pat in patterns or ():
+        p = str(pat or "").strip().rstrip(".").lower()
+        if not p:
+            continue
+        if p.startswith("*."):
+            if host.endswith(p[1:]):
+                return True
+        elif host == p:
+            return True
+    return False
+
+
 def is_static_asset(url: str) -> bool:
     path = (urlparse(url).path or "").lower()
     # Common static extensions

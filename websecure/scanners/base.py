@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json as _json
 import re
 import threading
 import time
@@ -559,6 +560,7 @@ class BaseScanner:
         method: str = "GET",
         data: Optional[Dict] = None,
         timeout: int = 10,
+        form: Optional[Dict[str, Any]] = None,
     ) -> Optional[_requests.Response]:
         """
         Fetch a baseline response with explicit network error handling.
@@ -568,7 +570,7 @@ class BaseScanner:
           - Max 100 entries (LRU eviction of least-recently-used when full).
           - Entries expire after 300 seconds (TTL); stale entries are re-fetched.
         """
-        cache_key = f"{method}:{url}"
+        cache_key = f"{method}:{url}" + (":captured" if isinstance(form, dict) else "")
         now = time.monotonic()
 
         with self._baseline_cache_lock:
@@ -583,7 +585,18 @@ class BaseScanner:
 
         resp: Optional[_requests.Response] = None
         try:
-            if method == "POST":
+            if isinstance(form, dict) and method != "GET":
+                # Yakalanmış SPA isteği: baseline da payload'larla AYNI biçimde
+                # (JSON + başlıklar) olmalı, yoksa 401/415 baseline ile 400
+                # payload yanıtı karşılaştırılıp sahte fark üretilir.
+                _h, _json_only, _body = self.captured_form_shape(form, data or {})
+                if _json_only:
+                    resp = self.session.request(method, url, timeout=timeout,
+                                                json=_body, headers=_h or None)
+                else:
+                    resp = self.session.request(method, url, timeout=timeout,
+                                                data=data or {}, headers=_h or None)
+            elif method == "POST":
                 resp = self.session.post(url, data=data or {}, timeout=timeout)
             else:
                 resp = self.session.get(url, timeout=timeout)
@@ -848,8 +861,35 @@ class BaseScanner:
     # Form submission across content types (form-encoded + JSON)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def captured_form_shape(form: Optional[Dict[str, Any]],
+                            data: Dict[str, Any]) -> Tuple[Dict[str, str], bool, Dict[str, Any]]:
+        """Tarayıcıda yakalanmış SPA isteğinin tekrar biçimi → (başlıklar, yalnız-JSON mu, JSON gövde).
+
+        Yakalanan istek (``source == "spa_submit_capture"``) zaten JSON'dur: form-
+        encoded varyantı boşa istektir ve BaaS uçları ``apikey`` gibi başlıklar
+        olmadan 401 döner (payload alana ulaşmaz). Orijinali dize OLMAYAN alanlar
+        (``raw_json``: nesne/bool/sayı) — o anda enjekte EDİLMİYORSA — orijinal
+        tipine döndürülür ki istek şemadan reddedilmesin."""
+        if not isinstance(form, dict):
+            return {}, False, dict(data)
+        headers = {str(k): str(v) for k, v in (form.get("headers") or {}).items()}
+        json_only = str(form.get("enctype") or "").lower() == "application/json"
+        body = dict(data)
+        for inp in form.get("inputs") or []:
+            if not (isinstance(inp, dict) and inp.get("raw_json")):
+                continue
+            name = inp.get("name")
+            if name in body and body[name] == inp.get("value"):
+                try:
+                    body[name] = _json.loads(str(inp.get("value")))
+                except ValueError:
+                    pass
+        return headers, json_only, body
+
     def submit_form_variants(self, action: str, data: Dict[str, Any], method: str,
-                             timeout: int = 8) -> List[Tuple[str, Any]]:
+                             timeout: int = 8,
+                             form: Optional[Dict[str, Any]] = None) -> List[Tuple[str, Any]]:
         """
         Submit *data* to *action* and return a list of ``(strategy, response)``.
 
@@ -860,17 +900,26 @@ class BaseScanner:
         injected field (name/email/password/card) never reaches the application.
         GET is sent as a query string. Scanners loop the returned responses and run
         their own detection on each. All network errors are swallowed (debug-logged).
+
+        *form*: tarayıcıda yakalanmış SPA isteği verilirse (bkz.
+        :meth:`captured_form_shape`) yalnız JSON, yakalanan başlıklarla gönderilir.
         """
         out: List[Tuple[str, Any]] = []
         m = (method or "GET").upper()
+        headers, json_only, json_body = self.captured_form_shape(form, data)
         if m == "GET":
             try:
-                out.append(("get", self.session.get(action, params=data, timeout=timeout)))
+                out.append(("get", self.session.get(action, params=data, timeout=timeout,
+                                                     headers=headers or None)))
             except _requests.exceptions.RequestException as exc:
                 self.logger.debug(f"[{self.name}] form GET failed for {action}: {exc!r}")
             return out
-        _bodies: Tuple[Tuple[str, Dict[str, Any]], ...] = (("form", {"data": data}), ("json", {"json": data}))
+        _bodies: Tuple[Tuple[str, Dict[str, Any]], ...] = (
+            (("json", {"json": json_body}),) if json_only
+            else (("form", {"data": data}), ("json", {"json": json_body})))
         for strat, kw in _bodies:
+            if headers:
+                kw = {**kw, "headers": headers}
             try:
                 out.append((strat, self.session.request(m, action, timeout=timeout, **kw)))
             except _requests.exceptions.RequestException as exc:
