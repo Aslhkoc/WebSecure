@@ -491,23 +491,31 @@ def _startup_phase(cfg: dict) -> None:
         import atexit  # noqa: PLC0415
         atexit.register(tm.stop_all)
 
-    # Profile-based Tor rotation (from config, non-interactive)
     silence_insecure_request_warnings()
-    _prof = cfg.get("_resolved_profile") or {}
-    _tor_interval = _prof.get("tor_rotation_interval")
-    _tor_ctrl_port = _prof.get("tor_control_port")
-    if _tor_interval and _tor_ctrl_port:
-        try:
-            print(f"[+] Tor Entegrasyonu Aktif: Her {_tor_interval} saniyede IP değişecek.")
-            from websecure.core.waf_bypass import init_tor_control, start_auto_rotation, rotate_tor_identity  # noqa: PLC0415
-            init_tor_control({"enabled": True, "control_port": int(_tor_ctrl_port)})
-            if not rotate_tor_identity():
-                print("[!] UYARI: Tor Control Port’a bağlanılamadı. (Tor çalışıyor mu?)")
-            start_auto_rotation(interval=int(_tor_interval))
-        except ImportError:
-            pass
-        except Exception as _e:
-            print(f"[!] Tor hatası: {_e}")
+
+
+def _setup_tor_control(cfg: dict) -> None:
+    """Tor çıkışının kontrol portunu kur: WAF ban'ında IP değiştirmek için.
+
+    Tor sihirbazı (setup_tor) ve profil seçiminden SONRA çağrılır — çıkış kararı
+    ancak o zaman bellidir. Eskiden _startup_phase'te, hiçbir profilde olmayan
+    ``tor_control_port`` anahtarıyla kuruluyordu → circlecoffee'de 5029 ban'a
+    rağmen 0 rotasyon. Kontrol portu kapalıysa tarama sürer, yalnız uyarılır."""
+    try:
+        from websecure.core.waf_bypass import setup_tor_control, tor_control_port_for  # noqa: PLC0415
+        ok = setup_tor_control(cfg)
+    except Exception as _e:  # noqa: BLE001 — Tor kontrolü taramayı asla durdurmaz
+        _logger.debug("[main] Tor kontrol kurulumu: %r", _e)
+        return
+    if ok is None:
+        return
+    port = tor_control_port_for(cfg)
+    if ok:
+        print(f"[+] Tor kontrol portu {port}: WAF engelinde çıkış IP'si yenilenecek.")
+    else:
+        print(f"[!] Tor kontrol portuna ({port}) bağlanılamadı/doğrulanamadı — "
+              "engel gelirse IP değiştirilemez. (Tor Browser açık mı? "
+              "Parola gerekiyorsa config proxy.tor_control.password)")
 
 
 def _apply_cli_args(cfg: dict, args) -> None:
@@ -694,6 +702,9 @@ def main() -> None:
 
     # Phase 5 — profile selection
     profile, cfg = _select_profile(cfg, args)
+
+    # Phase 5b — Tor kontrol portu (çıkış kararı artık belli)
+    _setup_tor_control(cfg)
 
     # Gizlilik: kullanıcının GERÇEK config sırlarını (auth.password, token,
     # cookie, api_key …) kaydet ki canlı izleme (panel + log + masaüstü pencere)

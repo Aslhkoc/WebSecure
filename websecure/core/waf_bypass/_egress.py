@@ -3,10 +3,17 @@
 websecure.core.waf_bypass paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
+import re
 import socket
 import threading
+import time
 from typing import Dict
+from typing import List
 from typing import Optional
+from urllib.parse import urlparse
 from websecure.core.waf_bypass._headers import (
     _logger,
     logger,
@@ -17,78 +24,146 @@ from websecure.core.waf_bypass._proxy import (
 
 
 class TorController:
-    def __init__(self, control_port: int = 9051, password: Optional[str] = None):
+    """Tor kontrol portu istemcisi: kimlik doğrulama + SIGNAL NEWNYM.
+
+    Kimlik doğrulama yöntemi ``PROTOCOLINFO`` ile sorulur (tor control-spec §3.21):
+    NULL, HASHEDPASSWORD (``password``), COOKIE ve SAFECOOKIE (HMAC meydan okuma).
+    Tor Browser (kontrol 9151) yalnız COOKIE/SAFECOOKIE kabul eder — eskiden her
+    zaman ``AUTHENTICATE ""`` gönderildiği için 515 alıp hiç IP değiştiremiyordu.
+
+    ``min_interval``: iki NEWNYM arası en kısa süre. Tor zaten ~10 sn'de bir yeni
+    kimlik verir; her 403'te (bir taramada binlerce kez) rotasyon denemek devreleri
+    boşuna yıkar. Kısıt içindeki çağrı bağlanmadan ``False`` döner (çağıran
+    Retry-After/devre kesici yoluna düşer)."""
+
+    _SAFECOOKIE_C2S = b"Tor safe cookie authentication controller-to-server hash"
+    _SAFECOOKIE_S2C = b"Tor safe cookie authentication server-to-controller hash"
+
+    def __init__(self, control_port: int = 9051, password: Optional[str] = None,
+                 min_interval: float = 12.0):
         self.control_port = control_port
         self.password = password
-        self._stop_event = threading.Event()
-        self._thread = None
+        self.min_interval = float(min_interval)
+        self._rotate_lock = threading.Lock()
+        self._last_rotation = 0.0
+        self._unreachable_warned = False
 
-    def renew_identity(self) -> bool:
-        """Sends SIGNAL NEWNYM to Tor Control Port to request a new IP."""
+    # -- protokol yardımcıları -------------------------------------------------
+    @staticmethod
+    def _command(f, line: str) -> List[str]:
+        """Komut gönder, çok satırlı yanıtı (``250-…`` … ``250 …``) topla."""
+        f.write(line + "\r\n")
+        f.flush()
+        out: List[str] = []
+        while True:
+            row = f.readline()
+            if not row:
+                break
+            row = row.rstrip("\r\n")
+            out.append(row)
+            if len(row) < 4 or row[3] == " ":
+                break
+        return out
+
+    @staticmethod
+    def _ok(reply: List[str]) -> bool:
+        return bool(reply) and reply[-1].startswith("250")
+
+    def _authenticate(self, f) -> bool:
+        info = self._command(f, "PROTOCOLINFO 1")
+        methods: set = set()
+        cookie_path = ""
+        for row in info:
+            m = re.search(r"METHODS=(\S+)", row)
+            if m:
+                methods = set(m.group(1).upper().split(","))
+            c = re.search(r'COOKIEFILE="((?:[^"\\]|\\.)*)"', row)
+            if c:
+                cookie_path = c.group(1).replace("\\\\", "\\").replace('\\"', '"')
+        if "NULL" in methods:
+            return self._ok(self._command(f, "AUTHENTICATE"))
+        if "HASHEDPASSWORD" in methods and self.password:
+            pw = str(self.password).replace("\\", "\\\\").replace('"', '\\"')
+            return self._ok(self._command(f, f'AUTHENTICATE "{pw}"'))
+        cookie = b""
+        if cookie_path and methods & {"COOKIE", "SAFECOOKIE"}:
+            try:
+                with open(cookie_path, "rb") as fh:
+                    cookie = fh.read()
+            except OSError as exc:
+                _logger.warning(f"[Tor] Kontrol çerezi okunamadı ({cookie_path}): {exc}")
+        if cookie and "COOKIE" in methods:
+            return self._ok(self._command(f, f"AUTHENTICATE {cookie.hex()}"))
+        if cookie and "SAFECOOKIE" in methods:
+            client_nonce = os.urandom(32)
+            ch = self._command(f, f"AUTHCHALLENGE SAFECOOKIE {client_nonce.hex()}")
+            m = re.search(r"SERVERHASH=([0-9A-Fa-f]+)\s+SERVERNONCE=([0-9A-Fa-f]+)",
+                          " ".join(ch))
+            if not (self._ok(ch) and m):
+                return False
+            server_nonce = bytes.fromhex(m.group(2))
+            expected = hmac.new(self._SAFECOOKIE_S2C, cookie + client_nonce + server_nonce,
+                                hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected.lower(), m.group(1).lower()):
+                _logger.warning("[Tor] SAFECOOKIE sunucu doğrulaması tutmadı — kimlik reddedildi.")
+                return False
+            client_hash = hmac.new(self._SAFECOOKIE_C2S, cookie + client_nonce + server_nonce,
+                                   hashlib.sha256).hexdigest()
+            return self._ok(self._command(f, f"AUTHENTICATE {client_hash}"))
+        _logger.warning(f"[Tor] Desteklenen kimlik yöntemi yok (METHODS={sorted(methods)}; "
+                        "parola gerekiyorsa proxy.tor_control.password ayarlayın).")
+        return False
+
+    def _session(self, action):
+        """Kontrol portuna bağlan, doğrula, ``action(f)`` çalıştır."""
         try:
             with socket.create_connection(("127.0.0.1", self.control_port), timeout=5) as s:
-                f = s.makefile('rw')
-                
-                # Authenticate
-                if self.password:
-                    f.write(f'AUTHENTICATE "{self.password}"\r\n')
-                else:
-                    f.write('AUTHENTICATE ""\r\n')
-                f.flush()
-                
-                resp = f.readline()
-                if "250" not in resp:
-                    _logger.warning(f"[Tor] Auth failed: {resp.strip()}")
-                    # Try fallback without auth if empty string failed? Usually 515
+                f = s.makefile("rw", encoding="latin-1", newline="")
+                if not self._authenticate(f):
+                    _logger.warning(f"[Tor] Kontrol portu {self.control_port}: kimlik doğrulama başarısız.")
                     return False
-
-                # Signal New Nym
-                f.write('SIGNAL NEWNYM\r\n')
-                f.flush()
-                
-                resp = f.readline()
-                if "250" in resp:
-                    _logger.info("[Tor] External IP rotation requested (SIGNAL NEWNYM).")
-                    try:
-                        from websecure.core.circuit_breaker import cb_reset as _cb_reset
-                        _cb_reset()
-                    except Exception as _fix_e:
-                        logger.debug(f"[core.waf_bypass] {type(_fix_e).__name__}: {_fix_e!r}")
-                    return True
-                else:
-                    _logger.warning(f"[Tor] Signal failed: {resp.strip()}")
-                    return False
-        except ConnectionRefusedError:
-            _logger.error("[Tor] Could not connect to Control Port (9051). Is Tor running?")
-            return False
-        except Exception as e:
-            _logger.error(f"[Tor] Error rotating IP: {e}")
+                return action(f)
+        except OSError as e:
+            if not self._unreachable_warned:
+                self._unreachable_warned = True
+                _logger.warning(f"[Tor] Kontrol portuna ({self.control_port}) bağlanılamadı: {e} "
+                                "— IP değiştirme devre dışı.")
             return False
 
-    def start_rotation_loop(self, interval_seconds: int = 120):
-        """Starts a background thread to rotate IP every interval_seconds."""
-        if self._thread and self._thread.is_alive():
-            return
+    # -- genel API ---------------------------------------------------------------
+    def probe(self) -> bool:
+        """Yalnız bağlan + kimlik doğrula (IP değiştirmeden) — açılış kontrolü."""
+        return bool(self._session(lambda _f: True))
 
-        self._stop_event.clear()
-        
-        def _loop():
-            _logger.info(f"[Tor] IP Rotation loop started (Every {interval_seconds}s).")
-            while not self._stop_event.is_set():
-                # Wait for interval
-                if self._stop_event.wait(interval_seconds):
-                    break
-                # Rotate
-                self.renew_identity()
-        
-        self._thread = threading.Thread(target=_loop, daemon=True, name="TorRotator")
-        self._thread.start()
+    def renew_identity(self) -> bool:
+        """SIGNAL NEWNYM ile yeni çıkış kimliği iste (kısıtlı; bkz. sınıf belgesi)."""
+        with self._rotate_lock:
+            now = time.monotonic()
+            if self._last_rotation and now - self._last_rotation < self.min_interval:
+                return False
 
-    def stop(self):
-        """Stops the rotation loop."""
-        self._stop_event.set()
-        if self._thread:
-            self._thread.join(timeout=1.0)
+            def _newnym(f) -> bool:
+                reply = self._command(f, "SIGNAL NEWNYM")
+                if not self._ok(reply):
+                    _logger.warning(f"[Tor] NEWNYM reddedildi: {' | '.join(reply)}")
+                    return False
+                return True
+
+            if not self._session(_newnym):
+                return False
+            self._last_rotation = time.monotonic()
+        _logger.info(f"[Tor] Yeni çıkış kimliği istendi (SIGNAL NEWNYM, port {self.control_port}).")
+        try:
+            from websecure.core.circuit_breaker import cb_reset as _cb_reset
+            _cb_reset()
+        except Exception as _fix_e:
+            logger.debug(f"[core.waf_bypass] {type(_fix_e).__name__}: {_fix_e!r}")
+        try:
+            from websecure.core.reporting import get_live_monitor
+            get_live_monitor().log_rotation(0, f"tor:{self.control_port}")
+        except Exception as _fix_e:
+            logger.debug(f"[core.waf_bypass] live monitor rotation: {_fix_e!r}")
+        return True
 
 # ============================================================================
 # Compatibility / Global Helpers (Merged from tor_control.py)
@@ -96,35 +171,61 @@ class TorController:
 
 _global_tor: Optional[TorController] = None
 
-def init_tor_control(cfg: dict = None):
-    """
-    Initializes the global Tor controller.
-    """
-    global _global_tor
-    if not cfg: 
-        return
-    
-    enabled = cfg.get("enabled", False)
-    if not enabled:
-        return
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# Tor Browser SOCKS 9150 → kontrol 9151; Tor servisi SOCKS 9050 → kontrol 9051.
+_CONTROL_FOR_SOCKS = {9150: 9151, 9050: 9051}
 
-    control_port = int(cfg.get("control_port", 9051))
-    password = cfg.get("password", None)
-    
-    _global_tor = TorController(control_port=control_port, password=password)
-    # Optional: Start rotation if configured in cfg? For now just init.
+
+def tor_control_port_for(cfg: Optional[dict]) -> Optional[int]:
+    """Taramanın Tor çıkışına ait kontrol portu (yoksa None).
+
+    Yalnız yerel bir SOCKS çıkışı (Tor) kullanılıyorsa anlamlıdır. Öncelik:
+    ``proxy.tor_control.control_port`` (enabled) → SOCKS portundan türetme
+    (9150→9151, 9050→9051). Çalışma-anı kararı (``_tor_proxy``) statik
+    ``proxy.url``'den önce gelir (sihirbaz Tor'u kapattıysa None)."""
+    if not isinstance(cfg, dict):
+        return None
+    proxy = cfg.get("proxy") if isinstance(cfg.get("proxy"), dict) else {}
+    tc = proxy.get("tor_control") if isinstance(proxy.get("tor_control"), dict) else {}
+    if "_tor_proxy" in cfg:
+        url = cfg.get("_tor_proxy") or ""
+    else:
+        url = (proxy.get("url") or "") if (proxy.get("enabled") or tc.get("enabled")) else ""
+    try:
+        pu = urlparse(str(url))
+        host, port = (pu.hostname or "").lower(), pu.port
+    except ValueError:
+        return None
+    if not pu.scheme.startswith("socks") or host not in _LOCAL_HOSTS:
+        return None
+    if tc.get("enabled") and tc.get("control_port"):
+        try:
+            return int(tc["control_port"])
+        except (TypeError, ValueError):
+            return None
+    return _CONTROL_FOR_SOCKS.get(port or 0)
+
+
+def setup_tor_control(cfg: Optional[dict]) -> Optional[bool]:
+    """Taramanın Tor çıkışı için genel kontrolcüyü kur ve doğrula.
+
+    None: Tor kullanılmıyor. True: kimlik doğrulandı, ban'da IP değiştirilebilir.
+    False: port kapalı / kimlik reddedildi (tarama sürer, yalnız rotasyon yok).
+    Eskiden kontrolcü yalnız hiçbir profilde olmayan ``tor_control_port`` ile ve
+    Tor sihirbazından ÖNCE kuruluyordu → 5029 ban'da 0 rotasyon (circlecoffee)."""
+    global _global_tor
+    port = tor_control_port_for(cfg)
+    if port is None:
+        return None
+    tc = ((cfg or {}).get("proxy") or {}).get("tor_control") or {}
+    _global_tor = TorController(control_port=port, password=tc.get("password") or None)
+    return _global_tor.probe()
+
 
 def rotate_tor_identity() -> bool:
     """Helper to rotate identity if global controller is init."""
     if _global_tor:
         return _global_tor.renew_identity()
-    return False
-
-def start_auto_rotation(interval: int = 120):
-    """Starts the auto-rotation loop on the global Tor controller."""
-    if _global_tor:
-        _global_tor.start_rotation_loop(interval)
-        return True
     return False
 
 

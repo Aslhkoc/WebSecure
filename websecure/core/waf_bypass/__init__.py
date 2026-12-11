@@ -53,9 +53,9 @@ from websecure.core.waf_bypass._proxy import (
 )
 from websecure.core.waf_bypass._egress import (
     TorController,
-    init_tor_control,
+    setup_tor_control,
+    tor_control_port_for,
     rotate_tor_identity,
-    start_auto_rotation,
     EgressManager,
     init_egress_manager,
     get_egress_manager,
@@ -109,9 +109,9 @@ __all__ = [
     'ProxyEntry',
     'ResidentialProxyPool',
     'TorController',
-    'init_tor_control',
+    'setup_tor_control',
+    'tor_control_port_for',
     'rotate_tor_identity',
-    'start_auto_rotation',
     'EgressManager',
     'init_egress_manager',
     'get_egress_manager',

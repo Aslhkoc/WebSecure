@@ -420,6 +420,14 @@ def _try_rotate_identity(session_obj) -> bool:
             proxy = get_tor_proxy()
             if proxy:
                 session_obj.proxies.update(proxy)
+            # NEWNYM yalnız YENİ bağlantıları yeni devreye alır; havuzdaki
+            # keep-alive bağlantılar eski (banlı) çıkış IP'sinde kalır. Banlı
+            # oturumun havuzunu kapat → sonraki istek yeni devreden çıkar.
+            for _adapter in list((getattr(session_obj, "adapters", None) or {}).values()):
+                try:
+                    _adapter.close()
+                except Exception as _close_exc:
+                    _logger.debug(f"[Autopilot] adapter close: {_close_exc!r}")
             return True
     except ImportError:
         # Fallback if module missing
