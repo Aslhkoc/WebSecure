@@ -65,6 +65,71 @@ def _redact_str(s: str) -> str:
     return t
 
 
+# ---------------------------------------------------------------------------
+# Gerçek (kullanıcıya ait) gizli değerler kaydı
+# ---------------------------------------------------------------------------
+# Canlı izleme (terminal paneli + masaüstü penceresi + istek günlüğü) DENENEN
+# değerleri (saldırı payload'ı, tahmin edilen e-posta/şifre) olduğu gibi gösterir;
+# yalnız kullanıcının config'te verdiği GERÇEK kimlik bilgileri maskelenir.
+# Anahtar-adı tabanlı redact_sensitive bunun için uygun değildir: şifre alanına
+# denenen SQLi'yi ve her e-postayı da gizler.
+# Kullanıcı adı/e-posta BİLEREK yok: gizli değildir ve "admin" gibi değerler
+# maskelenirse denenen payload'lar (admin' OR 1=1--) bozulur.
+_SECRET_HINT_RE = re.compile(
+    r"pass|pwd|secret|token|api[_-]?key|cookie|authorization|bearer|session|"
+    r"credential|otp|totp|private[_-]?key", re.IGNORECASE)
+_KNOWN_SECRETS: set = set()
+_KNOWN_SECRETS_MIN_LEN = 4
+# "Bearer X" / "Basic X" / "Token X" / "ApiKey X" / "Digest X": şema + token.
+_AUTH_SCHEME_RE = re.compile(r"(?:bearer|basic|token|apikey|digest)\s+(\S+)", re.IGNORECASE)
+
+
+def register_secret(value: Any) -> None:
+    """Gerçek bir gizli değeri kaydet (kısa/boş değerler yok sayılır).
+
+    Şema önekli (``Bearer <tok>``) bir değerde ÇIPLAK token da kaydedilir:
+    aynı token bir URL parametresinde veya gövdede şemasız geçebilir; yoksa
+    header'da maskelenip URL'de sızardı.
+    """
+    s = str(value or "").strip()
+    if len(s) >= _KNOWN_SECRETS_MIN_LEN:
+        _KNOWN_SECRETS.add(s)
+        m = _AUTH_SCHEME_RE.match(s)
+        if m and len(m.group(1)) >= _KNOWN_SECRETS_MIN_LEN:
+            _KNOWN_SECRETS.add(m.group(1))
+
+
+def register_config_secrets(node: Any, _key: str = "", _depth: int = 0) -> int:
+    """Config ağacındaki kimlik-benzeri anahtarların değerlerini kaydeder
+    (auth.password, auth.username, headers.Authorization, cookie, api_key …).
+    Döner: kaydedilen değer sayısı."""
+    if _depth > 8:
+        return 0
+    n = 0
+    if isinstance(node, dict):
+        for k, v in node.items():
+            n += register_config_secrets(v, str(k), _depth + 1)
+    elif isinstance(node, (list, tuple)):
+        for v in node:
+            n += register_config_secrets(v, _key, _depth + 1)
+    elif isinstance(node, str) and _key and _SECRET_HINT_RE.search(_key):
+        before = len(_KNOWN_SECRETS)
+        register_secret(node)
+        n += len(_KNOWN_SECRETS) - before
+    return n
+
+
+def mask_known_secrets(text: Any) -> str:
+    """Metindeki kayıtlı GERÇEK gizli değerleri maskeler; gerisine dokunmaz."""
+    s = str(text or "")
+    if not s or not _KNOWN_SECRETS:
+        return s
+    for secret in sorted(_KNOWN_SECRETS, key=len, reverse=True):
+        if secret in s:
+            s = s.replace(secret, _MASK)
+    return s
+
+
 def redact_sensitive(val: Any, _depth: int = 0, _max: int = 6) -> Any:
     """
     Herhangi bir Python değerini (dict, list, str, bytes) yinelemeli olarak maskeler.
@@ -115,4 +180,8 @@ __all__ = [
     "RedactFilter",
     "_redact_str",
     "_MASK",
+    # Canlı izleme gizliliği: gerçek config sırlarını kaydet + çıktıda maskele.
+    "register_secret",
+    "register_config_secrets",
+    "mask_known_secrets",
 ]

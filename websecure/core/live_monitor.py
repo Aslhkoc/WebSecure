@@ -35,6 +35,8 @@ from pathlib import Path
 from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from websecure.core.redaction import mask_known_secrets
+
 _logger = logging.getLogger(__name__)
 
 # Buckets that are NOT security findings — VULN sayacına girmez
@@ -885,9 +887,23 @@ class LiveMonitor:
 
     def log_request(self, method: str, url: str, *, phase: str = "",
                     payload: str = "", param: str = "") -> None:
-        """Her giden HTTP isteği."""
+        """Her giden HTTP isteği.
+
+        Gizlilik: canlı izleme (panel + log dosyası + masaüstü penceresi) tek
+        chokepoint burasıdır. DENENEN değerler (payload/tahmin) olduğu gibi
+        görünür; yalnız kullanıcının GERÇEK config sırları (auth.password,
+        token, cookie, api_key — register_config_secrets ile kaydedilmiş)
+        url/param/payload içinde geçiyorsa maskelenir. _KNOWN_SECRETS boşsa
+        (sır kaydı yok) mask_known_secrets O(1) döner — sıcak yolda ek yük yok.
+        """
         if not self.verbose:
             return
+        try:
+            url = mask_known_secrets(url)
+            param = mask_known_secrets(param)
+            payload = mask_known_secrets(payload)
+        except Exception:  # noqa: BLE001 — maskeleme asla isteği/izlemeyi kesmesin
+            pass
         with self._lock:
             self._counters["requests"] += 1
             n = self._counters["requests"]

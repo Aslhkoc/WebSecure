@@ -695,6 +695,19 @@ def main() -> None:
     # Phase 5 — profile selection
     profile, cfg = _select_profile(cfg, args)
 
+    # Gizlilik: kullanıcının GERÇEK config sırlarını (auth.password, token,
+    # cookie, api_key …) kaydet ki canlı izleme (panel + log + masaüstü pencere)
+    # onları maskelesin — denenen payload'lar görünür kalır. cfg tam kurulduktan
+    # sonra tek sefer; en iyi çaba, hata taramayı durdurmaz.
+    try:
+        from websecure.core.redaction import register_config_secrets  # noqa: PLC0415
+        _n_secrets = register_config_secrets(cfg)
+        if _n_secrets:
+            _logger.info("[gizlilik] %d gerçek config sırrı canlı izlemede maskelenecek",
+                         _n_secrets)
+    except Exception as _rs_exc:
+        _logger.debug("[gizlilik] config sır kaydı atlandı: %r", _rs_exc)
+
     # Phase 6 — full scan execution
     _run_scan_phases(cfg, args, url, scheme, profile, results)
 
