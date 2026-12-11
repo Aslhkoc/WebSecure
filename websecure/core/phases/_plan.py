@@ -102,6 +102,7 @@ from websecure.core.phases._offensive import (
     _runner_ssti,
     _runner_subdomain_takeover,
     _runner_active_verification,
+    _runner_llm_verification,
     _runner_verify_and_score,
     _runner_waf_bypass_validate,
     _runner_waf_fingerprint,
@@ -513,6 +514,7 @@ def _offensive_phases(ctx) -> List[Phase]:
         ),
         # ── Doğrulama & Raporlama ─────────────────────────────────────────
         Phase(id="active_verification", title="Aktif Yeniden Doğrulama (PoC)", enabled=_flag("active_verification", default=True), runner=lambda c: _safe(c, lambda: _runner_active_verification(c), "active_verification"), tags=["verify", "active", "poc"]),
+        Phase(id="llm_verification", title="LLM Doğrulama (Katman 2)", enabled=_flag("llm_verification", default=False), runner=lambda c: _safe(c, lambda: _runner_llm_verification(c), "llm_verification"), tags=["verify", "llm"]),
         Phase(id="verify_and_score", title="Doğrulama & Skorlama", enabled=True, runner=lambda c: _safe(c, lambda: _runner_verify_and_score(c), "verify_and_score"), tags=["verify","score"]),
         Phase(id="reporting", title="Raporlama", enabled=True, runner=lambda c: _safe(c, lambda: _runner_reporting_and_integration(c), "reporting"), tags=["report"])
     ]

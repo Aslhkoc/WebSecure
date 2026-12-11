@@ -698,6 +698,22 @@ def _render_page(scan_date, target, stats, total_issues, target_ip, js_files_htm
             html += `</div>`;
         }}
 
+        // --- 3c. LLM doğrulaması (core.llm_verifier, katman 2) ---
+        const lv = (d.llm_verification && typeof d.llm_verification === 'object') ? d.llm_verification : null;
+        if (lv) {{
+            const lvColor = lv.verdict === 'confirmed' ? 'var(--sev-low)' : (lv.verdict === 'likely_false_positive' ? 'var(--sev-medium)' : 'var(--text-muted)');
+            const lvLabel = lv.verdict === 'confirmed' ? '✓ Doğrulandı (alıntı yanıtta kontrol edildi)' : (lv.verdict === 'likely_false_positive' ? '⚠ Muhtemelen sahte — manuel doğrulama' : (lv.rejected ? '? Belirsiz (model doğruladı ama kanıt alıntısı tutmadı)' : '? Belirsiz'));
+            html += `<div style="margin:12px 0; border:1px dashed ${{lvColor}}; border-radius:4px; padding:10px;">`;
+            html += `<div style="font-weight:600; color:${{lvColor}}; margin-bottom:6px;">🤖 LLM Doğrulama — ${{escapeHtml(lvLabel)}}</div>`;
+            html += `<div style="font-size:0.85rem; color:var(--text-muted); margin-bottom:6px;">Model: <code>${{escapeHtml(String(lv.model || lv.provider || '-'))}}</code> · ${{escapeHtml(String(lv.rounds ?? 0))}} tur · ${{escapeHtml(String(lv.requests ?? 0))}} istek</div>`;
+            if (lv.reasoning) html += `<div style="font-size:0.88rem; margin-bottom:6px;">${{escapeHtml(String(lv.reasoning))}}</div>`;
+            if (lv.evidence_quote) html += `<div style="font-size:0.8rem; color:var(--text-muted);">Kanıt (${{escapeHtml(String(lv.exchange_id || ''))}}${{lv.quote_check ? ' — ' + escapeHtml(String(lv.quote_check)) : ''}}):</div><pre style="background:#0d1117; border-radius:4px; padding:8px; font-size:0.82rem; overflow-x:auto; white-space:pre-wrap; margin:4px 0 6px 0;">${{escapeHtml(String(lv.evidence_quote))}}</pre>`;
+            if (lv.reproduction) html += `<div style="font-size:0.85rem;">Yeniden üretim: ${{escapeHtml(String(lv.reproduction))}}</div>`;
+            if (lv.poc) html += `<pre style="background:#0d1117; border-radius:4px; padding:8px; font-size:0.82rem; overflow-x:auto; white-space:pre-wrap; margin:4px 0 0 0;">${{escapeHtml(String(lv.poc))}}</pre>`;
+            html += `<div style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;">Yapay zekâ yargısıdır; kesin kanıt değil.</div>`;
+            html += `</div>`;
+        }}
+
         // --- 4. Reason / Message ---
         const reasonVal = d.reason || d.message || d.description;
         if (reasonVal) {{
@@ -787,7 +803,7 @@ def _render_page(scan_date, target, stats, total_issues, target_ip, js_files_htm
         const handledKeys = new Set(["url","method","severity","location","param","confidence","score",
             "verified","confirmed","tool","scanner","source","technique","attack_type","attack","vector",
             "category","script","script_name","template","waf_bypass","bypass_technique","encoding",
-            "payload","poc","reason","message","description","request","raw_request","response","raw_response","evidence","extracted_data","ts","active_verification"]);
+            "payload","poc","reason","message","description","request","raw_request","response","raw_response","evidence","extracted_data","ts","active_verification","llm_verification"]);
         const extraKeys = Object.keys(d).filter(k => !handledKeys.has(k) && !k.startsWith("_"));
         if (extraKeys.length > 0) {{
             html += `<details style="margin-top:12px;"><summary style="cursor:pointer; color:var(--text-muted); font-size:0.85rem;">▶ Tüm Ham Alanlar (${{extraKeys.length}})</summary>`;

@@ -29,6 +29,10 @@ httpx[http2]>=0.27.0
 # --- Terminal UI / ilerleme çubuğu ---
 rich>=13.0
 
+# --- Opsiyonel: LLM doğrulama katmanı (core.llm_verifier, varsayılan kapalı).
+#     Kimlik: `ant auth login` ya da ANTHROPIC_API_KEY; API kredisi ayrı ücretlenir.
+anthropic>=2.20.0
+
 # --- Opsiyonel: DOM XSS (Playwright). Ayrıca tarayıcı indirir:
 #     playwright install chromium
 playwright>=1.46.0

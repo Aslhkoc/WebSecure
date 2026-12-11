@@ -90,6 +90,7 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     "subdomain_takeover":  90,
     "human_adapter":       30,
     "active_verification": 240,
+    "llm_verification":    360,
     "verify_and_score":    60,
     "reporting":           60,
     "exploit_orchestrator": 120,
@@ -193,7 +194,7 @@ _FINALIZER_PHASES: List[str] = [
     # Aşama-2'de yarışıyordu; sonuç hangi fazın önce bittiğine bağlıydı.
     "polyglot_probe",
     "exploit_orchestrator", "oast_verification", "active_verification",
-    "verify_and_score", "reporting",
+    "llm_verification", "verify_and_score", "reporting",
 ]
 
 # Aşama 2 (saldırı) = bu sınıflara girmeyen TÜM etkin fazlar (catch-all).

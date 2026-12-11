@@ -297,6 +297,27 @@ def _active_verification_line(it: Dict[str, Any]) -> str:
             f"{av.get('evidence') or ''}")
 
 
+_LV_LABELS = {"confirmed": "🤖 LLM doğruladı (alıntı yanıtta kontrol edildi)",
+              "likely_false_positive": "🤖 LLM: muhtemelen sahte — manuel doğrulama",
+              "inconclusive": "🤖 LLM: belirsiz"}
+
+
+def _llm_verification_line(it: Dict[str, Any]) -> str:
+    """core.llm_verifier (katman 2) hükmünü tek satır olarak ver (yoksa boş)."""
+    lv = it.get("llm_verification")
+    if not isinstance(lv, dict) or not lv.get("verdict"):
+        return ""
+    label = _LV_LABELS.get(str(lv["verdict"]), str(lv["verdict"]))
+    quote = f" Kanıt ({lv.get('exchange_id')}): `{lv.get('evidence_quote')}`" \
+        if lv.get("verdict") == "confirmed" and lv.get("evidence_quote") else ""
+    return (f"**{label}** (`{lv.get('model') or lv.get('provider') or '-'}`) — "
+            f"{lv.get('reasoning') or ''}{quote}")
+
+
+def _verification_lines(it: Dict[str, Any]) -> str:
+    return "  \n".join(x for x in (_active_verification_line(it), _llm_verification_line(it)) if x)
+
+
 def _render_exploit_playbook(items: List[Dict]) -> str:
     krit = []
     for i in (items or []):
@@ -334,6 +355,9 @@ def _render_exploit_playbook(items: List[Dict]) -> str:
         _avl = _active_verification_line(it)
         if _avl:
             lines.append(f"- Aktif Doğrulama: {_avl}")
+        _lvl = _llm_verification_line(it)
+        if _lvl:
+            lines.append(f"- LLM Doğrulama: {_lvl}")
         poc_block = str(it.get('poc') or '').strip()
         if poc_block:
             lines.append("#### PoC (ham)")
@@ -833,7 +857,7 @@ def render_e_phase_markdown_report(results: Dict) -> str:
         lines.append(str(it.get("how_detected") or "—"))
         lines.append("")
         lines.append("**Nasıl Doğrulandı**")
-        lines.append(_active_verification_line(it) or str(it.get("how_verified") or "—"))
+        lines.append(_verification_lines(it) or str(it.get("how_verified") or "—"))
         lines.append("")
         lines.append("**Kullanılan Payload/Komut**")
         lines.append("")

@@ -130,6 +130,29 @@ def mask_known_secrets(text: Any) -> str:
     return s
 
 
+def _placeholder(kind: str, value: str) -> str:
+    import hashlib
+    return f"<{kind}:{hashlib.sha1(value.encode('utf-8', 'ignore')).hexdigest()[:6]}>"
+
+
+def redact_text(s: str) -> str:
+    """Serbest metin (HTTP yanıt gövdesi) için maskeleme. ``_redact_str``'den farkı:
+    cookie-başlığı deseni UYGULANMAZ (gövde ``AD=`` ile başlıyorsa ilk ``;``'e kadar
+    TÜM metni yutuyordu) ve e-posta/uzun hex değerleri ayırt edilebilir yer
+    tutucuyla maskelenir (aynı değer → aynı yer tutucu; IDOR'da sahiplik farkı
+    görünür, değer görünmez). Config'teki gerçek sırlar da maskelenir."""
+    if not s:
+        return s
+    t = _JWT_RE.sub(_MASK, s)
+    t = _BEARER_RE.sub("Bearer " + _MASK, t)
+    t = _EMAIL_RE.sub(lambda m: _placeholder("email", m.group(0)), t)
+    t = _HEX_RE.sub(lambda m: _placeholder("hex", m.group(0)), t)
+    for json_re, eq_re in _KEY_RE_PAIRS:
+        t = json_re.sub(fr'\1{_MASK}"', t)
+        t = eq_re.sub(r'\1=' + _MASK, t)
+    return mask_known_secrets(t)
+
+
 def redact_sensitive(val: Any, _depth: int = 0, _max: int = 6) -> Any:
     """
     Herhangi bir Python değerini (dict, list, str, bytes) yinelemeli olarak maskeler.
@@ -177,6 +200,7 @@ class RedactFilter(logging.Filter):
 __all__ = [
     "REDACT_KEYS",
     "redact_sensitive",
+    "redact_text",
     "RedactFilter",
     "_redact_str",
     "_MASK",

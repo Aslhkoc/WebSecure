@@ -419,6 +419,16 @@
       "max_findings": 40,
       "per_finding_requests": 40,
       "browser": true
+    },
+    "llm_verification": {
+      "enabled": false,
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "medium",
+      "max_findings": 10,
+      "max_rounds": 6,
+      "per_finding_requests": 12,
+      "budget_seconds": 300
     }
   },
   "ci": {

@@ -1493,6 +1493,29 @@ def _runner_active_verification(ctx) -> None:
     _logger.info(f"[phases] Aktif doğrulama: {stats}")
 
 
+def _runner_llm_verification(ctx) -> None:
+    """Derin doğrulama katman 2: katman 1'in belirsiz bıraktığı ve doğrulayıcısı
+    olmayan bulguları LLM yargıcına verir (core.llm_verifier). Varsayılan KAPALI;
+    kimlik bilgisi/kredi yoksa katman kendini kapatır, tarama düşmez."""
+    from websecure.core.llm_verifier import run_llm_verification
+    from websecure.core.reporting import get_global_results
+    cfg = getattr(ctx, "config", {}) or {}
+    target = str(getattr(ctx, "url", None) or getattr(ctx, "target", None)
+                 or getattr(ctx, "base_url", None) or "")
+    _ctx_res = getattr(ctx, "results", {}) or {}
+    findings = _collect_verifiable(get_global_results())
+    _seen = {id(f) for f in findings}
+    findings += [f for f in _collect_verifiable(_ctx_res if isinstance(_ctx_res, dict) else {})
+                 if id(f) not in _seen]
+    if not findings or not target:
+        _logger.info(f"[phases] LLM doğrulama atlandı (bulgu={len(findings)}, hedef={target!r})")
+        return
+    session = getattr(ctx, "session", None) or hardened_session()
+    stats = run_llm_verification(findings, session, target, _ctx_forms(_ctx_res), cfg)
+    add_result("meta", {"stage": "llm_verification", **stats})
+    _logger.info(f"[phases] LLM doğrulama: {stats}")
+
+
 def _runner_verify_and_score(ctx) -> None:
     """Run verification + CVSS scoring + correlation on all accumulated findings."""
     try:
