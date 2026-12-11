@@ -151,6 +151,63 @@ def _profile_credentials(cfg: Dict[str, Any]) -> Tuple[Optional[str], Optional[s
     return (str(user) if user else None, str(pwd) if pwd else None)
 
 
+# Sihirbazın/konfigürasyonun doldurmadan bıraktığı yer-tutucu kimlik değerleri.
+_AUTH_PLACEHOLDERS: frozenset = frozenset({
+    "", "kullanici_adi", "kullanici", "sifre", "parola",
+    "username", "password", "user", "pass",
+})
+
+
+def _is_placeholder_auth(user: str, pwd: str, login_url: str) -> bool:
+    """Sihirbaz/konfig GERÇEK kimlik mi yoksa yer-tutucu mu girdi?"""
+    return (
+        not user or not pwd
+        or user.strip().lower() in _AUTH_PLACEHOLDERS
+        or pwd.strip().lower() in _AUTH_PLACEHOLDERS
+        or "hedef-site" in (login_url or "").lower()
+    )
+
+
+def normalize_auth_config(cfg: Dict[str, Any]) -> bool:
+    """``authenticated.auth_profiles[0]`` (sihirbaz + Playwright'in okuduğu tek yer)
+    bilgilerini istek-tabanlı giriş stratejisinin okuduğu ``auth.login`` + ``auth.profiles``
+    alanlarına köprüler. Böylece kimlikli tarama yalnız tarayıcıya bağlı kalmaz;
+    oturum tarama sırasında düşerse (süre dolumu / /logout) requests ile sessizce
+    yeniden giriş yapılır. Yer-tutucu profil (KULLANICI_ADI/SIFRE/hedef-site) atlanır.
+    Döner: köprü kuruldu mu."""
+    if not isinstance(cfg, dict):
+        return False
+    profiles = (((cfg.get("authenticated") or {}).get("auth_profiles"))
+                or ((cfg.get("auth") or {}).get("auth_profiles")) or [])
+    p0 = profiles[0] if profiles and isinstance(profiles[0], dict) else {}
+    user = (p0.get("username") or "").strip()
+    pwd = (p0.get("password") or "").strip()
+    login_url = (p0.get("login_url") or "").strip()
+    if _is_placeholder_auth(user, pwd, login_url):
+        return False
+
+    auth = cfg.setdefault("auth", {})
+    # Mevcut elle yapılandırmayı EZME — yalnız boşsa doldur.
+    login = auth.setdefault("login", {})
+    bridged = False
+    if not login.get("url") and login_url:
+        login["url"] = login_url
+        login.setdefault("method", p0.get("method") or "POST")
+        if p0.get("username_field"):
+            login["username_field"] = p0["username_field"]
+        if p0.get("password_field"):
+            login["password_field"] = p0["password_field"]
+        bridged = True
+    if not auth.get("profiles"):
+        auth["profiles"] = [{"username": user, "password": pwd}]
+        bridged = True
+    # Başarı göstergesi varsa ipuçlarına ekle.
+    _succ = (p0.get("success_indicator") or "").strip()
+    if _succ and _succ not in (auth.get("success") or []):
+        auth.setdefault("success", []).append(_succ)
+    return bridged
+
+
 def _has_password_key(data: Dict[str, Any]) -> bool:
     return any(("pass" in str(k).lower() or "pwd" in str(k).lower()) for k in (data or {}))
 
@@ -1068,6 +1125,13 @@ def run_auth_flow(
             event_cb(evt, data)
 
     authenticated = False
+    # Sihirbaz/konfig profilini (authenticated.auth_profiles) istek-tabanlı
+    # giriş + otomatik yeniden-giriş alanlarına köprüle (yoksa yalnız Playwright
+    # kullanır, oturum düşünce requests ile yeniden giriş yapılamazdı).
+    try:
+        normalize_auth_config(cfg)
+    except Exception as _na_exc:
+        logging.getLogger(__name__).debug("[Auth] normalize_auth_config atlandı: %r", _na_exc)
     auth = (cfg.get("auth") or {})
 
     bearer = auth.get("bearer") or auth.get("bearer_token") or auth.get("token")

@@ -48,7 +48,7 @@
         "min_score": 0.5
       }
     },
-    "scan_profile": "aggressive",
+    "scan_profile": "stealth",
     "_no_timeout_comment": "TAM GUC modu: true iken faz-watchdog skip, 90dk global deadline ve TUM harici arac (nmap/ffuf/nuclei/katana/sqlmap/amass/dalfox...) subprocess timeout'lari devre disi kalir — hicbir tarama 'timeout/skipped' ile atlanmaz. Tek durdurma yolu Ctrl+C. Hizli/CI taramasi icin false yapin.",
     "no_timeout": true,
     "_tor_timeout_floor_comment": "Tor/SOCKS aktifken her HTTP istegine uygulanan minimum (connect, read) saniye. Onion gecikmesi 4-5s timeout'u patlatip circuit breaker'i acmasin diye.",
@@ -441,7 +441,7 @@
   },
   "network": {
     "proxy_pool": [
-      "socks5://127.0.0.1:9050"
+      "socks5h://127.0.0.1:9150"
     ],
     "rate_limits": {
       "default_rps": 10.0,
@@ -480,7 +480,7 @@
           "https://dns.google/dns-query"
         ]
       },
-      "required": false,
+      "required": true,
       "kill_switch": false,
       "ip_echo_endpoints": [
         "https://api.ipify.org",
@@ -630,7 +630,7 @@
   },
   "proxy": {
     "enabled": true,
-    "url": "socks5://127.0.0.1:9050",
+    "url": "socks5h://127.0.0.1:9150",
     "tor_control": {
       "enabled": true,
       "control_port": 9151,
@@ -645,7 +645,7 @@
   "http": {
     "timeout_seconds": 20,
     "retries": 2,
-    "user_agent": "Mozilla/5.0 (compatible; WebSecure/2.5)",
+    "user_agent": "",
     "identity_pools": {
       "user_agents": [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",

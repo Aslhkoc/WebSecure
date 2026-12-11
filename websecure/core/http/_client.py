@@ -167,9 +167,12 @@ class _RequestsDriver:
 
         ua = http_cfg.get("user_agent")
         self._default_headers = {}
-        if isinstance(ua, str) and ua.strip():
+        # Gizlilik: tarayıcıyı ifşa eden UA'yı ASLA kullanma (session_factory ile
+        # aynı kural). "WebSecure/..." gibi bir değer configte kalsa bile hedefe
+        # "ben bir tarayıcıyım" demesin → rastgele gerçek tarayıcı UA'sına düş.
+        if isinstance(ua, str) and ua.strip() and "WebSec" not in ua:
             self._default_headers["User-Agent"] = ua.strip()
-        
+
         # If no strict UA set in config, prepopulate with a random one
         if "User-Agent" not in self._default_headers:
              from websecure.core.waf_bypass import get_random_user_agent

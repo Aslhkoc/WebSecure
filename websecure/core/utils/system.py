@@ -354,10 +354,16 @@ def effective_proxy(config: Any) -> Optional[str]:
     proxy = config.get("proxy") or {}
     if not isinstance(proxy, dict):
         return None
-    # CRITICAL: socks5h:// routes DNS through Tor too — prevents DNS leak to ISP
+    # CRITICAL: socks5h:// routes DNS through Tor too — prevents DNS leak to ISP.
+    # Tor Browser SOCKS=9150, Tor servisi SOCKS=9050. proxy.url ne verdiyse ONU
+    # kullan (eskiden 9050 hardcode'luydu → Tor Browser kullanıcısında ölü porta
+    # gidip 0 sonuç veriyordu); şemayı socks5h'a yükselt ki DNS de Tor'dan geçsin.
+    _url = (proxy.get("url") or "").strip()
     if (proxy.get("tor_control") or {}).get("enabled"):
-        return "socks5h://127.0.0.1:9050"
-    return proxy.get("url") or None
+        if not _url:
+            return "socks5h://127.0.0.1:9050"
+        return _url.replace("socks5://", "socks5h://").replace("socks4://", "socks4a://")
+    return _url or None
 
 
 def current_identity(config: Optional[dict] = None) -> Dict[str, Any]:
