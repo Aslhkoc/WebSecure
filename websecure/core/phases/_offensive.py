@@ -295,16 +295,45 @@ def _runner_mass_assignment(ctx) -> None:
         add_result("meta", {"stage": "mass_assignment", "status": "skipped:no-url"})
         return
     sess = getattr(ctx, "session", None)
-    timeout = float(_get(getattr(ctx, "config", {}) or {}, "timeouts.mass_assignment", 10.0))
-    endpoints = _get(getattr(ctx, "config", {}) or {}, "mass_assignment.endpoints", None)
-    params = _get(getattr(ctx, "config", {}) or {}, "mass_assignment.params", None)
+    cfg = getattr(ctx, "config", {}) or {}
+    # Config uçları + keşfedilen API/hesap uçları (eskiden keşif hiç verilmiyordu →
+    # yalnız 12 sabit yol deneniyordu; gerçek /rest/user/… uçları kaçıyordu).
+    endpoints = list(_get(cfg, "offensive.mass_assignment.endpoints", None) or [])
+    endpoints += _mass_assignment_targets(ctx)
+    fields = _get(cfg, "offensive.mass_assignment.fields", None) or []
 
-    # run imzasını keşfet
     run = getattr(mod, "run", None)
     if callable(run):
-        kw = _filter_kwargs(run, dict(url=base_url, base_url=base_url, session=sess, debug=bool(getattr(ctx, "debug", False)),
-                                      timeout=timeout, endpoints=endpoints, params=params))
-        run(**kw)
+        findings = run(url=base_url, session=sess, debug=bool(getattr(ctx, "debug", False)),
+                       endpoints=endpoints, extra_fields=fields) or []
+        add_result("meta", {"stage": "mass_assignment", "endpoints": len(endpoints),
+                            "findings": len(findings)})
+
+
+_MA_PATH_HINTS = ("/api", "/rest", "/user", "/account", "/profile", "/me",
+                  "/register", "/signup", "/settings", "/customer", "/member")
+
+
+def _mass_assignment_targets(ctx, limit: int = 8) -> List[str]:
+    """Keşfedilen uçlardan nesne-yazan (API/hesap) olası hedefler, sorgusuz ve
+    yol-tekil; statik varlıklar elenir."""
+    out: List[str] = []
+    seen: set = set()
+    for u in _ctx_endpoints(ctx):
+        base = u.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+        low = base.lower()
+        if not base or low in seen or low.endswith(_MA_STATIC_EXT):
+            continue
+        if any(h in low for h in _MA_PATH_HINTS):
+            seen.add(low)
+            out.append(base)
+            if len(out) >= limit:
+                break
+    return out
+
+
+_MA_STATIC_EXT = (".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
+                  ".woff", ".woff2", ".ttf", ".map", ".pdf", ".txt", ".xml", ".html")
 
 def _runner_nosqli(ctx) -> None:
     mod = _opt_import("websecure.scanners.nosqli")
@@ -319,9 +348,9 @@ def _runner_nosqli(ctx) -> None:
     timeout = float(_get(getattr(ctx, "config", {}) or {}, "timeouts.nosqli", 8.0))
     # Config override yoksa keşfedilmiş parametreli uçlar (sqli/lfi ile aynı seçim).
     # Eskiden None → nosqli.run yalnız base URL'yi test ediyordu (query uçları hiç).
-    endpoints = (_get(getattr(ctx, "config", {}) or {}, "nosqli.endpoints", None)
+    endpoints = (_get(getattr(ctx, "config", {}) or {}, "offensive.nosqli.endpoints", None)
                  or [base_url] + [u for u in _param_targets(ctx) if u != base_url])
-    params = _get(getattr(ctx, "config", {}) or {}, "nosqli.params", None)
+    params = _get(getattr(ctx, "config", {}) or {}, "offensive.nosqli.params", None)
     results = _ensure_results_bucket(ctx)
 
     # Extract HTML forms discovered during the discovery phase

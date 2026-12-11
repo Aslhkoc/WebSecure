@@ -155,52 +155,15 @@
     "checkpoint_ttl_seconds": 86400
   },
   "discovery": {
-    "ffuf": {
-      "bin": "ffuf",
-      "wordlists": [
-        "./websecure/wordlists/dirs.txt",
-        "./websecure/wordlists/files.txt"
-      ],
-      "timeout": 30,
-      "threads": 50,
-      "follow_redirects": true,
-      "include_headers": true,
-      "include_cookies": true
-    },
-    "feroxbuster": {
-      "bin": "feroxbuster",
-      "depth": 2,
-      "threads": 10,
-      "rate_limit": 100
-    }
-  },
-  "scanners": {
-    "nosqli": {
-      "endpoints": [],
-      "params": [
-        "q",
-        "email",
-        "password",
-        "id"
-      ]
-    },
-    "sqli": {
-      "enabled": true
-    },
-    "xss": {
-      "enabled": true
-    },
-    "mass_assignment": {
-      "endpoints": []
-    }
+    "max_pages": 300,
+    "enable_openapi": true,
+    "enable_graphql": true,
+    "enable_grpc": true,
+    "enable_version_scan": true,
+    "enable_param_mining": true,
+    "param_mine_limit": 40
   },
   "authenticated": {
-    "tests": {
-      "headers": true,
-      "owasp": true,
-      "detect": true,
-      "injection": true
-    },
     "auth_profiles": [
       {
         "username": "KULLANICI_ADI",
@@ -394,42 +357,29 @@
     "ffuf": {
       "enabled": true
     },
-    "request_smuggling": {
-      "enabled": true,
-      "variants": [
-        "CL.TE",
-        "TE.CL",
-        "H2H1"
-      ]
-    },
     "mass_assignment": {
       "enabled": true,
+      "endpoints": [],
       "fields": [
         "role",
         "isAdmin",
         "price",
         "user_id",
         "discount"
-      ],
-      "variants": [
-        "__proto__",
-        "dot",
-        "bracket",
-        "json_merge_patch"
       ]
     },
-    "jwt_attacks": {
+    "jwt": {
+      "enabled": true
+    },
+    "nosqli": {
       "enabled": true,
-      "wordlist": "./websecure/wordlists/jwt_secrets.txt"
-    },
-    "nosql_injection": {
-      "enabled": true
-    },
-    "websocket_fuzz": {
-      "enabled": true
-    },
-    "cache_poisoning": {
-      "enabled": true
+      "endpoints": [],
+      "params": [
+        "q",
+        "email",
+        "password",
+        "id"
+      ]
     },
     "ssti": {
       "enabled": true
@@ -437,16 +387,6 @@
     "dom_xss": {
       "enabled": true
     },
-    "crawl": {
-      "max_depth": 8,
-      "max_pages": 1000
-    },
-    "crawler": {
-      "browser_max_pages": 50,
-      "browser_timeout_ms": 15000,
-      "browser_prefer": "playwright"
-    },
-    "profile": "deep",
     "graphql_attacks": {
       "enabled": true
     },

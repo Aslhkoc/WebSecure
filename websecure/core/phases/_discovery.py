@@ -361,7 +361,9 @@ def _run_http_crawler_orchestrator_once(ctx) -> None:
         max_pages=int(disc_cfg.get("max_pages", 200)),
         enable_openapi=bool(disc_cfg.get("enable_openapi", True)),
         enable_graphql=bool(disc_cfg.get("enable_graphql", True)),
-        enable_grpc=bool(disc_cfg.get("enable_grpc", False)),
+        # grpcio'nun C-çekirdeği Python soket yamasını (core/egress) ATLAR →
+        # Tor/proxy aktifken gRPC yoklaması gerçek IP'yi sızdırırdı.
+        enable_grpc=bool(disc_cfg.get("enable_grpc", False)) and not _resolve_proxy(ctx),
         enable_version_scan=bool(disc_cfg.get("enable_version_scan", True)),
         enable_param_mining=bool(disc_cfg.get("enable_param_mining", True)),
         param_mine_limit=int(disc_cfg.get("param_mine_limit", 20)),

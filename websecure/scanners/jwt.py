@@ -242,10 +242,14 @@ class JWTScanner(BaseScanner):
     def _attack_hs256_brute(
         self, header: Dict, payload: Dict, token_str: str, bucket: str, url: str
     ) -> int:
-        if header.get("alg", "").upper() != "HS256":
+        # HS384/HS512 de aynı sözlük saldırısına açık — eskiden yalnız HS256
+        # deneniyor, diğer HMAC token'lar sessizce atlanıyordu.
+        alg = str(header.get("alg", "")).upper()
+        if alg not in _HS_HASHES:
             return 0
 
-        candidates: List[str] = []
+        # Hedefe-özgü adaylar (uygulama/alan adı sırrı gerçek dünyada çok yaygın).
+        candidates: List[str] = self._target_derived_secrets(url)
         ext = _load_ext_payloads("jwt_secrets")
         if ext:
             candidates.extend(ext)
@@ -262,15 +266,29 @@ class JWTScanner(BaseScanner):
         msg = f"{parts[0]}.{parts[1]}".encode()
         original_sig = parts[2]
 
-        for secret in candidates:
-            sig = jwt_sign(msg, secret, "HS256")
-            if sig == original_sig:
+        for secret in dict.fromkeys(candidates):
+            sig = jwt_sign(msg, secret, alg)
+            if hmac.compare_digest(sig, original_sig):
                 self.add(bucket, {
                     "type": "JWT Weak Secret", "severity": "Critical", "url": url,
-                    "details": f"HS256 secret cracked: '{secret}'",
+                    "details": f"{alg} secret cracked: '{secret}'",
                 })
                 return 1
         return 0
+
+    @staticmethod
+    def _target_derived_secrets(url: str) -> List[str]:
+        """Alan adından türetilen sır adayları: 'shop', 'shop-secret', 'shop_jwt' …"""
+        host = (urlparse(url).hostname or "").lower()
+        labels = [x for x in host.split(".") if x and x not in ("www", "api", "app")]
+        bases = list(dict.fromkeys([host, *labels[:-1]] if len(labels) > 1 else [host, *labels]))
+        out: List[str] = []
+        for b in bases:
+            if not b:
+                continue
+            out += [b, f"{b}-secret", f"{b}_secret", f"{b}secret", f"{b}-jwt",
+                    f"{b}_jwt", f"{b}123", b.upper(), b.capitalize()]
+        return out
 
     # -------------------------------------------------------------------------
     # Attack 4: RS256/ES256 -> HS256 algorithm confusion

@@ -778,6 +778,11 @@ def run_discovery_extended(ctx) -> None:
     c_cfg.browser_max_pages = int(
         _get_config(ctx, "crawl.browser.max_pages", c_cfg.browser_max_pages)
     )
+    # Tarayıcı sayfa zaman aşımı — tarayıcı-crawler fazıyla aynı kaynak (browser.timeout_ms).
+    c_cfg.browser_timeout_ms = int(
+        _get_config(ctx, "crawl.browser.timeout_ms",
+                    _get_config(ctx, "browser.timeout_ms", c_cfg.browser_timeout_ms))
+    )
     # [Check 5] Proxy/Evasion
     proxy_server = _resolve_proxy(ctx)
     if proxy_server:

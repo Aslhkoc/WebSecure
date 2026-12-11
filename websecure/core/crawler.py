@@ -21,8 +21,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import socket
-import ssl
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from collections import deque
@@ -489,20 +487,30 @@ class GRPCProber:
                 return result
         return []
 
+    _TIMEOUT_S: float = 5.0
+
     def _try_reflection(self, host: str, port: int) -> List[Dict[str, Any]]:
+        """gRPC reflection ile servis listesi. Her dış-IO sınırlı: kanal hazır olma
+        ve RPC çağrısı _TIMEOUT_S ile kesilir (eskiden timeout'suz → faz asılıyordu).
+        grpcio yoksa keşif atlanır: yalnız HTTP/2 ALPN'i gRPC kanıtı DEĞİLDİR
+        (her h2 sitesi 'unknown_grpc' sayılıp sahte bulgu üretiyordu)."""
         try:
             import grpc
             from grpc_reflection.v1alpha import reflection_pb2, reflection_pb2_grpc
-
+        except ImportError:
+            return []
+        channel = None
+        try:
             creds = grpc.ssl_channel_credentials() if port in (443, 8443) else None
             channel = (
                 grpc.secure_channel(f"{host}:{port}", creds)
                 if creds else grpc.insecure_channel(f"{host}:{port}")
             )
+            grpc.channel_ready_future(channel).result(timeout=self._TIMEOUT_S)
             stub = reflection_pb2_grpc.ServerReflectionStub(channel)
             req = reflection_pb2.ServerReflectionRequest(list_services="")
             services: List[Dict[str, Any]] = []
-            for resp in stub.ServerReflectionInfo(iter([req])):
+            for resp in stub.ServerReflectionInfo(iter([req]), timeout=self._TIMEOUT_S):
                 lr = getattr(resp, "list_services_response", None)
                 for svc in (getattr(lr, "service", None) or []):
                     services.append({
@@ -511,31 +519,16 @@ class GRPCProber:
                         "methods": [],
                         "source": "grpc_reflection",
                     })
-            channel.close()
             return services
-        except ImportError:
-            return self._alpn_detect(host, port)
         except Exception as exc:
             _logger.debug(f"[GRPCProber] {host}:{port}: {exc}")
             return []
-
-    def _alpn_detect(self, host: str, port: int) -> List[Dict[str, Any]]:
-        if port not in (443, 8443):
-            return []
-        try:
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            ctx.set_alpn_protocols(["h2", "http/1.1"])
-            with socket.create_connection((host, port), timeout=3) as s:
-                with ctx.wrap_socket(s, server_hostname=host) as tls:
-                    proto = tls.selected_alpn_protocol()
-            if proto == "h2":
-                return [{"service": "unknown_grpc", "port": port,
-                         "methods": [], "source": "h2_alpn_detected"}]
-        except Exception as _fix_e:
-            _logger.debug(f"[core.crawler] {type(_fix_e).__name__}: {_fix_e!r}")
-        return []
+        finally:
+            if channel is not None:
+                try:
+                    channel.close()
+                except Exception as _close_e:
+                    _logger.debug(f"[GRPCProber] channel close: {_close_e!r}")
 
 
 # ---------------------------------------------------------------------------

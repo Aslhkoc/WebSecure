@@ -62,16 +62,28 @@ class MassAssignmentScanner(BaseScanner):
 
     name = "mass_assignment"
     MAX_WORKERS = 4
+    MAX_ENDPOINTS = 12   # uç × 3 metot × ~400 istek — tavan watchdog'u korur
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.sensitive_keys: List[str] = list(SENSITIVE_KEYS)
 
     def run(self, url: str, **kwargs) -> Dict:
         bucket = self.name
         self.results.setdefault(bucket, [])
 
-        endpoints: List[str] = kwargs.get("endpoints") or []
-        if not endpoints:
-            endpoints = self._discover_api_endpoints(url)
+        # Config'ten ek alanlar (offensive.mass_assignment.fields) önce denenir.
+        extra = [str(f) for f in (kwargs.get("extra_fields") or []) if f]
+        self.sensitive_keys = list(dict.fromkeys(extra + SENSITIVE_KEYS))
+
+        # Keşfedilen uçlar (runner'dan) + sabit API yolu yoklaması BİRLİKTE:
+        # eskiden endpoints verilince yoklama atlanıyor, verilmeyince keşif hiç
+        # kullanılmıyordu.
+        endpoints: List[str] = list(kwargs.get("endpoints") or [])
+        endpoints += self._discover_api_endpoints(url)
         if url not in endpoints:
             endpoints.insert(0, url)
+        endpoints = list(dict.fromkeys(endpoints))[: self.MAX_ENDPOINTS]
 
         logger.info(f"[MassAssign] Scanning {len(endpoints)} endpoints")
 
@@ -154,7 +166,7 @@ class MassAssignmentScanner(BaseScanner):
         with ContextThreadPoolExecutor(max_workers=self.MAX_WORKERS) as pool:
             futures = {
                 pool.submit(test_one, k, v): (k, v)
-                for k in SENSITIVE_KEYS
+                for k in self.sensitive_keys
                 for v in ESCALATION_VALUES
             }
             for f in as_completed(futures):
@@ -207,7 +219,7 @@ class MassAssignmentScanner(BaseScanner):
             logger.debug(f"[MassAssign] Form injection baseline request failed for {url!r}: {exc!r}")
             return
 
-        for key in SENSITIVE_KEYS[:12]:       # top-priority fields only
+        for key in self.sensitive_keys[:12]:  # top-priority fields only (config alanları önde)
             for val in ESCALATION_VALUES[:4]:
                 attack = {**baseline, key: str(val)}
                 try:
@@ -342,6 +354,6 @@ def run(url: str, session=None, results: dict = None, debug: bool = False, **kwa
         results=results if results is not None else {},
         debug=debug,
     )
-    endpoints = kwargs.get("endpoints") or []
-    scanner.run(url, endpoints=endpoints)
+    scanner.run(url, endpoints=kwargs.get("endpoints") or [],
+                extra_fields=kwargs.get("extra_fields") or [])
     return scanner.results.get("mass_assignment", [])
