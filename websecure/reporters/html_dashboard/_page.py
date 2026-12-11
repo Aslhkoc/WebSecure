@@ -685,6 +685,19 @@ def _render_page(scan_date, target, stats, total_issues, target_ip, js_files_htm
             html += `</div>`;
         }}
 
+        // --- 3b. Aktif yeniden doğrulama (core.active_verifier) ---
+        const av = (d.active_verification && typeof d.active_verification === 'object') ? d.active_verification : null;
+        if (av) {{
+            const avColor = av.verdict === 'confirmed' ? 'var(--sev-low)' : (av.verdict === 'refuted' ? 'var(--sev-critical)' : 'var(--text-muted)');
+            const avLabel = av.verdict === 'confirmed' ? '✓ Bağımsız olarak yeniden üretildi' : (av.verdict === 'refuted' ? '✗ Yeniden üretilemedi' : '? Belirsiz (bu yöntemle gözlenemez)');
+            html += `<div style="margin:12px 0; border:1px solid ${{avColor}}; border-radius:4px; padding:10px;">`;
+            html += `<div style="font-weight:600; color:${{avColor}}; margin-bottom:6px;">🔁 Aktif Doğrulama — ${{escapeHtml(avLabel)}}</div>`;
+            html += `<div style="font-size:0.85rem; color:var(--text-muted); margin-bottom:6px;">Yöntem: <code>${{escapeHtml(String(av.method || '-'))}}</code> · ${{escapeHtml(String(av.requests ?? 0))}} istek</div>`;
+            if (av.evidence) html += `<div style="font-size:0.88rem; margin-bottom:6px;">${{escapeHtml(String(av.evidence))}}</div>`;
+            if (av.poc) html += `<div style="font-size:0.8rem; color:var(--text-muted);">Yeniden üretme komutu:</div><pre style="background:#0d1117; border-radius:4px; padding:8px; font-size:0.82rem; overflow-x:auto; white-space:pre-wrap; margin:4px 0 0 0;">${{escapeHtml(String(av.poc))}}</pre>`;
+            html += `</div>`;
+        }}
+
         // --- 4. Reason / Message ---
         const reasonVal = d.reason || d.message || d.description;
         if (reasonVal) {{
@@ -774,7 +787,7 @@ def _render_page(scan_date, target, stats, total_issues, target_ip, js_files_htm
         const handledKeys = new Set(["url","method","severity","location","param","confidence","score",
             "verified","confirmed","tool","scanner","source","technique","attack_type","attack","vector",
             "category","script","script_name","template","waf_bypass","bypass_technique","encoding",
-            "payload","poc","reason","message","description","request","raw_request","response","raw_response","evidence","extracted_data","ts"]);
+            "payload","poc","reason","message","description","request","raw_request","response","raw_response","evidence","extracted_data","ts","active_verification"]);
         const extraKeys = Object.keys(d).filter(k => !handledKeys.has(k) && !k.startsWith("_"));
         if (extraKeys.length > 0) {{
             html += `<details style="margin-top:12px;"><summary style="cursor:pointer; color:var(--text-muted); font-size:0.85rem;">▶ Tüm Ham Alanlar (${{extraKeys.length}})</summary>`;

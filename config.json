@@ -412,6 +412,13 @@
       "js_analysis": {
         "enabled": true
       }
+    },
+    "active_verification": {
+      "enabled": true,
+      "budget_seconds": 180,
+      "max_findings": 40,
+      "per_finding_requests": 40,
+      "browser": true
     }
   },
   "ci": {

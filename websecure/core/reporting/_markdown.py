@@ -282,6 +282,21 @@ def _render_scanned_areas(results: Dict) -> str:
     return "\n".join(lines)
 
 
+_AV_LABELS = {"confirmed": "✓ bağımsız olarak yeniden üretildi",
+              "refuted": "✗ yeniden üretilemedi",
+              "inconclusive": "? belirsiz (bu yöntemle gözlenemez)"}
+
+
+def _active_verification_line(it: Dict[str, Any]) -> str:
+    """core.active_verifier hükmünü tek satır olarak ver (yoksa boş)."""
+    av = it.get("active_verification")
+    if not isinstance(av, dict) or not av.get("verdict"):
+        return ""
+    label = _AV_LABELS.get(str(av["verdict"]), str(av["verdict"]))
+    return (f"**{label}** (`{av.get('method') or '-'}`, {av.get('requests', 0)} istek) — "
+            f"{av.get('evidence') or ''}")
+
+
 def _render_exploit_playbook(items: List[Dict]) -> str:
     krit = []
     for i in (items or []):
@@ -316,6 +331,9 @@ def _render_exploit_playbook(items: List[Dict]) -> str:
             lines.append("- Örnek Payloadlar:")
             for p in sample:
                 lines.append(f"  - `{str(p)}`")
+        _avl = _active_verification_line(it)
+        if _avl:
+            lines.append(f"- Aktif Doğrulama: {_avl}")
         poc_block = str(it.get('poc') or '').strip()
         if poc_block:
             lines.append("#### PoC (ham)")
@@ -815,7 +833,7 @@ def render_e_phase_markdown_report(results: Dict) -> str:
         lines.append(str(it.get("how_detected") or "—"))
         lines.append("")
         lines.append("**Nasıl Doğrulandı**")
-        lines.append(str(it.get("how_verified") or "—"))
+        lines.append(_active_verification_line(it) or str(it.get("how_verified") or "—"))
         lines.append("")
         lines.append("**Kullanılan Payload/Komut**")
         lines.append("")
@@ -828,6 +846,13 @@ def render_e_phase_markdown_report(results: Dict) -> str:
         for s in (it.get("repro_steps") or []):
             if isinstance(s, str):
                 lines.append(f"- {s}")
+        _av_poc = (it.get("active_verification") or {}).get("poc") if isinstance(
+            it.get("active_verification"), dict) else ""
+        if _av_poc:
+            lines.append("- Doğrulanmış yeniden üretme komutu:")
+            lines.append("```bash")
+            lines.append(str(_av_poc))
+            lines.append("```")
         lines.append("")
         lines.append("**Düzeltme Önerisi**")
         lines.append(str(it.get("remediation") or "—"))

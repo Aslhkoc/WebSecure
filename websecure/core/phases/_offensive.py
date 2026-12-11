@@ -1445,6 +1445,54 @@ _VERIFY_BUCKETS = {
 }
 
 
+_ACTIVE_VERIFY_SKIP = {"final", "meta", "oast_callbacks", "summary"}
+
+
+def _collect_verifiable(g_res: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Kovalardaki bulgu dict'leri (sarmalayıcı ``{"findings": [...]}`` açılır).
+    Aynı nesne iki kez dönmez — yerinde güncellenen nesneler raporu da besler."""
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for bucket, items in (g_res or {}).items():
+        if bucket in _ACTIVE_VERIFY_SKIP or not isinstance(items, list):
+            continue
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            nested = it.get("findings")
+            for f in (nested if isinstance(nested, list) else [it]):
+                if isinstance(f, dict) and id(f) not in seen:
+                    seen.add(id(f))
+                    out.append(f)
+    return out
+
+
+def _runner_active_verification(ctx) -> None:
+    """Derin doğrulama katman 1: bulguları bağımsız kanıtla yeniden üret
+    (core.active_verifier). verify_and_score'dan ÖNCE koşar ki CVSS/rapor hükmü görsün."""
+    from websecure.core.active_verifier import run_active_verification
+    from websecure.core.reporting import get_global_results
+    cfg = getattr(ctx, "config", {}) or {}
+    target = str(getattr(ctx, "url", None) or getattr(ctx, "target", None)
+                 or getattr(ctx, "base_url", None) or "")
+    # Rapor/results.json ctx.results'tan, verify_and_score global sonuçlardan beslenir
+    # ve ikisi AYRI kopyalardır → hüküm ikisine de yazılmalı (motor önbelleği aynı
+    # noktayı tek kez doğrular, ikinci kopya istek atmadan aynı hükmü alır).
+    _ctx_res = getattr(ctx, "results", {}) or {}
+    findings = _collect_verifiable(get_global_results())
+    _seen = {id(f) for f in findings}
+    findings += [f for f in _collect_verifiable(_ctx_res if isinstance(_ctx_res, dict) else {})
+                 if id(f) not in _seen]
+    if not findings or not target:
+        _logger.info(f"[phases] Aktif doğrulama atlandı (bulgu={len(findings)}, hedef={target!r})")
+        return
+    session = getattr(ctx, "session", None) or hardened_session()
+    stats = run_active_verification(
+        findings, session, target, _ctx_forms(getattr(ctx, "results", {}) or {}), cfg)
+    add_result("meta", {"stage": "active_verification", **stats})
+    _logger.info(f"[phases] Aktif doğrulama: {stats}")
+
+
 def _runner_verify_and_score(ctx) -> None:
     """Run verification + CVSS scoring + correlation on all accumulated findings."""
     try:
