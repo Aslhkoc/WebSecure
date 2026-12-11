@@ -26,6 +26,7 @@ bulgu üzerine işleme). Ağ hataları yutulur; motor taramayı asla düşürmez
 from __future__ import annotations
 
 import difflib
+import html
 import logging
 import random
 import re
@@ -33,7 +34,7 @@ import shlex
 import string
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
@@ -41,6 +42,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 _logger = logging.getLogger(__name__)
 
 _SEV_DOWN = {"Critical": "High", "High": "Medium", "Medium": "Low"}
+_SEV_RANK = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Info": 4}
 
 
 class Verdict(str, Enum):
@@ -168,6 +170,10 @@ class InjectionPointResolver:
         if forced:   # gövde alanı ama form kaydı yok: POST varsay (tahmin)
             return InjectionPoint(_strip_query(url), "POST", "body", param, {}, _benign("", param),
                                   variants=forced, guessed=True)
+        fm = str(finding.get("method") or "").upper()
+        if fm in ("POST", "PUT", "PATCH"):   # bulgu metodu kaydetmiş: gövde alanı (tahmin)
+            return InjectionPoint(_strip_query(url), fm, "body", param, {}, _benign("", param),
+                                  guessed=True)
         # Form kaydı yok: tek parametreli GET varsay (tahmin — yalnız bu parametreyle).
         return InjectionPoint(_strip_query(url), "GET", "query", param, {}, _benign("", param),
                               guessed=True)
@@ -226,25 +232,45 @@ class Requester:
             raise BudgetExceeded()          # kapsam dışı: asla gönderme
         self.used += 1
 
-    def send(self, point: InjectionPoint, value: str,
+    @staticmethod
+    def _flatten(data: Dict[str, Any]) -> Dict[str, Any]:
+        """Sözlük değerleri (NoSQL operatörü) form/query'de köşeli-parantez
+        gösterimine açılır: ``{"u": {"$ne": "x"}}`` → ``u[$ne]=x`` (Express qs / PHP)."""
+        out: Dict[str, Any] = {}
+        for k, v in data.items():
+            if isinstance(v, dict):
+                out.update({f"{k}[{op}]": ov for op, ov in v.items()})
+            else:
+                out[k] = v
+        return out
+
+    def fetch(self, url: str, follow_redirects: bool = False) -> Optional[Sent]:
+        """Kaynağın kendisini (dosya/sayfa) parametresiz yeniden çek."""
+        self._guard(url)
+        r = self._call("GET", url, follow_redirects=follow_redirects)
+        if r is None:
+            return None
+        return self._wrap("resource", r, f"curl -sk -D - {shlex.quote(url)}")
+
+    def send(self, point: InjectionPoint, value: Any,
              follow_redirects: bool = True) -> List[Sent]:
-        data = dict(point.params)
+        data: Dict[str, Any] = dict(point.params)
         data[point.param] = value
         out: List[Sent] = []
         if point.location == "query":
             self._guard(point.url)
-            full = f"{point.url}?{urlencode(data)}"
+            full = f"{point.url}?{urlencode(self._flatten(data))}"
             r = self._call("GET", full, follow_redirects=follow_redirects)
             if r is not None:
                 out.append(self._wrap("query", r, f"curl -sk {shlex.quote(full)}"))
             return out
         for variant in point.variants:
             self._guard(point.url)
-            kw = {"data": data} if variant == "form" else {"json": data}
+            kw = {"data": self._flatten(data)} if variant == "form" else {"json": data}
             r = self._call(point.method, point.url, follow_redirects=follow_redirects, **kw)
             if r is None:
                 continue
-            body = urlencode(data) if variant == "form" else _json_dumps(data)
+            body = urlencode(self._flatten(data)) if variant == "form" else _json_dumps(data)
             ctype = ("application/x-www-form-urlencoded" if variant == "form"
                      else "application/json")
             poc = (f"curl -sk -X {point.method} {shlex.quote(point.url)} "
@@ -292,6 +318,47 @@ def _is_blind(finding: Dict[str, Any]) -> bool:
     return any(k in blob for k in ("time", "blind", "oob", "oast", "sleep", "delay", "callback"))
 
 
+def _norm_resp(s: Sent, *injected: str) -> str:
+    """Karşılaştırma için yanıt özü: durum + gövde, enjekte edilen metinler çıkarılmış
+    (yansıma farkı doğru/yanlış farkı sanılmasın)."""
+    t = s.text or ""
+    for v in injected:
+        if v:
+            for form in (v, urlencode({"": v})[1:], html.escape(v, quote=True),
+                         html.escape(v, quote=False)):
+                t = t.replace(form, "")
+    return f"{s.status}|{t[:6000]}"
+
+
+def _similarity(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def _stable_differential(req: Requester, t_point: InjectionPoint, t_val: Any,
+                         f_point: InjectionPoint, f_val: Any,
+                         strip: Tuple[str, ...] = ()) -> Optional[Tuple[str, Sent, float]]:
+    """Doğru ve yanlış ikiz farklı yanıt veriyor VE her ikisi iki turda kararlı mı?
+    Kararlılık turu rastgele/dinamik sayfanın 'fark' sanılmasını eler.
+    Döner: (varyant, doğru-ikiz yanıtı, benzerlik) ya da None."""
+    st = tuple(x for x in ((t_val if isinstance(t_val, str) else ""), *strip) if x)
+    sf = tuple(x for x in ((f_val if isinstance(f_val, str) else ""), *strip) if x)
+    t1, f1 = _by_variant(req.send(t_point, t_val)), _by_variant(req.send(f_point, f_val))
+    for v in t1:
+        if v not in f1:
+            continue
+        tn, fn = _norm_resp(t1[v], *st), _norm_resp(f1[v], *sf)
+        sim = _similarity(tn, fn)
+        if sim > 0.95:
+            continue
+        t2, f2 = _by_variant(req.send(t_point, t_val)), _by_variant(req.send(f_point, f_val))
+        if v not in t2 or v not in f2:
+            continue
+        if (_similarity(tn, _norm_resp(t2[v], *st)) > 0.98
+                and _similarity(fn, _norm_resp(f2[v], *sf)) > 0.98):
+            return v, t1[v], sim
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Doğrulayıcılar (Strategy)
 # ---------------------------------------------------------------------------
@@ -310,6 +377,27 @@ class Verifier(ABC):
         """Tarayıcının KENDİ payload'ı yeniden gönderildiğinde orijinal sinyal hâlâ
         görünüyor mu? Görünüyorsa bağımsız kanıt alınamasa da bulgu çürütülmez."""
         return False
+
+    def locate(self, finding: Dict[str, Any], resolver: "InjectionPointResolver",
+               target: str) -> Optional[InjectionPoint]:
+        """Bulgunun yeniden oynatılacağı nokta. Enjeksiyon türleri parametre ister."""
+        return resolver.resolve(finding)
+
+
+class _ResourceVerifier(Verifier):
+    """Parametresiz bulgular (dosya ifşası, başlık eksikliği): nokta = kaynağın
+    kendisi. ``param`` alanı konuyu taşır (aynı URL'deki farklı başlıklar ayrı
+    doğrulanır, önbellekte birbirinin hükmünü almaz)."""
+
+    def _subject(self, finding: Dict[str, Any]) -> str:
+        return self.name
+
+    def locate(self, finding: Dict[str, Any], resolver: "InjectionPointResolver",
+               target: str) -> Optional[InjectionPoint]:
+        url = str(finding.get("url") or finding.get("endpoint") or target or "").split("#", 1)[0]
+        if not url.startswith(("http://", "https://")):
+            return None
+        return InjectionPoint(url, "GET", "resource", self._subject(finding), variants=())
 
 
 class _ProductOracleVerifier(Verifier):
@@ -448,18 +536,6 @@ class SQLiVerifier(Verifier):
     def replay_signal(self, finding: Dict[str, Any], base: Optional[Sent], s: Sent) -> bool:
         return bool(self._errors(s.text) - self._errors(base.text if base else ""))
 
-    @staticmethod
-    def _norm(s: Sent, *injected: str) -> str:
-        t = s.text or ""
-        for v in injected:
-            if v:
-                t = t.replace(v, "").replace(urlencode({"": v})[1:], "")
-        return f"{s.status}|{t[:6000]}"
-
-    @staticmethod
-    def _sim(a: str, b: str) -> float:
-        return difflib.SequenceMatcher(None, a, b).ratio()
-
     def _error_toggle(self, point: InjectionPoint, base: Dict[str, Sent],
                       req: Requester) -> Optional[VerificationResult]:
         b = point.base_value
@@ -484,23 +560,13 @@ class SQLiVerifier(Verifier):
             (f"{b}' OR '{n}'='{n}", f"{b}' OR '{n}'='{n + 1}"),
         ]
         for t_pl, f_pl in contexts:
-            t1, f1 = _by_variant(req.send(point, t_pl)), _by_variant(req.send(point, f_pl))
-            for v in t1:
-                if v not in f1:
-                    continue
-                tn, fn = self._norm(t1[v], t_pl), self._norm(f1[v], f_pl)
-                if self._sim(tn, fn) > 0.95:
-                    continue
-                # Kararlılık: koşulları TEKRAR gönder — rastgele/dinamik sayfa FP'sini eler.
-                t2, f2 = _by_variant(req.send(point, t_pl)), _by_variant(req.send(point, f_pl))
-                if v not in t2 or v not in f2:
-                    continue
-                if (self._sim(tn, self._norm(t2[v], t_pl)) > 0.98
-                        and self._sim(fn, self._norm(f2[v], f_pl)) > 0.98):
-                    return VerificationResult(
-                        Verdict.CONFIRMED, "sqli:boolean_differential",
-                        f"doğru koşul ({t_pl}) ≠ yanlış koşul ({f_pl}), iki turda kararlı ({v}); "
-                        f"benzerlik={self._sim(tn, fn):.2f}", t1[v].poc)
+            hit = _stable_differential(req, point, t_pl, point, f_pl)
+            if hit:
+                v, sent, sim = hit
+                return VerificationResult(
+                    Verdict.CONFIRMED, "sqli:boolean_differential",
+                    f"doğru koşul ({t_pl}) ≠ yanlış koşul ({f_pl}), iki turda kararlı ({v}); "
+                    f"benzerlik={sim:.2f}", sent.poc)
         return None
 
     def verify(self, point: InjectionPoint, finding: Dict[str, Any],
@@ -602,6 +668,294 @@ class OpenRedirectVerifier(Verifier):
                                   "dış host'a ne Location ne istemci yönlendirmesi üretildi")
 
 
+_NOSQL_ERROR = re.compile(
+    r"MongoServerError|MongoError|unknown (?:top level )?operator|BadValue|CastError|"
+    r"\$where|BSON(?:Error|TypeError)|Cannot apply \$|mongo(?:ose|db)[^\n]{0,40}error", re.I)
+
+
+class NoSQLiVerifier(Verifier):
+    """Kanıt: operatör ikizleri. ``{"$ne": R}`` (her şeyle eşleşir) ile ``{"$eq": R}``
+    (hiçbir şeyle) yalnız OPERATÖR ADIYLA ayrılır; uygulama değeri düz metin sayıyorsa
+    ikisi aynı yanıtı verir. Farklı + iki turda kararlıysa operatör sorguya ulaşmıştır.
+    Giriş formları için diğer alanlara da aynı operatör (kimlik doğrulama atlatma
+    biçimi) denenir. JSON gövde ve köşeli-parantez (``u[$ne]=``) gösterimi."""
+    name = "nosqli"
+
+    def handles(self, vtype: str) -> bool:
+        return "nosql" in vtype or "mongo" in vtype
+
+    def replay_signal(self, finding: Dict[str, Any], base: Optional[Sent], s: Sent) -> bool:
+        if base is None:
+            return False
+        if base.status >= 300 and 200 <= s.status < 300:      # ör. 401 → 200 atlatma
+            return True
+        # Aynı durum: içerik belirgin değişmeli (yansıma silinmiş; taban değerin kendi
+        # yansıması küçük sayfalarda farkı şişirmesin diye eşik düşük).
+        pl = str(finding.get("payload") or "")
+        return base.status == s.status and _similarity(
+            _norm_resp(base), _norm_resp(s, pl)) < 0.75
+
+    @staticmethod
+    def _all_fields(point: InjectionPoint, op: Any) -> InjectionPoint:
+        return replace(point, params={k: op for k in point.params})
+
+    def _operator_error(self, point: InjectionPoint, base: Dict[str, Sent],
+                        req: Requester) -> Optional[VerificationResult]:
+        for s in req.send(point, {"$wsvbadop": 1}):
+            m = _NOSQL_ERROR.search(s.text or "")
+            b = base.get(s.variant)
+            if m and (b is None or not _NOSQL_ERROR.search(b.text or "")):
+                return VerificationResult(
+                    Verdict.CONFIRMED, "nosqli:operator_error",
+                    f"geçersiz operatör $wsvbadop sorgu motoru hatası üretti: '{m.group(0)}' "
+                    f"({s.variant})", s.poc)
+        return None
+
+    def verify(self, point: InjectionPoint, finding: Dict[str, Any],
+               req: Requester) -> VerificationResult:
+        base = _by_variant(req.send(point, point.base_value))
+        if not base:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name, "hedefe ulaşılamadı")
+        r = f"wsv{_token()}"
+        pairs: List[Tuple[Any, Any, str]] = [
+            ({"$ne": r}, {"$eq": r}, "$ne/$eq"),
+            ({"$regex": ".*"}, {"$regex": f"^{r}$"}, "$regex"),
+            ({"$gt": ""}, {"$lt": ""}, "$gt/$lt"),
+        ]
+        for t_op, f_op, label in pairs:
+            shapes = [(point, point, "alan")]
+            if point.params:
+                shapes.append((self._all_fields(point, t_op), self._all_fields(point, f_op),
+                               "tüm alanlar"))
+            for t_pt, f_pt, scope in shapes:
+                hit = _stable_differential(req, t_pt, t_op, f_pt, f_op, strip=(r,))
+                if hit:
+                    v, sent, sim = hit
+                    return VerificationResult(
+                        Verdict.CONFIRMED, "nosqli:operator_differential",
+                        f"{label} operatör ikizleri farklı yanıt, iki turda kararlı "
+                        f"({v}, {scope}); benzerlik={sim:.2f}", sent.poc)
+        b = point.base_value
+        hit = _stable_differential(req, point, f"{b}' || '1'=='1", point, f"{b}' || '1'=='2")
+        if hit:
+            v, sent, sim = hit
+            return VerificationResult(Verdict.CONFIRMED, "nosqli:where_js_differential",
+                                      f"$where JS doğru/yanlış koşul farkı ({v}); "
+                                      f"benzerlik={sim:.2f}", sent.poc)
+        res = self._operator_error(point, base, req)
+        if res:
+            return res
+        if _is_blind(finding):
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name,
+                                      "zaman/kör tabanlı — operatör farkı gözlenmiyor")
+        return VerificationResult(Verdict.REFUTED, self.name,
+                                  "operatör ikizleri (ne/eq, regex, gt/lt, $where) hiçbir "
+                                  "gövde biçiminde fark üretmedi")
+
+
+# --- Parametresiz bulgular: dosya ifşası, çerçeveleme, güvenlik başlıkları ----------
+
+_SECRET_KEY_LINE = re.compile(
+    r"""(?im)^\s*(?:export\s+)?["']?([A-Z0-9_.\-]*(?:SECRET|PASSW(?:OR)?D|PWD|TOKEN|API[_-]?KEY|"""
+    r"""ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|CLIENT[_-]?SECRET)[A-Z0-9_.\-]*)["']?\s*[=:]\s*"""
+    r"""["']?([^\s"'#,]{4,})""")
+_PLACEHOLDER = {"changeme", "password", "secret", "xxx", "xxxx", "null", "none", "true",
+                "false", "todo", "example", "your_key_here"}
+
+
+def _secret_keys(text: str) -> List[str]:
+    """Gövdedeki sır taşıyan anahtar ADLARI (değerler asla raporlanmaz)."""
+    keys: List[str] = []
+    for m in _SECRET_KEY_LINE.finditer(text or ""):
+        val = m.group(2)
+        if val.lower() in _PLACEHOLDER or val[0] in "$<{%":
+            continue
+        if m.group(1) not in keys:
+            keys.append(m.group(1))
+    if re.search(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", text or ""):
+        keys.append("PRIVATE KEY bloğu")
+    return keys[:8]
+
+
+def _control_path(url: str, tok: str) -> str:
+    """Aynı dizinde, aynı uzantılı, OLMAYAN bir dosya (catch-all kontrolü)."""
+    p = urlparse(url)
+    head, _, name = p.path.rpartition("/")
+    dot = name.rfind(".")
+    ext = name[dot:] if dot > 0 else (name if name.startswith(".") else "")
+    return urlunparse((p.scheme, p.netloc, f"{head}/wsv{tok}{ext}", "", "", ""))
+
+
+class SensitiveFileVerifier(_ResourceVerifier):
+    """Kanıt: dosya YENİDEN çekilir (yönlendirme izlenmez) + aynı uzantılı olmayan
+    kardeş dosya kontrolü (catch-all/soft-404 aynı gövdeyi döndürür) + dosya türü
+    içerik imzası + sır anahtarları (yalnız adlar)."""
+    name = "sensitive_file"
+
+    def handles(self, vtype: str) -> bool:
+        return ("sensitive file" in vtype or "file exposure" in vtype
+                or ("exposed" in vtype and "file" in vtype))
+
+    @staticmethod
+    def _checks() -> Tuple[Any, Any]:
+        try:
+            from websecure.scanners.passive_recon import (file_content_signature,
+                                                          looks_like_html_shell)
+            return file_content_signature, looks_like_html_shell
+        except Exception:  # noqa: BLE001 — imza tablosu yoksa yalnız kontrol+sır kanıtı
+            return (lambda f, c: None), (lambda c, ct: "<html" in (c or "")[:2048].lower())
+
+    def verify(self, point: InjectionPoint, finding: Dict[str, Any],
+               req: Requester) -> VerificationResult:
+        s = req.fetch(point.url)
+        if s is None:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name, "hedefe ulaşılamadı")
+        if s.status in (404, 410) or 300 <= s.status < 400:
+            where = s.headers.get("location", "")
+            return VerificationResult(Verdict.REFUTED, self.name,
+                                      f"dosya artık sunulmuyor (HTTP {s.status}"
+                                      + (f" → {where}" if where else "") + ")")
+        if s.status != 200:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name,
+                                      f"HTTP {s.status} (engel/yetki/sunucu hatası)")
+        body = s.text or ""
+        if not body.strip():
+            return VerificationResult(Verdict.REFUTED, self.name, "dosya boş döndü")
+        ctl = req.fetch(_control_path(point.url, _token()))
+        if (ctl is not None and ctl.status == 200
+                and _similarity(body[:4000], (ctl.text or "")[:4000]) >= 0.90):
+            return VerificationResult(Verdict.REFUTED, self.name,
+                                      "olmayan kardeş dosya da aynı içeriği döndürüyor (catch-all/soft-404)")
+        signature, html_shell = self._checks()
+        fname = urlparse(point.url).path.lower()
+        sig = signature(fname, body)
+        if sig is False:
+            return VerificationResult(Verdict.REFUTED, self.name,
+                                      "içerik dosya türünün imzasına uymuyor")
+        is_html_file = fname.endswith((".html", ".htm", ".php", ".asp", ".aspx", ".jsp"))
+        if sig is None and not is_html_file and html_shell(body, s.headers.get("content-type", "")):
+            return VerificationResult(Verdict.REFUTED, self.name,
+                                      "dosya yerine HTML sayfası döndü (app-shell/soft-404)")
+        keys = _secret_keys(body)
+        secrets = f"; sır anahtarları: {', '.join(keys)}" if keys else ""
+        if sig or keys:
+            return VerificationResult(
+                Verdict.CONFIRMED, "file:content_signature" if sig else "file:secret_content",
+                f"HTTP 200, {len(body)} bayt, dosya türü imzası "
+                f"{'tuttu' if sig else 'yok'}; olmayan kardeş dosya farklı{secrets}", s.poc)
+        return VerificationResult(Verdict.INCONCLUSIVE, self.name,
+                                  "dosya sunuluyor ve benzersiz, ama içerik türü imzalanamıyor "
+                                  "ve sır anahtarı yok — hassasiyet elle değerlendirilmeli", s.poc)
+
+
+def _frame_protection(headers: Dict[str, str]) -> str:
+    """Çerçevelemeyi gerçekten engelleyen başlık (yoksa ""). CSP frame-ancestors
+    varsa modern tarayıcılar XFO'yu yok sayar; ``*`` ya da yalnız şema kaynağı korumaz."""
+    csp = headers.get("content-security-policy", "").lower()
+    fa = [v.split() for v in re.findall(r"frame-ancestors\s+([^;,]*)", csp)]
+    fa = [v for v in fa if v]
+    if fa:
+        for toks in fa:
+            if "*" not in toks and not set(toks) <= {"http:", "https:", "data:", "blob:"}:
+                return "CSP frame-ancestors " + " ".join(toks)
+        return ""
+    xfo = headers.get("x-frame-options", "").split(",")[0].strip().lower()
+    return f"X-Frame-Options: {xfo.upper()}" if xfo in ("deny", "sameorigin") else ""
+
+
+class ClickjackingVerifier(_ResourceVerifier):
+    """Kanıt: sayfa yeniden çekilir; HTML ise ve geçerli koruma yoksa GERÇEK
+    tarayıcıda iframe'e yüklenir (Chromium engelliyse çerçeve hata sayfasına düşer)."""
+    name = "clickjacking"
+
+    def __init__(self, browser: Optional["_BrowserProbe"] = None):
+        self.browser = browser
+
+    def handles(self, vtype: str) -> bool:
+        return ("clickjacking" in vtype or "x-frame-options" in vtype or " xfo" in vtype
+                or "frame-ancestors" in vtype)
+
+    def verify(self, point: InjectionPoint, finding: Dict[str, Any],
+               req: Requester) -> VerificationResult:
+        s = req.fetch(point.url, follow_redirects=True)
+        if s is None:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name, "hedefe ulaşılamadı")
+        if not 200 <= s.status < 300:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name, f"sayfa HTTP {s.status}")
+        ct = s.headers.get("content-type", "").lower()
+        if ct and "html" not in ct:
+            return VerificationResult(Verdict.REFUTED, self.name,
+                                      f"yanıt HTML değil ({ct.split(';')[0]}) — çerçeveleme saldırısı anlamsız")
+        prot = _frame_protection(s.headers)
+        if prot:
+            return VerificationResult(Verdict.REFUTED, self.name, f"çerçeveleme engelli: {prot}")
+        framed = self.browser.framed(point.url, req) if self.browser is not None else None
+        if framed is True:
+            return VerificationResult(Verdict.CONFIRMED, "clickjacking:browser_framed",
+                                      "gerçek tarayıcıda yabancı sayfanın iframe'ine yüklendi; "
+                                      "XFO ve CSP frame-ancestors yok", s.poc)
+        if framed is False:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name,
+                                      "başlıklar korumasız ama tarayıcı çerçeveyi yüklemedi "
+                                      "(frame-buster/ağ) — elle doğrulanmalı", s.poc)
+        return VerificationResult(Verdict.CONFIRMED, "clickjacking:header_analysis",
+                                  "yeniden çekilen HTML yanıtta XFO (DENY/SAMEORIGIN) ve kısıtlayıcı "
+                                  "CSP frame-ancestors yok", s.poc)
+
+
+_HEADER_RULES: Tuple[Tuple[Tuple[str, ...], str, Any], ...] = (
+    (("hsts", "strict-transport-security"), "strict-transport-security",
+     lambda v: bool(re.search(r"max-age\s*=\s*\"?[1-9]", v, re.I))),
+    (("x-content-type-options", "xxo", "nosniff"), "x-content-type-options",
+     lambda v: v.strip().lower().startswith("nosniff")),
+    (("referrer-policy",), "referrer-policy",
+     lambda v: bool(v.strip()) and "unsafe-url" not in v.lower()),
+    (("permissions-policy",), "permissions-policy", lambda v: bool(v.strip())),
+    (("content-security-policy", "csp"), "content-security-policy", lambda v: bool(v.strip())),
+)
+
+
+class SecurityHeaderVerifier(_ResourceVerifier):
+    """Eksik/zayıf güvenlik başlığı: sayfa yeniden çekilir, başlık gerçekten yok/zayıf
+    mı bakılır (aynı URL'deki farklı başlıklar ayrı doğrulanır)."""
+    name = "security_header"
+
+    @staticmethod
+    def _rule(vtype: str) -> Optional[Tuple[Tuple[str, ...], str, Any]]:
+        if not any(k in vtype for k in ("missing", "eksik", "weak", "zayıf", "not set", "invalid")):
+            return None
+        return next((r for r in _HEADER_RULES if any(t in vtype for t in r[0])), None)
+
+    def handles(self, vtype: str) -> bool:
+        return self._rule(vtype) is not None
+
+    def _subject(self, finding: Dict[str, Any]) -> str:
+        rule = self._rule(_vtype(finding))
+        return rule[1] if rule else self.name
+
+    def verify(self, point: InjectionPoint, finding: Dict[str, Any],
+               req: Requester) -> VerificationResult:
+        rule = next((r for r in _HEADER_RULES if r[1] == point.param), None)
+        if rule is None:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name, "başlık türü tanınmadı")
+        header, valid = rule[1], rule[2]
+        if header == "strict-transport-security" and not point.url.startswith("https://"):
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name,
+                                      "HSTS yalnız HTTPS yanıtında anlamlı (uç HTTP)")
+        s = req.fetch(point.url, follow_redirects=True)
+        if s is None:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name, "hedefe ulaşılamadı")
+        if s.status >= 500:
+            return VerificationResult(Verdict.INCONCLUSIVE, self.name, f"sayfa HTTP {s.status}")
+        value = s.headers.get(header, "")
+        if value and valid(value):
+            return VerificationResult(Verdict.REFUTED, self.name,
+                                      f"başlık mevcut ve geçerli: {header}: {value[:120]}")
+        state = f"zayıf değer '{value[:120]}'" if value else "yok"
+        return VerificationResult(Verdict.CONFIRMED, "header:refetch",
+                                  f"yeniden çekilen yanıtta {header} {state} (HTTP {s.status})", s.poc)
+
+
 # ---------------------------------------------------------------------------
 # Tarayıcı (XSS yürütme kanıtı) — isteğe bağlı, tembel, tek örnek
 # ---------------------------------------------------------------------------
@@ -612,29 +966,65 @@ class _BrowserProbe:
         self._browser: Any = None
         self._failed = False
 
-    def title_after(self, url: str, req: Requester) -> str:
+    def _with_page(self, url: str, req: Requester, action: Any) -> Any:
+        """Bütçe/kapsam korumalı tek sayfa. Tarayıcı başlatılamazsa kalıcı olarak
+        kapanır (None); sayfa düzeyi hata yalnız bu denemeyi düşürür (None)."""
         if self._failed:
-            return ""
-        try:
-            req._guard(url)
-            if self._browser is None:
+            return None
+        req._guard(url)
+        if self._browser is None:
+            try:
                 from playwright.sync_api import sync_playwright
                 self._pw = sync_playwright().start()
                 self._browser = self._pw.chromium.launch(headless=True)
+            except Exception as exc:  # noqa: BLE001 — tarayıcı yoksa başlık/yansıma kanıtına düş
+                _logger.debug("[ActiveVerify] browser probe unavailable: %r", exc)
+                self._failed = True
+                return None
+        try:
             page = self._browser.new_page()
-            try:
-                page.on("dialog", lambda d: d.dismiss())
-                page.goto(url, timeout=10000, wait_until="load")
-                page.wait_for_timeout(800)
-                return str(page.title() or "")
-            finally:
-                page.close()
-        except BudgetExceeded:
-            raise
-        except Exception as exc:  # noqa: BLE001 — tarayıcı yoksa yansıma kanıtına düş
-            _logger.debug("[ActiveVerify] browser probe unavailable: %r", exc)
+        except Exception as exc:  # noqa: BLE001
+            _logger.debug("[ActiveVerify] browser new_page: %r", exc)
             self._failed = True
-            return ""
+            return None
+        try:
+            page.on("dialog", lambda d: d.dismiss())
+            return action(page)
+        except Exception as exc:  # noqa: BLE001
+            _logger.debug("[ActiveVerify] browser page error on %s: %r", url, exc)
+            return None
+        finally:
+            try:
+                page.close()
+            except Exception as exc:  # noqa: BLE001
+                _logger.debug("[ActiveVerify] page.close: %r", exc)
+
+    def title_after(self, url: str, req: Requester) -> str:
+        def act(page: Any) -> str:
+            page.goto(url, timeout=10000, wait_until="load")
+            page.wait_for_timeout(800)
+            return str(page.title() or "")
+        return self._with_page(url, req, act) or ""
+
+    def framed(self, url: str, req: Requester) -> Optional[bool]:
+        """Sayfa yabancı (about:blank) bir sayfanın iframe'ine yükleniyor mu?
+        True = yüklendi, False = tarayıcı engelledi, None = gözlenemedi."""
+        host = (urlparse(url).hostname or "").lower()
+
+        def act(page: Any) -> Optional[bool]:
+            page.set_content(f'<iframe src="{html.escape(url, quote=True)}" width="900" '
+                             f'height="700"></iframe>', timeout=10000, wait_until="load")
+            page.wait_for_timeout(800)
+            if page.url not in ("about:blank", ""):
+                return None                      # frame-buster üst pencereyi taşıdı
+            kids = [fr for fr in page.frames if fr is not page.main_frame]
+            if not kids:
+                return None
+            child = kids[0].url or ""
+            if child.startswith("chrome-error:") or child in ("", "about:blank"):
+                return False
+            return (urlparse(child).hostname or "").lower() == host
+        return self._with_page(url, req, act)
 
     def close(self) -> None:
         for obj, meth in ((self._browser, "close"), (self._pw, "stop")):
@@ -662,14 +1052,17 @@ class ActiveVerificationEngine:
         dl = now + max(5.0, budget_seconds)
         self.deadline = min(dl, deadline) if deadline else dl
         self.session = session
+        self.target = target
         self.scope_host = urlparse(target).hostname or ""
         self.resolver = InjectionPointResolver(forms)
         self.max_findings = max_findings
         self.per_finding_requests = per_finding_requests
         self._browser = _BrowserProbe() if use_browser else None
+        # Sıra önemli: özel olan genelden önce (NoSQL ⊄ SQL, clickjacking ⊄ başlık).
         self.verifiers: List[Verifier] = [
-            SQLiVerifier(), XSSVerifier(self._browser), CommandInjectionVerifier(),
-            SSTIVerifier(), LFIVerifier(), OpenRedirectVerifier(),
+            NoSQLiVerifier(), SQLiVerifier(), XSSVerifier(self._browser),
+            CommandInjectionVerifier(), SSTIVerifier(), LFIVerifier(), OpenRedirectVerifier(),
+            SensitiveFileVerifier(), ClickjackingVerifier(self._browser), SecurityHeaderVerifier(),
         ]
 
     def _pick(self, f: Dict[str, Any]) -> Optional[Verifier]:
@@ -680,12 +1073,15 @@ class ActiveVerificationEngine:
         stats = {"confirmed": 0, "refuted": 0, "inconclusive": 0, "skipped": 0}
         cache: Dict[Tuple[str, Tuple[Any, ...], bool], Dict[str, Any]] = {}
         done = 0
+        # Bütçe önce ağır bulgulara: başlık bulguları kritik enjeksiyonların yerini yemesin.
+        ordered = sorted((f for f in findings if isinstance(f, dict)),
+                         key=lambda f: _SEV_RANK.get(str(f.get("severity") or ""), len(_SEV_RANK)))
         try:
-            for f in findings:
-                if not isinstance(f, dict) or str(f.get("verification_method", "")).startswith("oast"):
+            for f in ordered:
+                if str(f.get("verification_method", "")).startswith("oast"):
                     continue
                 verifier = self._pick(f)
-                point = self.resolver.resolve(f) if verifier else None
+                point = verifier.locate(f, self.resolver, self.target) if verifier else None
                 if verifier is None or point is None:
                     continue
                 ckey = (verifier.name, point.key(), _is_blind(f))
@@ -797,6 +1193,8 @@ def run_active_verification(findings: List[Dict[str, Any]], session: Any, target
 __all__ = [
     "Verdict", "VerificationResult", "InjectionPoint", "InjectionPointResolver",
     "Requester", "Verifier", "SQLiVerifier", "XSSVerifier", "CommandInjectionVerifier",
-    "SSTIVerifier", "LFIVerifier", "OpenRedirectVerifier", "ActiveVerificationEngine",
+    "SSTIVerifier", "LFIVerifier", "OpenRedirectVerifier", "NoSQLiVerifier",
+    "SensitiveFileVerifier", "ClickjackingVerifier", "SecurityHeaderVerifier",
+    "ActiveVerificationEngine",
     "run_active_verification",
 ]

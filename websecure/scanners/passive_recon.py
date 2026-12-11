@@ -128,6 +128,37 @@ _FILE_CONTENT_SIGNATURES = [
     (lambda f: f.endswith((".log", ".txt", ".bak", ".old", ".save", ".swp", "~")), None),
 ]
 
+
+def looks_like_html_shell(content: str, content_type: str) -> bool:
+    """True if the body is an HTML application shell (SPA index / catch-all
+    page) rather than the requested raw config/secret file. Shared with
+    core.active_verifier (re-verification uses the same definition)."""
+    ct = (content_type or "").lower()
+    head = (content or "")[:2048].lower()
+    if "text/html" in ct or "application/xhtml" in ct:
+        return True
+    return any(m in head for m in _HTML_SHELL_MARKERS)
+
+
+def file_content_signature(fname: str, content: str) -> Optional[bool]:
+    """Positive content validation. Returns True (body matches the known
+    signature), False (known type but body does not match → false positive),
+    or None (no signature known for this file type)."""
+    f = fname.lower()
+    head = (content or "")[:4096]
+    for predicate, sig in _FILE_CONTENT_SIGNATURES:
+        try:
+            if not predicate(f):
+                continue
+        except Exception:
+            continue
+        if sig is None:
+            return None
+        return bool(re.search(sig, head))
+    return None
+
+
+
 # Sır-pattern TEK KAYNAĞI: js_analyzer._SECRET_PATTERNS (30+ compiled pattern, capture-group
 # destekli). PassiveJSScanner artık bunu kullanır → secret listesi tek yerde bakımlanır (dedup,
 # Madde 3). Import edilemezse sınıf-içi SECRET_PATTERNS (18 pattern alt-küme) fallback olur.
@@ -384,13 +415,7 @@ class ContentDiscoveryScanner(BaseScanner):
         return subdomains
 
     def _looks_like_html_shell(self, content: str, content_type: str) -> bool:
-        """True if the body is an HTML application shell (SPA index / catch-all
-        page) rather than the requested raw config/secret file."""
-        ct = (content_type or "").lower()
-        head = (content or "")[:2048].lower()
-        if "text/html" in ct or "application/xhtml" in ct:
-            return True
-        return any(m in head for m in _HTML_SHELL_MARKERS)
+        return looks_like_html_shell(content, content_type)
 
     def _catch_all_baseline(self, base_url: str) -> Optional[List[tuple]]:
         """Detect a soft-404 / catch-all server by requesting random paths that
@@ -427,21 +452,7 @@ class ContentDiscoveryScanner(BaseScanner):
         return False
 
     def _content_signature(self, fname: str, content: str):
-        """Positive content validation. Returns True (body matches the known
-        signature), False (known type but body does not match → false positive),
-        or None (no signature known for this file type)."""
-        f = fname.lower()
-        head = (content or "")[:4096]
-        for predicate, sig in _FILE_CONTENT_SIGNATURES:
-            try:
-                if not predicate(f):
-                    continue
-            except Exception:
-                continue
-            if sig is None:
-                return None
-            return bool(re.search(sig, head))
-        return None
+        return file_content_signature(fname, content)
 
     def _probe_files(self, base_url: str) -> List[Dict]:
         findings = []
