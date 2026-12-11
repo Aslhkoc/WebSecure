@@ -32,8 +32,30 @@ _JWT_RE    = re.compile(r"\beyJ[a-zA-Z0-9_\-]{10,}\.[a-zA-Z0-9_\-]{10,}\.[a-zA-Z
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9_\-\.]{20,}\b", re.I)
 _HEX_RE    = re.compile(r"\b[0-9a-fA-F]{32,}\b")
 _EMAIL_RE  = re.compile(r"[\w\.-]+@[\w\.-]+\.\w+")
-# Group(1) captures the separator + name + "=" so the replacement preserves ";\s*name="
-_RE_COOKIE = re.compile(r"((?:^|;\s*)[A-Za-z0-9_\-]{1,64}=)[^;]+", re.IGNORECASE)
+# Çerez maskelemesi YALNIZ gerçek çerez bağlamında (2026-12-11). Eski desen
+# ``(^|;\s*)ad=`` HER metne uygulanıyordu: "AD=" ile başlayan metni ilk ";"e kadar
+# tümüyle yutuyor (.env içeriği → "APP_ENV=<redacted>", "id=1&id=2" HPP kanıtı)
+# ve "text/html; charset=utf-8" → "charset=<redacted>" yapıyordu; hedeflediği
+# "Cookie: sid=…" satırını ise hiç yakalamıyordu.
+#   * "Cookie:" satırı → tüm değerler; "Set-Cookie:" satırı → yalnız ilk (asıl) çift
+#     (Path/Expires/SameSite öznitelikleri sır değildir).
+#   * Metnin TAMAMI ";" ile ayrılmış çerez dizisiyse (ör. "sid=abc; theme=dark").
+_COOKIE_LINE_RE = re.compile(r"(?im)^([ \t]*(set-)?cookie[ \t]*:[ \t]*)([^\r\n]*)")
+_COOKIE_PAIR_RE = re.compile(r"([A-Za-z0-9_\-.]{1,64}=)[^;]*")
+_COOKIE_JAR_RE = re.compile(
+    r"^\s*[A-Za-z0-9_\-.]{1,64}=[^;\s]*(?:;\s*[A-Za-z0-9_\-.]{1,64}=[^;\s]*)+;?\s*$")
+
+
+def _mask_cookie_line(m: "re.Match[str]") -> str:
+    head, is_set, value = m.group(1), m.group(2), m.group(3)
+    return head + _COOKIE_PAIR_RE.sub(lambda p: p.group(1) + _MASK, value, count=1 if is_set else 0)
+
+
+def _mask_cookies(t: str) -> str:
+    t = _COOKIE_LINE_RE.sub(_mask_cookie_line, t)
+    if _COOKIE_JAR_RE.match(t):
+        t = _COOKIE_PAIR_RE.sub(lambda p: p.group(1) + _MASK, t)
+    return t
 
 # Pre-compiled per-key patterns to avoid recompiling on every _redact_str() call
 _KEY_RE_PAIRS = [
@@ -58,7 +80,7 @@ def _redact_str(s: str) -> str:
     t = _BEARER_RE.sub("Bearer " + _MASK, t)
     t = _HEX_RE.sub(_MASK, t)
     t = _EMAIL_RE.sub(_MASK, t)
-    t = _RE_COOKIE.sub(lambda m: m.group(1) + _MASK, t)
+    t = _mask_cookies(t)
     for json_re, eq_re in _KEY_RE_PAIRS:
         t = json_re.sub(fr'\1{_MASK}"', t)
         t = eq_re.sub(r'\1=' + _MASK, t)
@@ -145,6 +167,7 @@ def redact_text(s: str) -> str:
         return s
     t = _JWT_RE.sub(_MASK, s)
     t = _BEARER_RE.sub("Bearer " + _MASK, t)
+    t = _mask_cookies(t)
     t = _EMAIL_RE.sub(lambda m: _placeholder("email", m.group(0)), t)
     t = _HEX_RE.sub(lambda m: _placeholder("hex", m.group(0)), t)
     for json_re, eq_re in _KEY_RE_PAIRS:
