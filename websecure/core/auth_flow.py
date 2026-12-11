@@ -208,6 +208,44 @@ def normalize_auth_config(cfg: Dict[str, Any]) -> bool:
     return bridged
 
 
+def scan_credentials(cfg: Dict[str, Any]) -> Dict[str, str]:
+    """Taramanın GERÇEK (yer-tutucu olmayan) giriş kimliğini tek biçimde döndürür:
+    ``{"username", "password", "email", "login_url"}`` — hiçbiri yoksa boş dict.
+
+    GEREKÇE (entegrasyon): Oturum tarayıcısı gibi, davranışı görmek için KENDİSİ
+    giriş yapan tarayıcılar kimlik verilmezse ``test/test`` ile deniyordu →
+    kullanıcının girdiği hesap hiç kullanılmıyor, canlı izlemede "testuser ile
+    deneniyor, başarısız" görünüyordu. Bu yardımcı, kimlik bilgisini TEK yerden
+    (önce ``authenticated.auth_profiles[0]``, sonra ``auth.login``/``auth.profiles``)
+    çözüp o tarayıcılara geçirmek içindir. Yer-tutucu (KULLANICI_ADI/SIFRE/
+    hedef-site) atlanır → o zaman tarayıcı eski güvenli ``test/test`` zayıf-kimlik
+    denemesine döner (bu ayrı ve meşru bir test)."""
+    if not isinstance(cfg, dict):
+        return {}
+    profiles = (((cfg.get("authenticated") or {}).get("auth_profiles"))
+                or ((cfg.get("auth") or {}).get("auth_profiles")) or [])
+    p0 = profiles[0] if profiles and isinstance(profiles[0], dict) else {}
+    user = (p0.get("username") or "").strip()
+    pwd = (p0.get("password") or "").strip()
+    login_url = (p0.get("login_url") or "").strip()
+    if _is_placeholder_auth(user, pwd, login_url):
+        # auth.login / auth.profiles köprüsünden de dene (elle yapılandırma).
+        auth = (cfg.get("auth") or {})
+        prof = (auth.get("profiles") or [{}])
+        prof0 = prof[0] if prof and isinstance(prof[0], dict) else {}
+        user = (prof0.get("username") or auth.get("username") or "").strip()
+        pwd = (prof0.get("password") or auth.get("password") or "").strip()
+        login_url = ((auth.get("login") or {}).get("url") or "").strip()
+        if _is_placeholder_auth(user, pwd, login_url):
+            return {}
+    out = {"username": user, "password": pwd}
+    if "@" in user:
+        out["email"] = user
+    if login_url:
+        out["login_url"] = login_url
+    return out
+
+
 def _has_password_key(data: Dict[str, Any]) -> bool:
     return any(("pass" in str(k).lower() or "pwd" in str(k).lower()) for k in (data or {}))
 

@@ -1174,9 +1174,23 @@ def _runner_session_scanner(ctx) -> None:
     try:
         scanner_cls = getattr(mod, "SessionScanner", None)
         if scanner_cls:
-            # config: auth tanımlıysa logout-sonrası oturum testi koşar
-            scanner_cls(session=sess, results=results, debug=False).run(
-                url, config=getattr(ctx, "config", {}) or {})
+            _cfg = getattr(ctx, "config", {}) or {}
+            # ENTEGRASYON: oturum-sabitleme / eşzamanlı-oturum prober'ları davranışı
+            # görmek için KENDİLERİ giriş yapar; kimlik verilmezse test/test deniyordu
+            # (kullanıcının hesabı hiç kullanılmıyordu). Yapılandırılmış GERÇEK kimliği
+            # geçir; yoksa prober'lar zayıf-kimlik denemesine döner.
+            _run_kw = {"config": _cfg}
+            try:
+                from websecure.core.auth_flow import scan_credentials as _scan_creds
+                _creds = _scan_creds(_cfg)
+            except Exception:
+                _creds = {}
+            if _creds.get("username") and _creds.get("password"):
+                _run_kw["credentials"] = {"username": _creds["username"],
+                                          "password": _creds["password"]}
+                if _creds.get("login_url"):
+                    _run_kw["login_url"] = _creds["login_url"]
+            scanner_cls(session=sess, results=results, debug=False).run(url, **_run_kw)
         else:
             run_fn = getattr(mod, "run", None)
             if callable(run_fn):
