@@ -19,6 +19,7 @@ from websecure.core.phases._common import (
 
 def run_reporting_and_integration(ctx) -> None:
     from websecure.core.reporting import perform_reporting
+    from websecure.core.reporting._pipeline import apply_report_secret_policy
 
     results = getattr(ctx, "results", {}) or {}
     cfg = getattr(ctx, "config", {}) or {}
@@ -56,7 +57,7 @@ def run_reporting_and_integration(ctx) -> None:
             _all_findings: List[Dict] = _canon_findings(_get_gr())
             import os as _os2
             _sarif_path = _os2.path.join(_out_dir, "websecure.sarif")
-            _export_sarif({"findings": _all_findings}, _sarif_path)
+            _export_sarif(apply_report_secret_policy(cfg, {"findings": _all_findings}), _sarif_path)
             _logger.info(f"[run_reporting] SARIF always-on yazıldı: {_sarif_path}")
         except Exception as _sarif_exc:
             _logger.debug(f"[run_reporting] SARIF always-on hatası: {_sarif_exc!r}")
@@ -72,7 +73,7 @@ def run_reporting_and_integration(ctx) -> None:
             _all_findings2: List[Dict] = _canon_findings2(_get_gr2())
             import os as _os3
             _junit_path = _os3.path.join(_out_dir, "websecure.junit.xml")
-            _export_junit({"findings": _all_findings2}, _junit_path)
+            _export_junit(apply_report_secret_policy(cfg, {"findings": _all_findings2}), _junit_path)
             _logger.info(f"[run_reporting] JUnit always-on yazıldı: {_junit_path}")
         except Exception as _junit_exc:
             _logger.debug(f"[run_reporting] JUnit always-on hatası: {_junit_exc!r}")

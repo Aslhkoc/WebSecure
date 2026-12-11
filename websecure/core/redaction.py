@@ -176,6 +176,116 @@ def redact_text(s: str) -> str:
     return mask_known_secrets(t)
 
 
+# ---------------------------------------------------------------------------
+# Rapor çıktısında HEDEFTEN sızan sır değerlerinin KISMİ maskelenmesi (2026-12-11)
+# ---------------------------------------------------------------------------
+# redact_sensitive yalnız BaseScanner.add/add_result kopyasına uygulanır; rapor ve
+# results.json çoğunlukla maskesiz ctx.results kopyasından beslendiği için .env
+# içeriği, yanıt gövdeleri ve çıkarılan veri sır değerlerini AÇIK taşıyordu.
+# Politika (kullanıcı kararı): kanıt kalsın, değer sızmasın → "sk_l…abcd".
+# Saldırı tarafı alanları (payload/poc/istek/url) maskelenmez — "password=' OR 1=1--"
+# bir sır değil yeniden üretim kanıtıdır; orada yalnız kullanıcının KENDİ config
+# sırları (mask_known_secrets) gizlenir.
+_SECRET_NAME = (r"[A-Za-z0-9_.\-]{0,40}?(?:pass(?:wd|word)?|pwd|secret|token|"
+                r"api[_\-]?key|access[_\-]?key|private[_\-]?key|credential|auth[_\-]?key|"
+                r"signing[_\-]?key|encryption[_\-]?key)[A-Za-z0-9_.\-]{0,40}")
+# Ad sır gibi görünse de değeri sır olmayan alanlar (secret_type, password_field …).
+_NOT_SECRET_SUFFIX = re.compile(
+    r"(?:type|name|field|hint|len|length|policy|url|uri|path|id|count|expir\w*|"
+    r"required|enabled|min|max|reset|label|placeholder|header)$", re.IGNORECASE)
+_ENV_PAIR_RE = re.compile(
+    rf"(?<![\w.\-])({_SECRET_NAME})(\s*=\s*)([\"']?)([^\s\"'&;<>]{{1,512}})", re.IGNORECASE)
+_JSON_PAIR_RE = re.compile(rf"(\"({_SECRET_NAME})\"\s*:\s*\")([^\"]{{1,512}})(\")", re.IGNORECASE)
+_YAML_PAIR_RE = re.compile(
+    rf"(?m)^(\s*({_SECRET_NAME})\s*:[ \t]+)([\"']?)([^\s\"'#]{{1,512}})", re.IGNORECASE)
+_TOKEN_RES = [re.compile(p) for p in (
+    r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+    r"\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z]{10,}\b",
+    r"\bgh[pousr]_[A-Za-z0-9]{30,}\b",
+    r"\bgithub_pat_\w{30,}\b",
+    r"\bxox[abprs]-[\w\-]{10,}\b",
+    r"\bAIza[\w\-]{35}\b",
+    r"\beyJ[a-zA-Z0-9_\-]{10,}\.[a-zA-Z0-9_\-]{10,}\.[a-zA-Z0-9_\-]{10,}\b",
+)]
+_PEM_RE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----)")
+_DICT_SECRET_KEYS = frozenset({
+    "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "access_token",
+    "refresh_token", "client_secret", "private_key", "secret_key", "access_key",
+    "secret_access_key", "auth_token", "session_token",
+})
+_ATTACK_SIDE_KEYS = frozenset({
+    "payload", "payloads", "poc", "poc_curl", "curl", "request", "raw_request", "url",
+    "endpoint", "reproduction", "attack_attempts", "attempts", "param", "parameter",
+    "method", "sent", "vector", "mutation", "mutations", "target",
+})
+_ALREADY_MASKED = ("<redacted>", "****", "…", "<email:", "<hex:")
+
+
+def partial_mask(value: str) -> str:
+    """Sır değerinin kısmi hali: varlığı ve türü görünür, değeri okunmaz."""
+    v = str(value or "")
+    if not v or any(m in v for m in _ALREADY_MASKED):
+        return v
+    n = len(v)
+    if n >= 20:
+        return f"{v[:4]}…{v[-4:]}"
+    if n >= 12:
+        return f"{v[:4]}…"
+    if n >= 8:
+        return f"{v[:2]}…"
+    return "****"
+
+
+def _mask_named(m: "re.Match[str]", name_grp: int, val_grp: int) -> str:
+    if _NOT_SECRET_SUFFIX.search(m.group(name_grp)):
+        return m.group(0)
+    s, e = m.span(val_grp)
+    base = m.start(0)
+    whole = m.group(0)
+    return whole[:s - base] + partial_mask(m.group(val_grp)) + whole[e - base:]
+
+
+def mask_secret_text(s: str) -> str:
+    """Serbest metindeki sır değerlerini kısmen maskeler (anahtar adı + bilinen
+    token biçimleri + PEM özel anahtar blokları). Kullanıcının config sırları
+    tümüyle maskelenir."""
+    if not s:
+        return s
+    t = mask_known_secrets(s)
+    if "PRIVATE KEY-----" in t:
+        t = _PEM_RE.sub(r"\1 …(gizlendi)… \2", t)
+    for rx in _TOKEN_RES:
+        t = rx.sub(lambda m: partial_mask(m.group(0)), t)
+    if "=" in t:
+        t = _ENV_PAIR_RE.sub(lambda m: _mask_named(m, 1, 4), t)
+    if ":" in t:
+        t = _JSON_PAIR_RE.sub(lambda m: _mask_named(m, 2, 3), t)
+        t = _YAML_PAIR_RE.sub(lambda m: _mask_named(m, 2, 4), t)
+    return t
+
+
+def mask_secret_values(val: Any, _key: str = "", _attack: bool = False, _depth: int = 0) -> Any:
+    """Rapora yazılacak yapının (results / bulgu listesi) KOPYASINI döndürür; hedeften
+    sızan sır değerleri kısmen maskelenir. Girdi değiştirilmez."""
+    if _depth > 40:
+        return val
+    if isinstance(val, dict):
+        return {k: mask_secret_values(v, str(k), _attack or str(k).lower() in _ATTACK_SIDE_KEYS,
+                                      _depth + 1)
+                for k, v in val.items()}
+    if isinstance(val, list):
+        return [mask_secret_values(x, _key, _attack, _depth + 1) for x in val]
+    if isinstance(val, tuple):
+        return tuple(mask_secret_values(x, _key, _attack, _depth + 1) for x in val)
+    if isinstance(val, str):
+        if _attack:
+            return mask_known_secrets(val)
+        if _key.lower() in _DICT_SECRET_KEYS:
+            return partial_mask(mask_known_secrets(val))
+        return mask_secret_text(val)
+    return val
+
+
 def redact_sensitive(val: Any, _depth: int = 0, _max: int = 6) -> Any:
     """
     Herhangi bir Python değerini (dict, list, str, bytes) yinelemeli olarak maskeler.
@@ -231,4 +341,8 @@ __all__ = [
     "register_secret",
     "register_config_secrets",
     "mask_known_secrets",
+    # Rapor çıktısı: hedeften sızan sırların kısmi maskelenmesi.
+    "partial_mask",
+    "mask_secret_text",
+    "mask_secret_values",
 ]

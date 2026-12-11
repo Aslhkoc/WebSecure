@@ -90,6 +90,7 @@
   },
   "reporting": {
     "output_dir": "output",
+    "mask_secrets": true,
     "formats": [
       "json",
       "md",

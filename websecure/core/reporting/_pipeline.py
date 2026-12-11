@@ -74,6 +74,11 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
     # before any format is rendered/serialised so JSON/MD/HTML all see it.
     _attach_runtime_telemetry(results)
 
+    # Hedeften sızan sır değerleri (.env içeriği, yanıt gövdeleri, çıkarılan veri)
+    # HER çıktı biçiminden önce kısmen maskelenir: "sk_l…abcd" — kanıt kalır, değer
+    # sızmaz. ctx.results'a dokunulmaz (kopya). Kapatmak: reporting.mask_secrets=false.
+    results = apply_report_secret_policy(cfg, results)
+
     # JSON — results.json olarak yazılıyor (aşağıda), report.json alias
     # Çift yazımı önlemek için burada yalnızca path saklıyoruz
     written['json'] = os.path.join(out_dir, 'results.json')
@@ -350,6 +355,20 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
 
 
 # -------------------- Flush (auto-report) --------------------
+def apply_report_secret_policy(cfg: Dict, data):
+    """Rapor çıktısına giden yapıya sır maskeleme politikasını uygular (tek kaynak:
+    perform_reporting + always-on SARIF/JUnit)."""
+    rep_cfg = (cfg.get("reporting") or {}) if isinstance(cfg, dict) else {}
+    if rep_cfg.get("mask_secrets", True) is False:
+        return data
+    try:
+        from websecure.core.redaction import mask_secret_values
+        return mask_secret_values(data)
+    except Exception as exc:  # maskeleme raporu asla düşürmez
+        _logger.warning(f"[Reporting] Sır maskeleme atlandı: {exc!r}")
+        return data
+
+
 def _try_load_config() -> Dict:
     # Öncelik: core.utils.load_config (varsa)
     from importlib.util import find_spec as _ilu_find_spec
