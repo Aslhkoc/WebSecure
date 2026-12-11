@@ -77,6 +77,33 @@ class RaceFinding:
         }
 
 
+def _authed_session(base: Any = None) -> Any:
+    """Yarış ipliği için KENDİ hardened session nesnesini (thread-safe) döndürür ama
+    kullanıcının kimliğiyle: base oturumunun çerezlerini + auth başlıklarını kopyalar.
+
+    ENTEGRASYON: Kimlikli double-spend / stok yarışı prober'ları paralel POST'ları
+    boş ``_hardened_session({})`` ile atıyordu → /api/coupon/redeem, /api/transfer,
+    /api/checkout, /api/*/purchase gibi GİRİŞ gerektiren uçlar anonim 401/403 veriyor,
+    ardışık-temel ``seq_ok==0`` olup test SESSİZCE "yok" sonucu veriyordu (kullanıcı
+    giriş yapmış olsa bile kimlikli yarış hiç test edilmiyordu). Her iplik yine kendi
+    nesnesini alır (requests.Session thread-safe değildir), yalnız kimlik taşınır.
+    Login/oturum-oluşturma yarışları bilerek anonim kalır (bunu KULLANMAZlar)."""
+    s = _hardened_session({})
+    try:
+        if base is not None:
+            jar = getattr(base, "cookies", None)
+            if jar:
+                s.cookies.update(jar)
+            bh = getattr(base, "headers", {}) or {}
+            for _h in ("Authorization", "X-CSRF-Token", "X-XSRF-Token", "X-Auth-Token"):
+                _v = bh.get(_h)
+                if _v:
+                    s.headers[_h] = _v
+    except Exception:
+        pass
+    return s
+
+
 # ---------------------------------------------------------------------------
 # Low-level: last-byte sync HTTP/1.1 over raw socket
 # ---------------------------------------------------------------------------
@@ -801,7 +828,7 @@ class RaceDoubleSpendProber(BaseScanner):
         # eşzamanlı-aşılan durumda gerçektir. Eski kod salt "≥2 paralel 200" ile
         # sahte Critical üretiyordu.
         try:
-            s0 = _hardened_session({})
+            s0 = _authed_session(self.session)
             seq_ok = 0
             for _ in range(2):
                 rr = s0.post(url, data=payload,
@@ -821,7 +848,7 @@ class RaceDoubleSpendProber(BaseScanner):
         def _attempt():
             try:
                 
-                s = _hardened_session({})
+                s = _authed_session(self.session)
                 gate.wait()  # All threads start simultaneously
                 r = s.post(url, data=payload,
                            headers={"Content-Type": "application/json"}, timeout=8)
@@ -1531,7 +1558,7 @@ class InventoryRaceProber(BaseScanner):
         def _attempt():
             try:
                 
-                s = _hardened_session({})
+                s = _authed_session(self.session)
                 gate.wait()
                 r = s.post(url, json=payload, timeout=10)
                 body_snippet = r.text[:150]
