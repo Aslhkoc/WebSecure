@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -101,7 +102,27 @@ class DalfoxWrapper(ToolIntegration):
 
     # is_available → ToolIntegration ortak varsayılanı (binary tools/'da veya PATH'te).
 
-    _VERSION_ARGS = ("version",)
+    # v3 (Rust) `--version` destekler, `version` alt komutu YOK (hedef sanıp tarar);
+    # v2 (Go) tersi: `version` alt komutu var, `--version` bilinmeyen bayrak.
+    _VERSION_ARGS = ("--version",)
+    _major: Optional[int] = None
+
+    def _version_output(self) -> str:
+        out = super()._version_output()
+        if not re.search(r"\d+\.\d+", out or ""):
+            self._VERSION_ARGS = ("version",)      # v2 geri dönüşü
+            try:
+                out = super()._version_output()
+            finally:
+                self._VERSION_ARGS = ("--version",)
+        return out
+
+    def major_version(self) -> int:
+        """dalfox ana sürümü (bilinemezse 3 — tools/ içindeki paket v3)."""
+        if self._major is None:
+            m = re.search(r"(\d+)\.\d+", self.version() or "")
+            self._major = int(m.group(1)) if m else 3
+        return self._major
 
     def run(self, target: str, **kwargs) -> ToolResult:
         """
@@ -291,22 +312,29 @@ class DalfoxWrapper(ToolIntegration):
         method: str,
         blind_callback: str,
     ) -> List[str]:
+        v3 = self.major_version() >= 3
+        # v3: --worker→--workers, -C→--cookies, --only-discovery-param→-p (tekrarlı),
+        # --output-all→--include-all; satır-satır parse için jsonl.
         cmd = [
             self.binary, "url", url,
-            "--output", out_file, "--format", "json",
-            "--worker", str(self.worker_count),
+            "--output", out_file, "--format", "jsonl" if v3 else "json",
+            "--workers" if v3 else "--worker", str(self.worker_count),
             "--timeout", str(self.timeout_s),
             "--silence",
         ]
 
         if params:
-            cmd.extend(["--only-discovery-param", ",".join(params)])
+            if v3:
+                for prm in params:
+                    cmd.extend(["-p", prm])
+            else:
+                cmd.extend(["--only-discovery-param", ",".join(params)])
 
         if data:
             cmd.extend(["--data", data])
 
         if cookie:
-            cmd.extend(["-C", cookie])
+            cmd.extend(["--cookies" if v3 else "-C", cookie])
 
         if method.upper() == "POST":
             cmd.append("--method=POST")
@@ -318,7 +346,7 @@ class DalfoxWrapper(ToolIntegration):
             cmd.append("--waf-evasion")
 
         if self.output_all:
-            cmd.append("--output-all")
+            cmd.append("--include-all" if v3 else "--output-all")
 
         if self.proxy:
             cmd.extend(["--proxy", self.proxy])
@@ -348,6 +376,8 @@ class DalfoxWrapper(ToolIntegration):
                         continue
                     try:
                         data = json.loads(line)
+                        if not isinstance(data, dict) or ("meta" in data and "payload" not in data):
+                            continue   # v3 jsonl ilk satırı: tarama özeti
                         df = self._parse_finding(data)
                         if df:
                             findings.append(df)
@@ -366,10 +396,13 @@ class DalfoxWrapper(ToolIntegration):
     def _parse_finding(self, data: Dict[str, Any]) -> Optional[DalfoxFinding]:
         try:
             return DalfoxFinding(
-                url=data.get("query_url") or data.get("url") or "",
+                # v3: PoC URL'si "data" alanında (url anahtarı yok)
+                url=(data.get("query_url") or data.get("url")
+                     or (data.get("data") if str(data.get("data") or "").startswith("http") else "")
+                     or ""),
                 param=data.get("param") or data.get("parameter") or "",
                 payload=data.get("payload") or "",
-                poc=data.get("poc") or data.get("PoC") or "",
+                poc=data.get("poc") or data.get("PoC") or data.get("message_str") or "",
                 cwe=data.get("cwe") or "CWE-79",
                 severity=data.get("severity") or "Medium",
                 xss_type=data.get("type") or data.get("xss_type") or "R",
