@@ -16,7 +16,8 @@
   },
   "exploitation": {
     "enabled": true,
-    "lhost": "192.168.1.103",
+    "post_exploitation": false,
+    "lhost": "",
     "lport": 4444
   },
   "_meta": {
