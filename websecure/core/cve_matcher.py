@@ -37,6 +37,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -168,10 +169,25 @@ class HttpClient:
     Tests inject a fake with the same ``get_json`` / ``post_json`` interface.
     """
 
+    # NVD kamu limiti: anahtarsız 5 istek/30 sn, anahtarlı 50/30 sn. Aralıklamadan
+    # art arda sorgular 5.'den sonra 403 alıp "CVE yok" sanılıyordu.
+    _NVD_GAP_NOKEY = 6.2
+    _NVD_GAP_KEY = 0.7
+
     def __init__(self, timeout: float = 12.0, api_key: str = "") -> None:
         self.timeout = timeout
         self.api_key = api_key or ""
         self._requests = None  # lazy import so module load never requires network stack
+        self._nvd_lock = threading.Lock()
+        self._nvd_last = 0.0
+
+    def _nvd_pace(self) -> None:
+        gap = self._NVD_GAP_KEY if self.api_key else self._NVD_GAP_NOKEY
+        with self._nvd_lock:
+            wait = self._nvd_last + gap - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._nvd_last = time.monotonic()
 
     def _mod(self):
         if self._requests is None:
@@ -187,14 +203,20 @@ class HttpClient:
 
     def get_json(self, url: str, params: Optional[Dict[str, Any]] = None,
                  nvd: bool = False) -> Optional[Dict[str, Any]]:
-        try:
-            r = self._mod().get(url, params=params, headers=self._headers(nvd),
-                                 timeout=self.timeout)
-            if r.status_code == 200:
-                return r.json()
-            _logger.debug("[CVE] GET %s → HTTP %s", url, r.status_code)
-        except Exception as exc:
-            _logger.debug("[CVE] GET %s failed: %r", url, exc)
+        # NVD 403/429 = hız limiti → bir aralık bekleyip TEK kez yeniden dene.
+        for attempt in range(2 if nvd else 1):
+            try:
+                if nvd:
+                    self._nvd_pace()
+                r = self._mod().get(url, params=params, headers=self._headers(nvd),
+                                     timeout=self.timeout)
+                if r.status_code == 200:
+                    return r.json()
+                _logger.debug("[CVE] GET %s → HTTP %s", url, r.status_code)
+                if not (nvd and r.status_code in (403, 429, 503)):
+                    break
+            except Exception as exc:
+                _logger.debug("[CVE] GET %s failed (try %d): %r", url, attempt + 1, exc)
         return None
 
     def post_json(self, url: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -261,6 +283,11 @@ class CVECache:
 # CVE sources (Strategy)
 # ---------------------------------------------------------------------------
 
+class CVESourceError(Exception):
+    """Kaynağa ulaşılamadı / hız limiti — 'CVE yok' ile karıştırılmamalı
+    (aksi halde boş sonuç TTL boyunca önbelleğe yazılıp gerçek CVE'ler gizlenir)."""
+
+
 class CVESource:
     """Abstract base — a single CVE knowledge source."""
     name: str = "base"
@@ -306,8 +333,8 @@ class OSVProvider(CVESource):
         payload = {"version": product.version,
                    "package": {"name": pkg, "ecosystem": "npm"}}
         data = self.http.post_json(OSV_QUERY_URL, payload)
-        if not data:
-            return []
+        if data is None:
+            raise CVESourceError("osv unreachable")
         out: List[CVE] = []
         for v in data.get("vulns", []) or []:
             out.append(self._to_cve(v, product))
@@ -357,14 +384,17 @@ class NVDProvider(CVESource):
     def query(self, product: DetectedProduct) -> List[CVE]:
         data = self.http.get_json(
             NVD_CVE_URL, params={"cpeName": product.cpe}, nvd=True)
-        if not data:
-            return []
+        if data is None:
+            raise CVESourceError("nvd unreachable / rate-limited")
         out: List[CVE] = []
-        for item in (data.get("vulnerabilities") or [])[:self.max_cves]:
+        for item in (data.get("vulnerabilities") or []):
             cve = self._to_cve(item.get("cve") or {}, product)
             if cve:
                 out.append(cve)
-        return out
+        # NVD eskiden-yeniye döner; ilk N'i kesmek en yeni/kritik CVE'leri atıyordu.
+        # Önce CVSS'e (yoksa yıla) göre sırala, sonra kes.
+        out.sort(key=lambda c: (c.cvss if c.cvss is not None else -1.0, c.id), reverse=True)
+        return out[:self.max_cves]
 
     @staticmethod
     def _to_cve(cve_obj: Dict[str, Any], product: DetectedProduct) -> Optional[CVE]:
@@ -388,7 +418,8 @@ class NVDProvider(CVESource):
     @staticmethod
     def _best_metric(metrics: Dict[str, Any]):
         """Pick the highest-priority CVSS metric NVD returned."""
-        for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+        # V40: 2024+ CVE'lerin bir kısmında NVD yalnız CVSS 4.0 verir.
+        for key in ("cvssMetricV31", "cvssMetricV40", "cvssMetricV30", "cvssMetricV2"):
             arr = metrics.get(key)
             if arr and isinstance(arr, list):
                 data = arr[0].get("cvssData") or {}
@@ -460,11 +491,13 @@ class CVEMatcher:
                     CVE(**{k: v for k, v in d.items() if k in CVE.__dataclass_fields__})
                     for d in cached], product)
         out: List[CVE] = []
+        failed = False
         for src in self.sources:
             try:
                 if src.can_handle(product):
                     out.extend(src.query(product))
             except Exception as exc:
+                failed = True
                 _logger.debug("[CVE] source %s failed for %s: %r", src.name, key, exc)
         # Dedup CVEs by id (an id may come from both OSV and NVD).
         deduped: Dict[str, CVE] = {}
@@ -472,7 +505,8 @@ class CVEMatcher:
             if c.id not in deduped or (c.cvss is not None and deduped[c.id].cvss is None):
                 deduped[c.id] = c
         final = list(deduped.values())
-        if self.cache is not None:
+        # Kaynak hatası varken önbelleğe yazma: kısmi/boş sonuç TTL boyunca kalır.
+        if self.cache is not None and not failed:
             self.cache.set(key, [c.to_dict() for c in final])
         return self._attach_provenance(final, product)
 
@@ -519,7 +553,7 @@ def build_matcher(config: Optional[Dict[str, Any]] = None,
 __all__ = [
     "CVE", "severity_from_cvss",
     "HttpClient", "CVECache",
-    "CVESource", "OSVProvider", "NVDProvider",
+    "CVESource", "CVESourceError", "OSVProvider", "NVDProvider",
     "CVEMatcher", "build_matcher",
     "OSV_QUERY_URL", "NVD_CVE_URL",
 ]

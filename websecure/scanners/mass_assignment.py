@@ -31,9 +31,23 @@ SENSITIVE_KEYS: List[str] = [
     "two_factor_enabled", "twoFactorEnabled", "mfa_enabled", "mfaEnabled",
 ]
 
-ESCALATION_VALUES: List[Any] = [
-    True, 1, "admin", "administrator", "superuser", "root", "staff", "owner",
-]
+_ROLE_HINTS = ("role", "type", "group", "privilege", "perm", "access", "level")
+_MONEY_HINTS = ("balance", "credit", "discount", "price", "amount")
+
+
+def _values_for(key: str) -> List[Any]:
+    """Alan adına uygun yükseltme değerleri. Eskiden her anahtar 8 değerle
+    deneniyordu (45×8=360 istek/metot) → faz bütçesinde tek uç bile bitmiyordu;
+    tipe-uygun 2-3 değer aynı kapsamı ~4 kat daha az istekle sağlar."""
+    k = key.lower()
+    if any(h in k for h in _MONEY_HINTS):
+        return [0, -1, 99999]
+    if k == "status":
+        return ["active", "admin"]
+    if any(h in k for h in _ROLE_HINTS) or k.endswith("roles"):
+        return ["admin", "superuser"]
+    return [True, "admin"]
+
 
 _NESTED_WRAPPERS = ["user", "profile", "account", "data", "payload"]
 _NESTED_KEYS = ["role", "is_admin", "admin", "permissions", "type", "account_type"]
@@ -67,6 +81,18 @@ class MassAssignmentScanner(BaseScanner):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.sensitive_keys: List[str] = list(SENSITIVE_KEYS)
+        self._hits: set = set()
+
+    def _record(self, bucket: str, result: Dict) -> bool:
+        """Uç+alan başına TEK bulgu (metot/değer varyantları aynı açık)."""
+        slot = (result.get("url"), result.get("field"))
+        with self._results_lock:
+            if slot in self._hits:
+                return False
+            self._hits.add(slot)
+        self.add(bucket, result)
+        add_result("offensive", result)
+        return True
 
     def run(self, url: str, **kwargs) -> Dict:
         bucket = self.name
@@ -167,13 +193,11 @@ class MassAssignmentScanner(BaseScanner):
             futures = {
                 pool.submit(test_one, k, v): (k, v)
                 for k in self.sensitive_keys
-                for v in ESCALATION_VALUES
+                for v in _values_for(k)
             }
             for f in as_completed(futures):
                 result = f.result()
-                if result:
-                    self.add(bucket, result)
-                    add_result("offensive", result)
+                if result and self._record(bucket, result):
                     self._verify_persistence(url, result["field"], result["injected_value"], bucket)
 
     # -------------------------------------------------------------------------
@@ -191,7 +215,7 @@ class MassAssignmentScanner(BaseScanner):
 
         for wrapper in _NESTED_WRAPPERS:
             for key in _NESTED_KEYS:
-                for val in ESCALATION_VALUES[:4]:
+                for val in _values_for(key):
                     attack = {**baseline, wrapper: {key: val}}
                     try:
                         r = method_fn(url, json=attack, timeout=5)
@@ -199,8 +223,7 @@ class MassAssignmentScanner(BaseScanner):
                             url, method_name, f"{wrapper}.{key}", val, base_resp, r, "nested"
                         )
                         if result:
-                            self.add(bucket, result)
-                            add_result("offensive", result)
+                            self._record(bucket, result)
                     except requests.exceptions.RequestException as exc:
                         logger.debug(f"[MassAssign] Nested injection request failed for {wrapper}.{key!r}: {exc!r}")
 
@@ -220,14 +243,13 @@ class MassAssignmentScanner(BaseScanner):
             return
 
         for key in self.sensitive_keys[:12]:  # top-priority fields only (config alanları önde)
-            for val in ESCALATION_VALUES[:4]:
+            for val in _values_for(key):
                 attack = {**baseline, key: str(val)}
                 try:
                     r = self.session.request(method_name, url, data=attack, timeout=5)
                     result = self._analyze(url, method_name, key, val, base_resp, r, "form_urlencoded")
                     if result:
-                        self.add(bucket, result)
-                        add_result("offensive", result)
+                        self._record(bucket, result)
                 except requests.exceptions.RequestException as exc:
                     logger.debug(f"[MassAssign] Form injection request failed for key={key!r}: {exc!r}")
 
@@ -270,12 +292,21 @@ class MassAssignmentScanner(BaseScanner):
         # -- JSON key reflection --------------------------------------------
         if isinstance(attack_json, dict):
             # Check top-level and nested under "data", "user", "profile"
-            for container in [attack_json,
-                               attack_json.get("data") if isinstance(attack_json.get("data"), dict) else {},
-                               attack_json.get("user") if isinstance(attack_json.get("user"), dict) else {}]:
-                reflected = (container or {}).get(key)
+            # İç içe enjeksiyonda alan "wrapper.key" — yanıtta da o yolda aranır
+            # (eskiden düz "user.role" anahtarı aranıyor, iç içe yansıma hiç
+            # tespit edilemiyordu).
+            wrapper, _, leaf = key.rpartition(".")
+            wrappers = [wrapper] if wrapper else ["data", "user"]
+            containers = [attack_json] if not wrapper else []
+            containers += [attack_json.get(w) for w in wrappers
+                           if isinstance(attack_json.get(w), dict)]
+            base_d = base_json if isinstance(base_json, dict) else {}
+            if wrapper and isinstance(base_d.get(wrapper), dict):
+                base_d = base_d[wrapper]
+            for container in containers:
+                reflected = (container or {}).get(leaf)
                 if reflected is not None and str(reflected).lower() == str_val:
-                    baseline_val = base_json.get(key)
+                    baseline_val = base_d.get(leaf)
                     if baseline_val is None or str(baseline_val).lower() != str_val:
                         return {
                             "type": "Mass Assignment — Field Reflected in Response",

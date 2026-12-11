@@ -343,7 +343,7 @@
       "online": true,
       "nvd_api_key": "",
       "http_timeout": 12,
-      "budget_seconds": 60,
+      "budget_seconds": 120,
       "max_products": 50,
       "cache_ttl_days": 7,
       "verify": true,
@@ -570,7 +570,7 @@
     "rate_limit": 200,
     "concurrency": 50,
     "severity": "low,medium,high,critical",
-    "tags": "cve,default-logins,exposed-panels,misconfig,takeover,tech,xss,sqli,ssrf,rce,lfi,xxe,ssti,idor,redirect,auth-bypass,injection,traversal,disclosure,exposure,intrusive",
+    "tags": "cve,kev,default-login,panel,misconfig,takeover,tech,unauth,xss,sqli,ssrf,rce,lfi,xxe,ssti,idor,redirect,auth-bypass,injection,traversal,disclosure,exposure,config,backup,intrusive",
     "auto_update": true,
     "timeout": 300
   },

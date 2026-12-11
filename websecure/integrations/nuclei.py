@@ -61,10 +61,22 @@ _SEV_MAP: Dict[str, str] = {
 
 # Varsayılan Nuclei tag'leri: kapsamlı kapsam
 _DEFAULT_TAGS: str = (
-    "cve,default-logins,exposed-panels,misconfig,takeover,tech,"
+    "cve,kev,default-login,panel,misconfig,takeover,tech,unauth,"
     "xss,sqli,ssrf,rce,lfi,xxe,ssti,idor,redirect,auth-bypass,"
-    "injection,traversal,disclosure,exposure,intrusive"
+    "injection,traversal,disclosure,exposure,config,backup,intrusive"
 )
+
+# Gerçek nuclei etiketi olmayan (dizin adı / yanlış yazım) eski değerler →
+# doğru etiket. 'exposed-panels' 0, 'default-logins' 2 şablona denk geliyordu;
+# 'panel' ~1650, 'default-login' ~380 şablon.
+_TAG_ALIASES: Dict[str, str] = {
+    "exposed-panels": "panel",
+    "default-logins": "default-login",
+    "exposures": "exposure",
+    "misconfiguration": "misconfig",
+    "cves": "cve",
+    "vulnerabilities": "vuln",
+}
 
 # Teknoloji → Nuclei tag eşlemesi
 _TECH_TAG_MAP: Dict[str, str] = {
@@ -550,8 +562,9 @@ class NucleiWrapper(ToolIntegration):
                     mapped = _TECH_TAG_MAP.get(tech.lower())
                     if mapped:
                         active_tags.update(mapped.split(","))
-            # Boş tag'leri temizle
-            active_tags = {t.strip() for t in active_tags if t.strip()}
+            # Boş tag'leri temizle + eski/yanlış adları gerçek etikete çevir
+            active_tags = {_TAG_ALIASES.get(t.strip(), t.strip())
+                           for t in active_tags if t.strip()}
             cmd.extend(["-tags", ",".join(sorted(active_tags))])
 
         # OAST / interactsh entegrasyonu
