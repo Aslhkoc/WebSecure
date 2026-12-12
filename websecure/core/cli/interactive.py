@@ -70,14 +70,37 @@ def _read(prompt: str, default: str) -> str:
 # Public interface
 # ---------------------------------------------------------------------------
 
+def _batch_wants_tor(cfg: dict, args: Namespace) -> bool:
+    """Etkileşimsiz (--batch) taramada Tor kurulmalı mı? Soru sorulamaz; karar
+    config/profilden: çıkış proxy'si zorunluysa (privacy.egress.required), Tor
+    kontrolü/Tor açıksa ya da stealth profili seçildiyse evet."""
+    privacy = cfg.get("privacy") or {}
+    if ((privacy.get("egress") or {}).get("required")
+            or (privacy.get("tor") or {}).get("enabled")
+            or ((cfg.get("proxy") or {}).get("tor_control") or {}).get("enabled")):
+        return True
+    return str(getattr(args, "profile", "") or "").strip().lower() == "stealth"
+
+
 def setup_tor(cfg: dict, args: Namespace) -> None:
     """
-    Interactive Tor anonymity choice.
+    Tor anonymity choice.
     Mutates cfg['_tor_proxy'], cfg['http']['proxies'], cfg['privacy']['tor'].
-    In dry-run / batch mode silently skips (no Tor).
+    dry-run: ağa çıkmaz (Tor yok). batch: soru sormaz; config/profil Tor istiyorsa
+    (bkz. ``_batch_wants_tor``) otomatik kurar. Eskiden batch Tor'u HER ZAMAN
+    kapatıyordu → stealth/egress-zorunlu etkileşimsiz tarama hemen duruyordu.
+    Tor kurulamazsa ``_tor_proxy`` None kalır; egress zorunluysa tarama gerçek IP
+    ile başlamak yerine _enforce_egress_policy'de durur.
     """
-    if args.dry_run or args.batch:
+    if args.dry_run:
         cfg["_tor_proxy"] = None
+        return
+    if args.batch:
+        if _batch_wants_tor(cfg, args):
+            print("  [Batch] Tor gerekli (config/profil) — otomatik kuruluyor...")
+            _activate_tor(cfg)
+        else:
+            cfg["_tor_proxy"] = None
         return
 
     print("\n" + "=" * 60)
@@ -91,62 +114,7 @@ def setup_tor(cfg: dict, args: Namespace) -> None:
     _tor_ans = _read("  Tor ile anonim tarama yapmak ister misiniz? (E/h): ", "e").lower()
 
     if _tor_ans.startswith("e"):
-        print("  [*] Tor baglantisi kontrol ediliyor...")
-        _socks = _try_autostart_tor()
-        if _socks:
-            http_cfg = cfg.setdefault("http", {})
-            proxies = http_cfg.setdefault("proxies", {})
-            proxies["http"] = _socks
-            proxies["https"] = _socks
-            cfg.setdefault("privacy", {}).setdefault("tor", {})["enabled"] = True
-            cfg["privacy"]["tor"]["socks_url"] = _socks
-            cfg["_tor_proxy"] = _socks
-            # Tor is slow (onion latency) and target WAFs answer payloads with 403.
-            # Flag Tor active so the HTTP layer raises its per-request timeout floor
-            # and the circuit breaker switches to tolerant thresholds — otherwise a
-            # 4-5s read timeout + 50 % 403 ratio aborts whole phases on every run.
-            try:
-                from websecure.core.http import set_power_flags
-                set_power_flags(tor_active=True)
-            except Exception:
-                pass
-            try:
-                from websecure.core.circuit_breaker import reset_circuit_breaker
-                reset_circuit_breaker()  # cfg=None → picks up tolerant env defaults
-            except Exception:
-                pass
-            # KRİTİK gizlilik: yalnız proxied requests.Session Tor'dan geçiyordu; ham
-            # socket.create_connection (TLS scanner ~12 probe, ws_fuzz, port kontrolü)
-            # ve proxy'siz doğrudan requests çağrıları GERÇEK IP ile bağlanıyordu +
-            # DNS lokal sızıyordu. Tüm process socket'lerini Tor'a + uzak-DNS'e zorla.
-            _sock_routed = False
-            try:
-                from urllib.parse import urlparse as _up
-                from websecure.core.egress import enable_global_tor_socket, disable_global_tor_socket
-                _pp = _up(_socks)
-                _sock_routed = enable_global_tor_socket(_pp.hostname or "127.0.0.1", _pp.port or 9050)
-                if _sock_routed:
-                    import atexit as _atx
-                    _atx.register(disable_global_tor_socket)
-            except Exception as _e_sock:
-                print(f"  [!] Socket-seviyesi Tor zorlaması kurulamadı: {_e_sock}")
-            print(f"  [+] Tor aktif: {_socks}")
-            if _sock_routed:
-                print("  [+] HAM SOCKET + DNS de Tor'dan geçer (TLS/ws_fuzz IP+DNS sızıntısı kapatıldı; localhost bypass).")
-            else:
-                print("  [!] UYARI: PySocks yok — ham socket bağlantıları (TLS analizi/ws_fuzz) GERÇEK IP ile gidebilir!")
-            print("  [+] Python HTTP trafiği + SQLMap, FFUF, Nuclei, Katana -> Tor (gercek IP gizli).")
-            print("  [!] ISTISNA — NMAP: Port taramasi raw-socket/dogrudan TCP kullanir.")
-            print("      Tor yalnizca TCP stream tasir; SYN/UDP/OS tespiti ve ping")
-            print("      Tor'dan GECMEZ. Bu yuzden Nmap fazi GERCEK IP'nizi hedefe gosterir.")
-            print("      Anonimlik kritikse: Nmap'i kapatin (--no-nmap) ya da -sT + proxychains.")
-            print("  [!] TARAYICI (Playwright/Selenium): WebRTC/DNS sizdirabilir; tam")
-            print("      anonimlik icin tarayicili tarama yerine Tor Browser kullanin.")
-        else:
-            print("  [!] Tor baslatilamadi veya bulunamadi.")
-            print("  [!] Tor Browser'i elle acin ve tekrar deneyin.")
-            print("  [!] UYARI: Bu tarama GERCEK IP ile yapilacak!")
-            cfg["_tor_proxy"] = None
+        _activate_tor(cfg)
     else:
         print("")
         print("  +======================================================+")
@@ -160,6 +128,67 @@ def setup_tor(cfg: dict, args: Namespace) -> None:
         cfg["_tor_proxy"] = None
 
     print("=" * 60 + "\n")
+
+
+def _activate_tor(cfg: dict) -> bool:
+    """Tor'u bul/başlat ve tüm çıkışı ona bağla. Başarısızsa ``_tor_proxy`` None."""
+    print("  [*] Tor baglantisi kontrol ediliyor...")
+    _socks = _try_autostart_tor()
+    if _socks:
+        http_cfg = cfg.setdefault("http", {})
+        proxies = http_cfg.setdefault("proxies", {})
+        proxies["http"] = _socks
+        proxies["https"] = _socks
+        cfg.setdefault("privacy", {}).setdefault("tor", {})["enabled"] = True
+        cfg["privacy"]["tor"]["socks_url"] = _socks
+        cfg["_tor_proxy"] = _socks
+        # Tor is slow (onion latency) and target WAFs answer payloads with 403.
+        # Flag Tor active so the HTTP layer raises its per-request timeout floor
+        # and the circuit breaker switches to tolerant thresholds — otherwise a
+        # 4-5s read timeout + 50 % 403 ratio aborts whole phases on every run.
+        try:
+            from websecure.core.http import set_power_flags
+            set_power_flags(tor_active=True)
+        except Exception:
+            pass
+        try:
+            from websecure.core.circuit_breaker import reset_circuit_breaker
+            reset_circuit_breaker()  # cfg=None → picks up tolerant env defaults
+        except Exception:
+            pass
+        # KRİTİK gizlilik: yalnız proxied requests.Session Tor'dan geçiyordu; ham
+        # socket.create_connection (TLS scanner ~12 probe, ws_fuzz, port kontrolü)
+        # ve proxy'siz doğrudan requests çağrıları GERÇEK IP ile bağlanıyordu +
+        # DNS lokal sızıyordu. Tüm process socket'lerini Tor'a + uzak-DNS'e zorla.
+        _sock_routed = False
+        try:
+            from urllib.parse import urlparse as _up
+            from websecure.core.egress import enable_global_tor_socket, disable_global_tor_socket
+            _pp = _up(_socks)
+            _sock_routed = enable_global_tor_socket(_pp.hostname or "127.0.0.1", _pp.port or 9050)
+            if _sock_routed:
+                import atexit as _atx
+                _atx.register(disable_global_tor_socket)
+        except Exception as _e_sock:
+            print(f"  [!] Socket-seviyesi Tor zorlaması kurulamadı: {_e_sock}")
+        print(f"  [+] Tor aktif: {_socks}")
+        if _sock_routed:
+            print("  [+] HAM SOCKET + DNS de Tor'dan geçer (TLS/ws_fuzz IP+DNS sızıntısı kapatıldı; localhost bypass).")
+        else:
+            print("  [!] UYARI: PySocks yok — ham socket bağlantıları (TLS analizi/ws_fuzz) GERÇEK IP ile gidebilir!")
+        print("  [+] Python HTTP trafiği + SQLMap, FFUF, Nuclei, Katana -> Tor (gercek IP gizli).")
+        print("  [!] ISTISNA — NMAP: Port taramasi raw-socket/dogrudan TCP kullanir.")
+        print("      Tor yalnizca TCP stream tasir; SYN/UDP/OS tespiti ve ping")
+        print("      Tor'dan GECMEZ. Bu yuzden Nmap fazi GERCEK IP'nizi hedefe gosterir.")
+        print("      Anonimlik kritikse: Nmap'i kapatin (--no-nmap) ya da -sT + proxychains.")
+        print("  [!] TARAYICI (Playwright/Selenium): WebRTC/DNS sizdirabilir; tam")
+        print("      anonimlik icin tarayicili tarama yerine Tor Browser kullanin.")
+        return True
+    print("  [!] Tor baslatilamadi veya bulunamadi.")
+    print("  [!] Tor Browser'i elle acin ve tekrar deneyin.")
+    print("  [!] UYARI: Cikis proxy'si zorunlu degilse bu tarama GERCEK IP ile yapilacak!")
+    cfg["_tor_proxy"] = None
+    return False
 
 
 def setup_monitor(cfg: dict, args: Namespace) -> None:
