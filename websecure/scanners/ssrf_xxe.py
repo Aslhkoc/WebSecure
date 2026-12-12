@@ -9,6 +9,19 @@ from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode, urlparse, parse_qsl, urlunparse, urljoin, quote
 
 from .base import BaseScanner
+from websecure.core.utils.net import is_static_asset
+
+
+def _live_endpoints(endpoints: List[str], fallback: str) -> List[str]:
+    """SSRF/XXE hedeflerinden statik varlıkları (.js/.css/_next/static …) ele.
+
+    Keşif, paketleyici çıktısı statik dosyaları da endpoint listesine koyuyordu;
+    bunlar XML/SSRF kabul etmez, param ne olursa olsun aynı baytı döndürür →
+    her birine XML POST'u salmak boşa istek + sahte XXE riski (circlecoffee
+    2026-12-13: tek .js chunk'ına 353 XML POST'u). Hepsi elenirse kök URL'e düş.
+    """
+    live = [u for u in endpoints if isinstance(u, str) and u and not is_static_asset(u)]
+    return live or ([fallback] if not is_static_asset(fallback) else [])
 from .lfi import FILE_CONTENT_RX, param_reads_files
 from websecure.core.payloads import load_external_payloads, substitute_oob
 
@@ -463,7 +476,7 @@ class SSRFScanner(BaseScanner):
         bucket = self.name
         self.results.setdefault(bucket, [])
 
-        endpoints: List[str] = kwargs.get("endpoints") or [url]
+        endpoints = _live_endpoints(kwargs.get("endpoints") or [url], url)
         logger.info(f"[SSRF] Scanning {len(endpoints)} endpoints")
 
         for ep in endpoints:
@@ -1012,7 +1025,7 @@ class XXEScanner(BaseScanner):
         bucket = self.name
         self.results.setdefault(bucket, [])
 
-        endpoints: List[str] = kwargs.get("endpoints") or [url]
+        endpoints = _live_endpoints(kwargs.get("endpoints") or [url], url)
         logger.info(f"[XXE] Scanning {len(endpoints)} endpoints")
 
         # Her XML hedefi ve her SVG hedefi BİR KEZ (yol bazında) test edilir.
@@ -1394,7 +1407,7 @@ class BlindXXEErrorProber(BaseScanner):
     def run(self, url: str, **kwargs) -> Dict:
         bucket = self.name
         self.results.setdefault(bucket, [])
-        endpoints: List[str] = kwargs.get("endpoints") or [url]
+        endpoints = _live_endpoints(kwargs.get("endpoints") or [url], url)
         for xep in _xml_targets_for(endpoints, self.session, 4):
             self._probe(xep, bucket)
         return self.results
