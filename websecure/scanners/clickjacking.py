@@ -179,8 +179,8 @@ class FrameOptionsAnalyzer(BaseScanner):
     Analyze X-Frame-Options (XFO) header across common sensitive paths.
 
     Decision matrix:
-      - Missing header on high-risk path → High
-      - Missing header on other path    → Medium
+      - Missing header                   → not reported here (owned by
+                                           CSPFrameAncestorsAnalyzer: one finding)
       - ALLOWALL                         → Critical
       - ALLOW-FROM (deprecated)          → High
       - SAMEORIGIN                       → Informational (partial protection)
@@ -243,24 +243,11 @@ class FrameOptionsAnalyzer(BaseScanner):
             }
 
         if xfo is None:
-            # Başlık yokluğu tek başına Medium'dur (CVSS ~4.3-6.1); yol adının
-            # "admin" olması gösterilmiş hassas eylem DEĞİL. Hassas POST formu /
-            # çift-tık yüzeyi olan sayfalar ayrı prober'larda yükseltilir.
-            sev = "Medium" if high_risk else "Low"
-            return {
-                "vuln_type": "Missing X-Frame-Options Header",
-                "url": url,
-                "severity": sev,
-                "description": (
-                    f"The {label} page does not send an X-Frame-Options header. "
-                    "It can be embedded in an attacker-controlled iframe, enabling clickjacking."
-                ),
-                "evidence": {"xfo_header": None, "path_label": label},
-                "remediation": (
-                    "Set 'X-Frame-Options: DENY' (preferred) or 'SAMEORIGIN'. "
-                    "Also add 'frame-ancestors' in Content-Security-Policy."
-                ),
-            }
+            # Başlığın YOKLUĞU burada raporlanmaz: aynı yolları tarayan
+            # CSPFrameAncestorsAnalyzer iki başlığı birlikte görüp tek bulgu yazar
+            # (frame-ancestors korumalıysa hiç yazmaz). Eskiden aynı sayfa için hem
+            # "Missing X-Frame-Options" hem "Missing/Dual frame-ancestors" çıkıyordu.
+            return None
 
         if xfo == "ALLOWALL":
             return {
@@ -480,9 +467,10 @@ class CSPFrameAncestorsAnalyzer(BaseScanner):
                     "url": url,
                     "severity": "Medium",
                     "description": (
-                        f"Page '{label}' has no CSP frame-ancestors directive. "
-                        "Modern browsers rely on CSP for framing controls; X-Frame-Options "
-                        "is deprecated."
+                        f"Page '{label}' has no CSP frame-ancestors directive"
+                        + (" and no X-Frame-Options header" if xfo is None else
+                           f" and an ineffective X-Frame-Options ({xfo})")
+                        + ": it can be framed by any origin (clickjacking)."
                     ),
                     "evidence": {"csp_header": None, "xfo_header": xfo},
                     "remediation": "Add 'frame-ancestors' to your Content-Security-Policy.",
