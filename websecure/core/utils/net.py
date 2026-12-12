@@ -321,13 +321,47 @@ def same_site(url_a: str, url_b: str) -> bool:
         return False
 
 
+# Siteye ÖZEL backend host'ları: barındırma/BaaS platformlarında her müşteriye ayrılan
+# proje/uygulama alt alanı (abc.supabase.co, myapp.firebaseio.com, <id>.execute-api...).
+# Hedef sitenin formu verisini buraya gönderiyorsa bu, site sahibinin kendi projesidir
+# ve hedef için alınan test izni onu kapsar. ORTAK üçüncü-taraf API'ler (api.stripe.com,
+# *.googleapis.com, recaptcha, cloud.appwrite.io, hooks.slack.com...) BURADA YOK — onlar
+# başkasının altyapısıdır ve hiçbir zaman otomatik kapsama girmez.
+_TENANT_BACKEND_PATTERNS = tuple(_re.compile(p) for p in (
+    r"^[a-z0-9]{20}\.supabase\.co$",                          # Supabase proje ref'i
+    r"^[a-z0-9-]+\.firebaseio\.com$",                         # Firebase RTDB
+    r"^[a-z0-9-]+\.[a-z0-9-]+\.firebasedatabase\.app$",       # Firebase RTDB (bölgesel)
+    r"^[a-z0-9-]+\.(?:firebaseapp\.com|web\.app)$",           # Firebase Hosting
+    r"^[a-z0-9]+-[a-z0-9-]+\.cloudfunctions\.net$",            # GCP Cloud Functions
+    r"^[a-z0-9-]+\.a\.run\.app$",                              # GCP Cloud Run
+    r"^[a-z0-9]+\.(?:execute-api|appsync-api)\.[a-z0-9-]+\.amazonaws\.com$",  # AWS API GW/AppSync
+    r"^[a-z0-9]+\.lambda-url\.[a-z0-9-]+\.on\.aws$",           # AWS Lambda URL
+    r"^[a-z0-9-]+\.(?:herokuapp\.com|vercel\.app|netlify\.app|onrender\.com|fly\.dev"
+    r"|pages\.dev|azurewebsites\.net|up\.railway\.app|hasura\.app|convex\.cloud)$",
+    r"^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$",                  # Cloudflare Workers
+))
+
+
+def is_tenant_backend_host(url: str) -> bool:
+    """URL'in host'u bir platformda siteye ÖZEL ayrılmış backend alt alanı mı?
+
+    Yalnız "hedefin formu verisini buraya gönderiyor" bağlamında kullanılır: o
+    zaman host site sahibinin kendi projesidir. Ortak üçüncü-taraf API'ler asla
+    eşleşmez (bkz. ``_TENANT_BACKEND_PATTERNS``)."""
+    try:
+        host = (urlparse(url).hostname or "").rstrip(".").lower()
+    except Exception:
+        return False
+    return bool(host) and any(p.match(host) for p in _TENANT_BACKEND_PATTERNS)
+
+
 def host_matches(url: str, patterns) -> bool:
     """URL'in host'u kullanıcının yetki verdiği kalıplardan birine uyuyor mu?
 
-    Kalıp tam host adıdır (``abc.supabase.co``) ya da ``*.sonek`` (yalnız alt
-    alan adları; sonekin kendisi değil). Hedef dışı ama müşterinin kendi
-    backend'i olan host'lar (Supabase/Firebase projesi, ayrı API alanı) ancak
-    böyle açıkça listelenirse saldırı kapsamına girer — sezgiyle asla."""
+    Kalıp tam host adıdır (``api.ornek.com``) ya da ``*.sonek`` (yalnız alt
+    alan adları; sonekin kendisi değil). Platformda siteye özel backend'ler
+    (``is_tenant_backend_host``) zaten otomatik tanınır; bu liste, otomatik
+    tanınmayan ama yazılı yetki verilen kendi host'lar içindir."""
     try:
         host = (urlparse(url).hostname or "").rstrip(".").lower()
     except Exception:

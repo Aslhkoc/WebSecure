@@ -2,8 +2,9 @@
   "$schema": "./config.schema.json",
   "version": "1.0",
   "scope": {
-    "_comment": "Hedef sitenin DIŞINDAKİ ama size ait/yetkili olduğunuz backend host'ları (ör. sitenin Supabase projesi 'abc.supabase.co' ya da '*.api.ornek.com'). SPA formu verisini buraya gönderiyorsa yakalanan istek enjeksiyon testine girer. Boş = yalnız hedef site test edilir; dış backend'e giden formlar raporda 'test edilmedi' notuyla listelenir. YALNIZ yazılı test yetkiniz olan host'ları ekleyin.",
-    "extra_hosts": []
+    "_comment": "Form backend kapsamı. auto_tenant_backends=true (varsayılan): hedefin formu verisini platformda siteye ÖZEL ayrılmış backend'e (kendi Supabase/Firebase projesi, AWS API Gateway, *.herokuapp.com...) gönderiyorsa o adres elle ayar gerekmeden test edilir. Ortak üçüncü taraf servisler (Stripe, Google, reCAPTCHA...) HİÇBİR ZAMAN otomatik test edilmez. extra_hosts: otomatik tanınmayan ama yazılı yetkiniz olan kendi host'larınız (tam ad ya da '*.sonek'); hedefe özel adresleri herkese açık depoya gitmesin diye config.local.json'a yazın.",
+    "extra_hosts": [],
+    "auto_tenant_backends": true
   },
   "concurrency": {
     "_comment": "Madde 4 / Adım A — global ADAPTİF eşzamanlılık (AIMD). Tüm fazların TOPLAM uçuşan-istek tavanını hedefin sağlığına göre otomatik ayarlar: hızlı/sağlıklıyken büyür, 429/503/yüksek-latency/hata'da yarıya iner. Varsayılanlar TEMKİNLİ/STEALTH (düşük tavan, hızlı geri çekilme). enabled=false → eski sabit davranış.",

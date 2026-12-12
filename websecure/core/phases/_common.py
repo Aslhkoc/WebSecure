@@ -327,6 +327,15 @@ def _extra_scope_hosts(cfg) -> List[str]:
     return [str(h).strip() for h in raw if isinstance(h, str) and h.strip()]
 
 
+def _auto_tenant_backends(cfg) -> bool:
+    """config ``scope.auto_tenant_backends`` (varsayılan AÇIK): hedefin formunun
+    gittiği, platformda siteye özel backend alt alanı (kendi Supabase/Firebase
+    projesi vb.) elle extra_hosts gerekmeden test edilir. Ortak üçüncü-taraf
+    API'ler bu ayardan bağımsız olarak hiçbir zaman kapsama girmez."""
+    raw = ((cfg or {}).get("scope") or {}).get("auto_tenant_backends") if isinstance(cfg, dict) else None
+    return raw is not False
+
+
 def _resolve_proxy(ctx) -> str | None:
     """ctx'in çıkış proxy'si (bkz. _proxy_from_config)."""
     return _proxy_from_config(getattr(ctx, "config", {}) or {})

@@ -10,6 +10,7 @@ from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result
 from websecure.core.phases._common import (
     _logger,
+    _auto_tenant_backends,
     _extra_scope_hosts,
     _merge_endpoints,
     _merge_forms_meta,
@@ -184,6 +185,7 @@ def _runner_browser_crawler(ctx) -> None:
             # Tor/proxy üzerinden geçir ki tarayıcı da gerçek IP'yi gizlesin
             proxy_url=_resolve_proxy(ctx),
             extra_scope_hosts=_extra_scope_hosts(cfg),
+            auto_tenant_backends=_auto_tenant_backends(cfg),
         )
 
         crawler = BrowserCrawler(config)
@@ -288,8 +290,9 @@ def _runner_browser_crawler(ctx) -> None:
                 "url": sub.get("page") or url,
                 "endpoint": sub.get("action"),
                 "detail": (f"{sub.get('page')} formu verisini ({', '.join(sub.get('fields') or [])}) "
-                           f"hedef dışı {_host} adresine {sub.get('method')} ile gönderiyor. "
-                           "Bu uca enjeksiyon testi YAPILMADI. Yazılı test yetkiniz varsa "
+                           f"üçüncü taraf {_host} adresine {sub.get('method')} ile gönderiyor. "
+                           "Bu uca enjeksiyon testi YAPILMADI (ortak servis; site sahibinin izni "
+                           "kapsamaz). Host sitenin kendi backend'iyse ve yazılı yetkiniz varsa "
                            f"config 'scope.extra_hosts' listesine \"{_host}\" ekleyip yeniden tarayın."),
                 "tool": "browser_crawler",
                 "verified": False,

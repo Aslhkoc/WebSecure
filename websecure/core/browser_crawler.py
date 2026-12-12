@@ -64,17 +64,23 @@ def _first_json_submission(records: List[Dict[str, Any]]) -> Optional[Dict[str, 
     return None
 
 
-def _submission_scope(action: str, page_url: str, extra_hosts) -> str:
+def _submission_scope(action: str, page_url: str, extra_hosts,
+                      auto_tenant: bool = True) -> str:
     """Yakalanan form gönderiminin kapsam kararı.
 
     ``in_scope``: hedefle aynı site (api.hedef.com dahil). ``authorized``: hedef
-    dışı ama kullanıcı ``scope.extra_hosts`` ile açıkça yetki verdi (ör. sitenin
-    Supabase projesi). ``external``: üçüncü taraf — saldırı hedefi OLMAZ, yalnız
-    "test edilmedi" notu düşülür."""
+    dışı ama kullanıcı ``scope.extra_hosts`` ile açıkça yetki verdi.
+    ``tenant_backend``: hedefin formu verisini bir platformda siteye ÖZEL ayrılmış
+    backend'e (ör. kendi Supabase projesi) gönderiyor — site sahibinin projesi,
+    elle ayar gerekmeden test edilir (``scope.auto_tenant_backends: false`` kapatır).
+    ``external``: ortak üçüncü taraf (Stripe, Google...) — saldırı hedefi OLMAZ,
+    yalnız "test edilmedi" notu düşülür."""
     if _in_scope(action, page_url):
         return "in_scope"
     if _host_matches(action, extra_hosts):
         return "authorized"
+    if auto_tenant and _is_tenant_backend_host(action):
+        return "tenant_backend"
     return "external"
 
 
@@ -106,6 +112,7 @@ except Exception:  # pragma: no cover - import güvenliği
     _same_site = None
 
 from websecure.core.utils.net import host_matches as _host_matches
+from websecure.core.utils.net import is_tenant_backend_host as _is_tenant_backend_host
 
 try:
     from websecure.core.utils.net import is_junk_url as _is_junk_url
@@ -208,6 +215,9 @@ class BrowserCrawlConfig:
     # scope.extra_hosts). SPA formu verisini buraya gönderiyorsa (ör. sitenin
     # Supabase projesi) yakalanan istek saldırı hedefi olur; değilse yalnız not.
     extra_scope_hosts: List[str] = field(default_factory=list)
+    # Formun gittiği siteye ÖZEL platform backend'i (kendi Supabase/Firebase projesi
+    # vb.) otomatik kapsama girsin mi (config scope.auto_tenant_backends, vars. açık).
+    auto_tenant_backends: bool = True
     user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
 
@@ -766,17 +776,24 @@ class BrowserCrawler:
                     continue
                 rec["captured_from"] = page_url
                 scope = _submission_scope(rec["action"], page_url,
-                                          self.config.extra_scope_hosts)
+                                          self.config.extra_scope_hosts,
+                                          self.config.auto_tenant_backends)
                 if scope == "external":
                     self._result.external_submissions.append({
                         "page": page_url, "action": rec["action"], "method": rec["method"],
                         "fields": [i["name"] for i in rec["inputs"]],
                     })
                     _logger.info(
-                        "[BrowserCrawler] %s formu veriyi kapsam dışı %s adresine "
-                        "gönderiyor — test EDİLMEDİ (yetkiniz varsa config "
-                        "scope.extra_hosts'a ekleyin).", page_url, urlparse(rec["action"]).hostname)
+                        "[BrowserCrawler] %s formu veriyi üçüncü taraf %s adresine "
+                        "gönderiyor — test EDİLMEDİ (sitenin kendi backend'iyse ve "
+                        "yetkiniz varsa config scope.extra_hosts'a ekleyin).",
+                        page_url, urlparse(rec["action"]).hostname)
                     continue
+                if scope == "tenant_backend":
+                    _logger.warning(
+                        "[BrowserCrawler] %s formu veriyi sitenin kendi backend'i %s "
+                        "adresine gönderiyor — otomatik kapsama alındı, test ediliyor.",
+                        page_url, urlparse(rec["action"]).hostname)
                 rec["scope"] = scope
                 out.append(rec)
             except Exception as exc:

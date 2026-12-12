@@ -167,6 +167,10 @@
           "type": "array",
           "items": {"type": "string"},
           "description": "Hedef dışı ama yetkili backend host'ları: tam ad veya *.sonek"
+        },
+        "auto_tenant_backends": {
+          "type": "boolean",
+          "description": "Formun gittiği siteye özel platform backend'i (kendi Supabase/Firebase projesi vb.) otomatik test edilsin (varsayılan true). Ortak üçüncü taraf servisler asla."
         }
       }
     },
