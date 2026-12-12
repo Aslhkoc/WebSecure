@@ -814,7 +814,10 @@ class PolyglotFileUploader(BaseScanner):
 
     def run(self, target: str, upload_url: Optional[str] = None, **kwargs) -> List[Dict]:
         results: List[Dict] = []
-        endpoints = self._find_upload_endpoints(upload_url or target)
+        # Açıkça verilen yükleme ucu ya da keşfedilen gerçek uçlar. Uç YOKSA test de
+        # yok: eskiden ana sayfaya POST atılıyordu (circlecoffee: 12 sahte Critical).
+        endpoints = ([(upload_url, self._UPLOAD_FIELD_NAMES[0])] if upload_url
+                     else self._find_upload_endpoints(target))
         for ep_url, field_name in endpoints[:3]:
             for payload in _POLYGLOT_PAYLOADS:
                 finding = self._try_upload(ep_url, field_name, payload)
@@ -838,7 +841,7 @@ class PolyglotFileUploader(BaseScanner):
                     found.append((url, self._UPLOAD_FIELD_NAMES[0]))
             except Exception as _fix_e:
                 logger.debug(f"[scanners.file_upload] {type(_fix_e).__name__}: {_fix_e!r}")
-        return found or [(base, self._UPLOAD_FIELD_NAMES[0])]
+        return found
 
     def _post_multipart(self, url: str, body: bytes, ct: str):
         return self.session.post(
@@ -868,7 +871,11 @@ class PolyglotFileUploader(BaseScanner):
         return None, None
 
     def _try_upload(self, url: str, field: str, payload: Dict) -> Optional[Dict]:
-        content = payload["content_fn"]()
+        # Benzersiz işaret: polyglot'un sonuna eklenir (görüntü/PDF/PHP için zararsız).
+        # "Saklandı" iddiası ancak kayıtlı adres bu işareti geri sunarsa kanıtlanır.
+        marker = ("WSUP" + "".join(random.choices(string.ascii_uppercase + string.digits,
+                                                   k=16))).encode()
+        content = payload["content_fn"]() + b"\n" + marker
         body, ct = _multipart_body(field, payload["filename"], payload["mime"], content)
         try:
             resp = self._post_multipart(url, body, ct)
@@ -877,18 +884,22 @@ class PolyglotFileUploader(BaseScanner):
                 _r, bypass_param = self._boundary_bypass(url, field, payload, content)
                 if _r is not None:
                     resp = _r
-            uploaded_url = self._extract_uploaded_url(resp, url)
+            uploaded_url = self._extract_uploaded_url(resp, url, payload["filename"])
             if resp.status_code in (200, 201) and uploaded_url:
-                # Try to trigger execution
                 exec_result = self._verify_execution(uploaded_url, payload["name"])
+                stored = self._served_back(uploaded_url, marker)
+                if not (stored or exec_result):
+                    # Kabul yanıtı + bir adres ≠ yükleme: SPA/catch-all her POST'a 200
+                    # döner, adres de sayfadaki herhangi bir bağlantı olabilir.
+                    return None
                 return {
                     "vuln_type": f"Polyglot File Upload — {payload['name']}",
-                    "url": url, "severity": "Critical",
+                    "url": url, "severity": "Critical" if exec_result else "High",
                     "description": (
                         f"Polyglot file '{payload['filename']}' accepted as {payload['mime']}. "
-                        f"Server stored at: {uploaded_url}. "
+                        f"Server stored at: {uploaded_url} (uploaded content served back). "
                         + (f"Execution confirmed: {exec_result}" if exec_result else
-                           "Execution probe inconclusive.")
+                           "Execution not confirmed (stored only).")
                         + (f" Upload was blocked until the multipart boundary was sent as "
                            f"'{bypass_param}' (WAF parser confusion)." if bypass_param else "")
                     ),
@@ -898,6 +909,7 @@ class PolyglotFileUploader(BaseScanner):
                         "mime": payload["mime"],
                         "upload_status": resp.status_code,
                         "uploaded_url": uploaded_url,
+                        "stored_confirmed": stored,
                         "waf_bypass_boundary": bypass_param,
                         "execution_confirmed": bool(exec_result),
                         "execution_output": exec_result,
@@ -907,7 +919,20 @@ class PolyglotFileUploader(BaseScanner):
             _fu_logger.debug("[Polyglot] %s: %s", payload["name"], exc)
         return None
 
-    def _extract_uploaded_url(self, resp, base_url: str) -> Optional[str]:
+    def _served_back(self, uploaded_url: str, marker: bytes) -> bool:
+        """Kayıtlı adres yüklenen içeriği (benzersiz işaretiyle) geri sunuyor mu?"""
+        try:
+            r = self.session.get(uploaded_url, timeout=8)
+            body = getattr(r, "content", b"") or b""
+            if isinstance(body, str):
+                body = body.encode("latin-1", "replace")
+            return marker in body
+        except Exception as _fix_e:
+            logger.debug(f"[scanners.file_upload] {type(_fix_e).__name__}: {_fix_e!r}")
+            return False
+
+    def _extract_uploaded_url(self, resp, base_url: str,
+                              filename: str = "") -> Optional[str]:
         try:
             data = resp.json()
             for key in ("url", "file_url", "path", "location", "src", "href", "link"):
@@ -921,9 +946,13 @@ class PolyglotFileUploader(BaseScanner):
         loc = resp.headers.get("location", "")
         if loc:
             return urllib.parse.urljoin(base_url, loc)
-        m = re.search(r'(?:src|href|url)["\s]*[=:]["\s]*(\/[^"\'<>\s]{3,})', resp.text or "")
-        if m:
-            return urllib.parse.urljoin(base_url, m.group(1))
+        # HTML'den yalnız yüklenen dosyanın ADINI taşıyan bağlantı: sayfadaki her
+        # src="/logo.png" "yüklenen dosya" sayılıyordu (catch-all ana sayfa FP'si).
+        stem = filename.rsplit(".", 1)[0].lower() if filename else ""
+        for m in re.finditer(r'(?:src|href|url)["\s]*[=:]["\s]*(\/[^"\'<>\s]{3,})',
+                             resp.text or ""):
+            if stem and stem in m.group(1).lower():
+                return urllib.parse.urljoin(base_url, m.group(1))
         return None
 
     def _verify_execution(self, uploaded_url: str, payload_name: str) -> Optional[str]:
@@ -953,7 +982,8 @@ class ImageTragickExploiter(BaseScanner):
 
     def run(self, target: str, upload_url: Optional[str] = None, **kwargs) -> List[Dict]:
         results: List[Dict] = []
-        endpoints = self._find_image_endpoints(upload_url or target)
+        endpoints = ([(upload_url, "image")] if upload_url
+                     else self._find_image_endpoints(target))
         for ep_url, field_name in endpoints[:3]:
             for payload in _IMAGETRAGICK_PAYLOADS:
                 finding = self._try_imagetragick(ep_url, field_name, payload)
@@ -978,7 +1008,7 @@ class ImageTragickExploiter(BaseScanner):
                     found.append((url, "image"))
             except Exception as _fix_e:
                 logger.debug(f"[scanners.file_upload] {type(_fix_e).__name__}: {_fix_e!r}")
-        return found or [(base, "image")]
+        return found
 
     def _try_imagetragick(self, url: str, field: str, payload: Dict) -> Optional[Dict]:
         body, ct = _multipart_body(field, payload["filename"], payload["mime"], payload["content"])
