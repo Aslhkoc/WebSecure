@@ -147,12 +147,6 @@ def _runner_browser_crawler(ctx) -> None:
     Playwright yoksa veya site JS-heavy değilse sessizce atlar.
     """
     try:
-        # İDEMPOTENCY (2026-06-22): browser_crawler HEM bağımsız faz HEM de
-        # _runner_discovery içinden çağrılır → çift Playwright crawl'ı discovery
-        # bütçesini yiyordu. Bir kez koştuysa tekrar etme.
-        _cr0 = getattr(ctx, "results", None)
-        if isinstance(_cr0, dict) and _cr0.get("_browser_crawler_done"):
-            return
         from websecure.core.browser_crawler import (
             BrowserCrawler, BrowserCrawlConfig, should_use_browser_crawler,
         )
@@ -337,8 +331,6 @@ def _runner_browser_crawler(ctx) -> None:
             f"[phases] BrowserCrawler: {len(new_urls)} URL, "
             f"{len(result.secrets_found)} secret, {result.tech_stack}"
         )
-        if isinstance(_cr0, dict):
-            _cr0["_browser_crawler_done"] = True
     except Exception as e:
         _logger.debug(f"[phases] BrowserCrawler error (Playwright not available?): {e}")
         add_result("meta", {"stage": "browser_crawler", "status": "skipped:error",
@@ -354,31 +346,14 @@ def _runner_http_crawler_orchestrator(ctx) -> None:
         url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or ""
         if not url:
             return
-        # İDEMPOTENCY (2026-06-21): bu runner HEM bağımsız 'http_crawler_orchestrator'
-        # fazı olarak HEM de _runner_discovery içinden (Katana sonrası) çağrılır →
-        # eskiden CrawlerOrchestrator İKİ KEZ koşuyordu. Normal bağlantıda sadece
-        # israf; Tor'da en pahalı crawl'ı (binlerce yavaş istek) İKİYE KATLAYIP
-        # discovery aşamasının bütçesini yiyor, offensive fazları geç başlatıyordu.
-        # Bir kez koştuysa tekrar etme (kısmi de olsa sonuç ctx.results'ta).
-        # Bayrak yalnız BİTİŞTE yazıldığından iki çağıran (Aşama-1'de EŞZAMANLI
-        # koşan bağımsız faz + discovery) ikisi de kontrolü geçip orkestratörü
-        # paralel İKİ KEZ koşuyordu (log: iki ParameterMiner turu). Kilit: ikinci
-        # çağıran ilki bitene dek bekler, sonra bayrağı görüp döner.
-        with _HTTP_ORCH_LOCK:
-            _cr = getattr(ctx, "results", None)
-            if isinstance(_cr, dict) and _cr.get("_http_crawler_orchestrator_done"):
-                return
-            _run_http_crawler_orchestrator_once(ctx)
+        _run_http_crawler_orchestrator(ctx)
     except Exception as exc:
         _logger.debug(f"[phases] CrawlerOrchestrator error: {exc!r}")
         _report_phase_error("http_crawler", "phases._runner_http_crawler_orchestrator", exc)
 
 
-_HTTP_ORCH_LOCK = threading.Lock()
-
-
-def _run_http_crawler_orchestrator_once(ctx) -> None:
-    """CrawlerOrchestrator'ı koşup sonucunu ctx.results'a birleştirir (kilit altında çağrılır)."""
+def _run_http_crawler_orchestrator(ctx) -> None:
+    """CrawlerOrchestrator'ı faz son anına kadar koşup (kısmi de olsa) sonucunu ctx.results'a birleştirir."""
     from websecure.core.crawler import CrawlerOrchestrator
     url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or ""
     session = getattr(ctx, "session", None) or hardened_session()
@@ -395,7 +370,7 @@ def _run_http_crawler_orchestrator_once(ctx) -> None:
         enable_param_mining=bool(disc_cfg.get("enable_param_mining", True)),
         param_mine_limit=int(disc_cfg.get("param_mine_limit", 20)),
     )
-    result = orchestrator.run(url, session)
+    result = orchestrator.run(url, session, deadline=_phase_deadline())
     # Merge discovered endpoints into ctx.results
     ctx_results = _results_dict(ctx)
     # B1 FIX: CrawlResult.api_endpoints = List[EndpointMeta] (hashable DEĞİL —
@@ -432,7 +407,8 @@ def _run_http_crawler_orchestrator_once(ctx) -> None:
                 ctx_results["api_endpoints"].append(_u)
     add_result("meta", {
         "stage": "http_crawler",
-        "status": "ok",
+        # partial:deadline → rapordaki "Tamamlanamayan / Atlanan Fazlar" tablosuna düşer
+        "status": "partial:deadline" if result.stopped_early else "ok",
         "endpoints": len(result.endpoints),
         "api_endpoints": len(result.api_endpoints),
         "grpc_services": len(result.grpc_services),
@@ -441,8 +417,6 @@ def _run_http_crawler_orchestrator_once(ctx) -> None:
         "[phases] CrawlerOrchestrator: %d endpoints, %d API, %d gRPC",
         len(result.endpoints), len(result.api_endpoints), len(result.grpc_services),
     )
-    if isinstance(ctx_results, dict):
-        ctx_results["_http_crawler_orchestrator_done"] = True
 
 
 def _runner_discovery(ctx) -> None:
@@ -455,11 +429,11 @@ def _runner_discovery(ctx) -> None:
     # koşuyordu (config-ghost), (2) katana'nın 240s'si discovery watchdog'unu (240s)
     # tek başına yiyip fazı terk ettiriyordu → HTTP crawler/form keşfi hiç koşmuyor,
     # aynı kodla e2e bir GEÇİP bir KALIYORDU (0 form).
-    # CrawlerOrchestrator: HTTP + OpenAPI + GraphQL + gRPC + ParameterMiner + Sitemap
-    _runner_http_crawler_orchestrator(ctx)
+    # CrawlerOrchestrator ve BrowserCrawler da burada ÇAĞRILMAZ (2026-12-12): ikisinin
+    # de Aşama-1'de discovery ile EŞZAMANLI koşan kendi fazı var. Eskiden burada da
+    # çağrılıyordu: tek-koşu kilidinde bekleyen ikinci çağıran 0 istekle faz
+    # watchdog'unu (720 sn) dolduruyordu ve config'te kapalı faz yine koşuyordu.
     run_discovery_extended(ctx)
-    # BrowserCrawler: HTTP crawler az endpoint bulduysa veya JS-heavy SPA ise devreye girer
-    _runner_browser_crawler(ctx)
 
 def _runner_subdomain(ctx) -> None:
     """Subdomain enumeration: DNS brute + subfinder + amass + crt.sh"""

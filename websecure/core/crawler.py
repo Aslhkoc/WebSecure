@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from collections import deque
@@ -54,6 +55,8 @@ class CrawlResult:
     tech_stack: List[str] = field(default_factory=list)
     sitemap: Dict[str, Any] = field(default_factory=dict)
     grpc_services: List[Dict[str, Any]] = field(default_factory=list)
+    # Son an (deadline) dolduğu için kalan aşamalar atlandıysa True — sonuç kısmidir.
+    stopped_early: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -64,7 +67,13 @@ class CrawlerBase(ABC):
     """Abstract crawler interface — all concrete crawlers implement this."""
 
     @abstractmethod
-    def crawl(self, target: str, session: Any) -> CrawlResult: ...
+    def crawl(self, target: str, session: Any,
+              deadline: Optional[float] = None) -> CrawlResult: ...
+
+
+def _deadline_passed(deadline: Optional[float]) -> bool:
+    """İşbirlikçi son an (time.monotonic) geçti mi? None = sınırsız."""
+    return deadline is not None and time.monotonic() >= deadline
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +206,8 @@ class HTTPCrawler(CrawlerBase):
         self.max_samples_per_template = max_samples_per_template
         self.max_unique_templates = max_unique_templates
 
-    def crawl(self, target: str, session: Any) -> CrawlResult:
+    def crawl(self, target: str, session: Any,
+              deadline: Optional[float] = None) -> CrawlResult:
         result = CrawlResult()
         base_netloc = urlparse(target).netloc
         queue: deque[str] = deque([target])
@@ -206,6 +216,9 @@ class HTTPCrawler(CrawlerBase):
         template_counts: Dict[str, int] = {}
 
         while queue and len(visited) < self.max_pages:
+            if _deadline_passed(deadline):
+                result.stopped_early = True
+                break
             url = queue.popleft()
             queued.discard(url)
             if url in visited:
@@ -822,24 +835,36 @@ class CrawlerOrchestrator:
         self._param_mine_limit = param_mine_limit
         self._sitemap = SitemapGenerator()
 
-    def run(self, target: str, session: Any) -> CrawlResult:
-        result = self._http.crawl(target, session)
+    def run(self, target: str, session: Any,
+            deadline: Optional[float] = None) -> CrawlResult:
+        """Aşamaları sırayla koşar. `deadline` (time.monotonic) dolunca kalan aşamaları
+        atlayıp ELDEKİ sonucu döner: Tor/WAF yasağında tam tur faz watchdog'unu aşıyor,
+        watchdog fazı kesince bulunan her şey kayboluyordu (circlecoffee: 720 sn, 0 uç)."""
+        result = self._http.crawl(target, session, deadline=deadline)
 
-        if self._openapi:
+        def _go() -> bool:
+            if _deadline_passed(deadline):
+                result.stopped_early = True
+                return False
+            return True
+
+        if self._openapi and _go():
             result.api_endpoints.extend(self._openapi.run(target, session))
 
-        if self._graphql:
+        if self._graphql and _go():
             result.api_endpoints.extend(self._graphql.run(target, session))
 
-        if self._grpc:
+        if self._grpc and _go():
             host = urlparse(target).hostname or target
             result.grpc_services.extend(self._grpc.probe(host))
 
-        if self._version:
+        if self._version and _go():
             result.api_endpoints.extend(self._version.scan(target, session))
 
         if self._param:
             for url in result.endpoints[: self._param_mine_limit]:
+                if not _go():
+                    break
                 result.discovered_params.update(self._param.mine(url, session))
 
         result.sitemap = json.loads(self._sitemap.generate(result, target, "json"))

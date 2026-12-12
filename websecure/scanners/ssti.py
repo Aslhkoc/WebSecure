@@ -226,6 +226,10 @@ class SSTIScanner(BaseScanner):
 
     # Total scan budget in seconds — leave margin before the 300s phase watchdog
     _SCAN_BUDGET_S: float = 240.0
+    # Form varken URL/başlık/JSON turunun kullanabileceği en fazla bütçe payı. Kalan
+    # pay formlarındır: eskiden URL'ler bütçenin tamamını yiyebiliyor, formlar hiç
+    # sıra alamıyordu (e2e: /profile SSTI'si koşudan koşuya kayboluyordu).
+    _URL_SHARE_WITH_FORMS: float = 0.6
 
     def run(self, target: str, **kwargs):
         endpoints = kwargs.get("endpoints") or [target]
@@ -243,15 +247,19 @@ class SSTIScanner(BaseScanner):
         if isinstance(_ext_dl, (int, float)):
             deadline = min(deadline, float(_ext_dl))
 
+        _now = _time.monotonic()
+        url_deadline = (_now + (deadline - _now) * self._URL_SHARE_WITH_FORMS
+                        if forms else deadline)
         for url in endpoints:
-            if _time.monotonic() > deadline:
-                _logger.warning("[SSTI] Scan budget exhausted — stopping early")
+            if _time.monotonic() > url_deadline:
+                _logger.warning("[SSTI] URL bütçe payı doldu — kalan URL'ler atlandı%s",
+                                ", formlara geçiliyor" if forms else "")
                 break
-            self._scan_url(url)
-            if _time.monotonic() < deadline:
-                self._scan_headers(url, deadline=deadline)
-            if _time.monotonic() < deadline:
-                self._scan_url_as_json(url)
+            self._scan_url(url, deadline=url_deadline)
+            if _time.monotonic() < url_deadline:
+                self._scan_headers(url, deadline=url_deadline)
+            if _time.monotonic() < url_deadline:
+                self._scan_url_as_json(url, deadline=url_deadline)
 
         for _fi, form in enumerate(forms):
             if _time.monotonic() > deadline:
@@ -508,19 +516,21 @@ class SSTIScanner(BaseScanner):
                     extra={"engine": engine, "rce_confirmed": True, "sandbox_bypass": True},
                 )
 
-    def _scan_url(self, url: str):
+    def _scan_url(self, url: str, deadline: Optional[float] = None):
         parsed = urlparse(url)
         params = parse_qsl(parsed.query)
         if not params:
             return
 
         for param_name, _ in params:
+            if deadline is not None and _time.monotonic() > deadline:
+                return
             _combo = (url.split("?")[0], param_name)
             if _combo in self._seen_ssti_combos:
                 continue
             self._seen_ssti_combos.add(_combo)
 
-            tier1_hit = self._tier1_probe(url, parsed, params, param_name)
+            tier1_hit = self._tier1_probe(url, parsed, params, param_name, deadline=deadline)
             if not tier1_hit:
                 continue
 
@@ -609,14 +619,18 @@ class SSTIScanner(BaseScanner):
                 return True
         return False
 
-    def _tier1_probe(self, url: str, parsed, params: List, param_name: str
-                     ) -> Optional[Tuple[str, str]]:
+    def _tier1_probe(self, url: str, parsed, params: List, param_name: str,
+                     deadline: Optional[float] = None) -> Optional[Tuple[str, str]]:
         """
         Parallel Tier1 probe — sends all polyglot payloads concurrently,
         then runs canary confirmation only on the first hit (serial).
         Dramatically faster on high-latency targets.
         """
         def _probe(item: Tuple[str, str]) -> Optional[Tuple[str, str, str]]:
+            # Son an geçtiyse kalan yükler gönderilmez (yönlendirme döngüsündeki bir
+            # uçta her yük onlarca istek sürer; tur bütçeyi tek başına yiyebiliyordu).
+            if deadline is not None and _time.monotonic() > deadline:
+                return None
             payload, expected_re = item
             new_params = dict(params)
             new_params[param_name] = payload
@@ -794,7 +808,7 @@ class SSTIScanner(BaseScanner):
         if method == "POST":
             self._scan_json_body(action, fuzzable, base_data)
 
-    def _scan_url_as_json(self, url: str) -> None:
+    def _scan_url_as_json(self, url: str, deadline: Optional[float] = None) -> None:
         """Re-POST URL query parameters as JSON body — catches REST APIs that reflect template values."""
         parsed = urlparse(url)
         params = dict(parse_qsl(parsed.query))
@@ -802,6 +816,8 @@ class SSTIScanner(BaseScanner):
             return
         for key in list(params.keys()):
             for payload, expected_re in _TIER1_PROBES[:6]:  # top 6 polyglots only
+                if deadline is not None and _time.monotonic() > deadline:
+                    return
                 data = dict(params)
                 data[key] = payload
                 body = self._post_json(url, data)
