@@ -78,6 +78,69 @@ _CMDI_SUCCESS_PATTERNS: List[Tuple[str, str]] = [
 
 MAX_WORKERS = 5
 REQUEST_TIMEOUT = 12
+
+# Engel/kısıtlama yanıtları: gecikme KANITI değildir. WAF 'sleep'li isteği 403'ler,
+# oturum IP döndürüp yeniden dener; o süre komutun değil engelin süresidir.
+_TIMING_BLOCK_STATUSES = frozenset({403, 406, 409, 419, 429, 503, 509})
+
+
+def _response_seconds(resp, wall: float) -> Optional[float]:
+    """Yanıtın kendi ağ süresi; engel yanıtında None.
+
+    requests `elapsed` yalnız SON denemenin istek→başlık süresidir: oturumun
+    ban→rotasyon→yeniden deneme döngüsü, hız sınırı uykusu ve eşzamanlılık
+    kuyruğu ölçüme girmez (duvar saati bunları da sayıp sahte gecikme üretiyordu).
+    """
+    if int(getattr(resp, "status_code", 0) or 0) in _TIMING_BLOCK_STATUSES:
+        return None
+    try:
+        secs = resp.elapsed.total_seconds()
+        if isinstance(secs, (int, float)) and secs >= 0:
+            return float(secs)
+    except (AttributeError, TypeError) as _fix_e:
+        logger.debug(f"[scanners.cmdi] {type(_fix_e).__name__}: {_fix_e!r}")
+    return wall
+
+
+def _timed_get(session, url: str, timeout: float) -> Optional[float]:
+    """GET süresi; zaman aşımı → timeout; ağ hatası ya da engel yanıtı → None."""
+    t_start = time.time()
+    try:
+        resp = session.get(url, timeout=timeout)
+    except _requests.exceptions.Timeout:
+        return timeout
+    except _requests.exceptions.RequestException as _fix_e:
+        logger.debug(f"[scanners.cmdi] {type(_fix_e).__name__}: {_fix_e!r}")
+        return None
+    return _response_seconds(resp, time.time() - t_start)
+
+
+def _confirm_delay(elapsed_fn, slow_url: str, ctl_url: str, threshold: float,
+                   margin: float, n: int = 3, min_hits: int = 2) -> bool:
+    """Her turda payload'lı istek YAVAŞ, aynı uzunlukta zararsız kontrol HIZLI
+    olmalı; min_hits tur tutarsa gecikme payload'a bağlıdır. Kontrolsüz tekrar,
+    genel yavaş hedefte (juice-shop GC, Tor) sahte Critical üretiyordu."""
+    hits = 0
+    for _ in range(n):
+        slow = elapsed_fn(slow_url, threshold + 8)
+        if slow is None or slow <= threshold:
+            continue
+        fast = elapsed_fn(ctl_url, threshold + 8)
+        if fast is not None and fast < threshold - margin:
+            hits += 1
+        if hits >= min_hits:
+            return True
+    return False
+
+
+def _injected_urls(parsed, params: list, param_name: str,
+                   payload: str) -> Tuple[str, str]:
+    """(payload'lı URL, aynı uzunlukta zararsız kontrol URL'si)."""
+    new_qs = [(p, v + payload if p == param_name else v) for p, v in params]
+    ctl_qs = [(p, v + "x" * min(len(payload), 64) if p == param_name else v)
+              for p, v in params]
+    return (urlunparse(parsed._replace(query=urlencode(new_qs))),
+            urlunparse(parsed._replace(query=urlencode(ctl_qs))))
 TIME_DELTA = 3.0  # seconds above baseline to flag time-based
 
 _EXEC_OUTPUT_RX = re.compile(r"uid=\d+\(|CMDI_UNIX_(?!\$\()\w|CMDI_WIN_(?!%)\w")
@@ -267,7 +330,7 @@ class CmdiScanner(BaseScanner):
             t0 = time.time()
             try:
                 resp = self.session.get(t_url, timeout=REQUEST_TIMEOUT)
-                elapsed = time.time() - t0
+                elapsed = _response_seconds(resp, time.time() - t0)
             except _requests.exceptions.Timeout as exc:
                 logger.debug(f"[CMDI] Probe timed out for {t_url}: {exc!r}")
                 return None
@@ -294,7 +357,7 @@ class CmdiScanner(BaseScanner):
                             "confidence": "high",
                         }
 
-            if "time" in technique and elapsed > time_threshold:
+            if "time" in technique and elapsed is not None and elapsed > time_threshold:
                 # Cross-validate time-based: need 2/3 requests to confirm
                 # BUG FIX: was 'params' (NameError) — correct variable is 'qs'
                 if self._verify_time_based_cmdi(url, qs, param_name, payload, time_threshold):
@@ -327,24 +390,13 @@ class CmdiScanner(BaseScanner):
         n: int = 3,
         min_hits: int = 2,
     ) -> bool:
-        """Repeat time-based payload n times; report only if min_hits exceed threshold."""
-        parsed = urlparse(url)
-        hits = 0
-        for _ in range(n):
-            new_qs = [(p, v + payload if p == param_name else v) for p, v in qs]
-            t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
-            t0 = time.time()
-            try:
-                self.session.get(t_url, timeout=time_threshold + 5)
-                if time.time() - t0 > time_threshold:
-                    hits += 1
-            except _requests.exceptions.Timeout:
-                hits += 1
-            except _requests.exceptions.RequestException as _fix_e:
-                logger.debug(f"[scanners.cmdi] {type(_fix_e).__name__}: {_fix_e!r}")
-            if hits >= min_hits:
-                return True
-        return False
+        """Payload n turda yavaş + zararsız kontrol hızlı olmalı (bkz. _confirm_delay)."""
+        t_url, ctl_url = _injected_urls(urlparse(url), qs, param_name, payload)
+        return _confirm_delay(self._elapsed, t_url, ctl_url, time_threshold,
+                              TIME_DELTA / 2, n=n, min_hits=min_hits)
+
+    def _elapsed(self, url: str, timeout: float) -> Optional[float]:
+        return _timed_get(self.session, url, timeout)
 
     def _scan_forms(self, forms: List[Dict]) -> None:
         """
@@ -725,16 +777,8 @@ class CMDiTimeBasedProber(BaseScanner):
                 for encoded_payload in self._encoding_variants(payload):
                     new_qs = [(p, v + encoded_payload if p == param_name else v) for p, v in params]
                     t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
-                    t_start = time.time()
-                    try:
-                        self.session.get(t_url, timeout=REQUEST_TIMEOUT + 10)
-                        elapsed = time.time() - t_start
-                    except _requests.exceptions.Timeout:
-                        elapsed = REQUEST_TIMEOUT + 10
-                    except _requests.exceptions.RequestException:
-                        continue
-
-                    if elapsed > time_threshold:
+                    elapsed = self._elapsed(t_url, REQUEST_TIMEOUT + 10)
+                    if elapsed is not None and elapsed > time_threshold:
                         # Cross-validate: repeat to rule out network jitter
                         if self._verify_time_based(
                             parsed, params, param_name, encoded_payload, time_threshold
@@ -792,33 +836,14 @@ class CMDiTimeBasedProber(BaseScanner):
         """Her turda payload'lı istek YAVAŞ, aynı uzunlukta zararsız kontrol isteği HIZLI
         olmalı. Kontrolsüz tekrar, yük altındaki yavaş hedefte (juice-shop: GC baskısı,
         tüm istekler ~7sn) üç kez de "gecikme" görüp sahte Critical CMDi üretiyordu (O7b)."""
-        new_qs = [(p, v + payload if p == param_name else v) for p, v in params]
-        t_url = urlunparse(parsed._replace(query=urlencode(new_qs)))
-        ctl_qs = [(p, v + "x" * min(len(payload), 64) if p == param_name else v) for p, v in params]
-        ctl_url = urlunparse(parsed._replace(query=urlencode(ctl_qs)))
-        hits = 0
-        for _ in range(self._VERIFY_N):
-            slow = self._elapsed(t_url, time_threshold + 8)
-            if slow is None or slow <= time_threshold:
-                continue
-            fast = self._elapsed(ctl_url, time_threshold + 8)
-            if fast is not None and fast < time_threshold - self._THRESHOLD_EXTRA / 2:
-                hits += 1
-            if hits >= self._VERIFY_MIN_HITS:
-                return True
-        return False
+        t_url, ctl_url = _injected_urls(parsed, params, param_name, payload)
+        return _confirm_delay(self._elapsed, t_url, ctl_url, time_threshold,
+                              self._THRESHOLD_EXTRA / 2, n=self._VERIFY_N,
+                              min_hits=self._VERIFY_MIN_HITS)
 
     def _elapsed(self, url: str, timeout: float) -> Optional[float]:
-        """İsteğin süresi; zaman aşımı → timeout; diğer ağ hatası → None."""
-        t_start = time.time()
-        try:
-            self.session.get(url, timeout=timeout)
-        except _requests.exceptions.Timeout:
-            return timeout
-        except _requests.exceptions.RequestException as _fix_e:
-            logger.debug(f"[scanners.cmdi] {type(_fix_e).__name__}: {_fix_e!r}")
-            return None
-        return time.time() - t_start
+        """İsteğin süresi; zaman aşımı → timeout; ağ hatası/engel yanıtı → None."""
+        return _timed_get(self.session, url, timeout)
 
 
 class CMDiFilterBypassProber(BaseScanner):
