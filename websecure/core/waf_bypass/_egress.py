@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import locale
 import os
 import re
 import socket
@@ -69,29 +70,83 @@ class TorController:
     def _ok(reply: List[str]) -> bool:
         return bool(reply) and reply[-1].startswith("250")
 
+    _QUOTED_ESC = {"n": b"\n", "t": b"\t", "r": b"\r", "\\": b"\\", '"': b'"', "'": b"'"}
+
+    @classmethod
+    def _unquote(cls, quoted: str) -> bytes:
+        r"""control-spec QuotedString içeriğini ham baytlara çevirir: ``\\``, ``\"``,
+        ``\n``… ve sekizlik ``\NNN``. Satır latin-1 okunduğu için her karakter bir
+        bayttır. Bilinmeyen kaçışta ters bölü olduğu gibi korunur."""
+        out = bytearray()
+        i, n = 0, len(quoted)
+        while i < n:
+            ch = quoted[i]
+            if ch == "\\" and i + 1 < n:
+                octal = re.match(r"[0-7]{1,3}", quoted[i + 1:i + 4])
+                if octal:
+                    out.append(int(octal.group(0), 8) & 0xFF)
+                    i += 1 + len(octal.group(0))
+                    continue
+                esc = cls._QUOTED_ESC.get(quoted[i + 1])
+                if esc is not None:
+                    out += esc
+                    i += 2
+                    continue
+            out += ch.encode("latin-1", "replace")
+            i += 1
+        return bytes(out)
+
+    @classmethod
+    def _cookie_path_candidates(cls, quoted: str) -> List[str]:
+        r"""COOKIEFILE için olası yollar, en olasıdan başlayarak.
+
+        Tor ASCII dışı baytları sekizlik kaçışla gönderir; baytların kodlaması
+        platforma bağlıdır: Linux/macOS UTF-8, Windows ANSI kod sayfası (cp1254'te
+        'Diğer' → ``Di\360er``). Eskiden sekizlik kaçış çözülmüyordu: Türkçe
+        karakterli klasördeki Tor Browser'da çerez bulunamıyor, kimlik doğrulama ve
+        TÜM IP rotasyonu sessizce başarısız oluyordu (canlı, 2026-12-12)."""
+        raw = cls._unquote(quoted)
+        encodings = ["utf-8", locale.getpreferredencoding(False)]
+        if os.name == "nt":
+            encodings.append("mbcs")
+        out: List[str] = []
+        for enc in encodings:
+            try:
+                cand = raw.decode(enc)
+            except (UnicodeDecodeError, LookupError):
+                continue
+            if cand not in out:
+                out.append(cand)
+        return out
+
     def _authenticate(self, f) -> bool:
         info = self._command(f, "PROTOCOLINFO 1")
         methods: set = set()
-        cookie_path = ""
+        cookie_paths: List[str] = []
         for row in info:
             m = re.search(r"METHODS=(\S+)", row)
             if m:
                 methods = set(m.group(1).upper().split(","))
             c = re.search(r'COOKIEFILE="((?:[^"\\]|\\.)*)"', row)
             if c:
-                cookie_path = c.group(1).replace("\\\\", "\\").replace('\\"', '"')
+                cookie_paths = self._cookie_path_candidates(c.group(1))
         if "NULL" in methods:
             return self._ok(self._command(f, "AUTHENTICATE"))
         if "HASHEDPASSWORD" in methods and self.password:
             pw = str(self.password).replace("\\", "\\\\").replace('"', '\\"')
             return self._ok(self._command(f, f'AUTHENTICATE "{pw}"'))
         cookie = b""
-        if cookie_path and methods & {"COOKIE", "SAFECOOKIE"}:
-            try:
-                with open(cookie_path, "rb") as fh:
-                    cookie = fh.read()
-            except OSError as exc:
-                _logger.warning(f"[Tor] Kontrol çerezi okunamadı ({cookie_path}): {exc}")
+        if cookie_paths and methods & {"COOKIE", "SAFECOOKIE"}:
+            last_exc: Optional[OSError] = None
+            for cookie_path in cookie_paths:
+                try:
+                    with open(cookie_path, "rb") as fh:
+                        cookie = fh.read()
+                    break
+                except OSError as exc:
+                    last_exc = exc
+            if not cookie:
+                _logger.warning(f"[Tor] Kontrol çerezi okunamadı ({cookie_paths[0]}): {last_exc}")
         if cookie and "COOKIE" in methods:
             return self._ok(self._command(f, f"AUTHENTICATE {cookie.hex()}"))
         if cookie and "SAFECOOKIE" in methods:
