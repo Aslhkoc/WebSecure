@@ -348,9 +348,6 @@ class TechInventory:
         """All products, most confident first."""
         return sorted(self._items.values(), key=lambda p: p.confidence, reverse=True)
 
-    def by_category(self, category: str) -> List[DetectedProduct]:
-        return [p for p in self.products() if p.category == category]
-
     def versioned(self) -> List[DetectedProduct]:
         """Products that carry a version — the CVE engine's primary targets."""
         return [p for p in self.products() if p.version]

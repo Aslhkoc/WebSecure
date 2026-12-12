@@ -124,7 +124,11 @@ STATIC_GATES: Tuple[Gate, ...] = (
                   "--config", f"lint.mccabe.max-complexity={MAX_COMPLEXITY}",
                   "--output-format", "concise", "--no-cache", "--quiet"), "ruff"),
     Gate("pyflakes", ("-m", "pyflakes", "websecure"), "pyflakes"),
-    Gate("vulture", ("-m", "vulture", "websecure", "vulture_whitelist.py"), "vulture"),
+    # tests/ .gitignore'da → GitHub CI onları görmez. Yerelde de hariç tutulur ki
+    # yalnız testte kullanılan kod yerelde "kullanılıyor" sayılıp CI'da kırmızı
+    # olmasın (2026-12-12: by_category 30 push boyunca CI'yı düşürdü, yerel yeşildi).
+    Gate("vulture", ("-m", "vulture", "websecure", "vulture_whitelist.py",
+                     "--exclude", "*/tests/*,*\\tests\\*"), "vulture"),
     Gate("mypy", ("-m", "mypy", "--ignore-missing-imports", "--follow-imports=silent",
                   "--no-error-summary", *MYPY_CORE_TARGETS), "mypy"),
 )
