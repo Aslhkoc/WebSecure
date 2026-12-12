@@ -51,3 +51,6 @@ websecure/tests/
 
 # Git Bash crash dumps
 *.stackdump
+
+# Kişiye/hedefe özel yerel config katmanı (config.json üstüne birleştirilir; herkese açık depoya GİTMEZ)
+config.local.json

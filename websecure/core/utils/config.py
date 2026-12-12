@@ -148,6 +148,7 @@ def load_config(path: str = "config.json") -> Dict[str, Any]:
     # Versiyon uyarısını yalnızca dosya bulundu ama alan eksikse göster
     if found:
         _validate_version(cfg, str(p))
+    _merge_local_overlay(cfg, p)
 
     # Run comprehensive validation; emit every warning found
     for msg in validate_config(cfg):
@@ -155,6 +156,46 @@ def load_config(path: str = "config.json") -> Dict[str, Any]:
 
     _apply_defaults(cfg)
     return cfg
+
+
+LOCAL_OVERLAY_NAME = "config.local.json"
+
+
+def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """İç içe dict birleştirme: override kazanır, base'in diğer anahtarları korunur;
+    dict olmayan değerler (listeler dahil) override'dakiyle değiştirilir. Girdileri
+    değiştirmez, yeni dict döner. Tek kaynak: config katmanı + sihirbaz kaydı."""
+    out = dict(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], val)
+        else:
+            out[key] = val
+    return out
+
+
+def _merge_local_overlay(cfg: Dict[str, Any], config_path: Path) -> None:
+    """``config.json``'ın yanındaki gitignore'lu ``config.local.json``'ı üstüne yazar.
+
+    Depo herkese açık: hedefe özel ayarlar (ör. ``scope.extra_hosts``'taki hedefin
+    Supabase projesi) config.json'a yazılırsa hangi sitenin tarandığı sızar. Bu
+    tür ayarlar yerel katmana konur. Bozuk katman yok sayılır (uyarıyla)."""
+    local = config_path.with_name(LOCAL_OVERLAY_NAME)
+    if not local.exists():
+        return
+    try:
+        with local.open("r", encoding="utf-8") as f:
+            over = json.load(f)
+    except (OSError, ValueError) as e:
+        logging.warning("[Config] %s okunamadı, yok sayılıyor: %s", local, e)
+        return
+    if not isinstance(over, dict):
+        logging.warning("[Config] %s bir JSON nesnesi değil, yok sayılıyor.", local)
+        return
+    merged = deep_merge(cfg, over)
+    cfg.clear()
+    cfg.update(merged)
+    logging.info("[Config] Yerel katman uygulandı: %s", local)
 
 
 def _validate_version(cfg: Dict[str, Any], path: str) -> None:

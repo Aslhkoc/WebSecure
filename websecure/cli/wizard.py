@@ -32,6 +32,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from websecure.core.utils.config import deep_merge
+
 
 # ---------------------------------------------------------------------------
 # Soru temel sınıfı
@@ -198,17 +200,6 @@ def _available_profiles() -> List[str]:
     except Exception:
         names = []
     return names or ["aggressive", "stealth"]
-
-
-def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
-    """İç içe dict birleştirme: override kazanır, base'in diğer anahtarları korunur."""
-    out = dict(base)
-    for key, val in override.items():
-        if isinstance(val, dict) and isinstance(out.get(key), dict):
-            out[key] = deep_merge(out[key], val)
-        else:
-            out[key] = val
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -467,7 +458,6 @@ __all__ = [
     "IntQuestion",
     "MultiChoiceQuestion",
     "ConfigWizard",
-    "deep_merge",
     "run_wizard",
     "run_wizard_cli",
 ]

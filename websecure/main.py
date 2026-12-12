@@ -467,7 +467,8 @@ def _startup_phase(cfg: dict) -> None:
     is_wizard = "--wizard" in sys.argv
     if is_wizard:
         try:
-            from websecure.cli.wizard import deep_merge, run_wizard  # noqa: PLC0415
+            from websecure.cli.wizard import run_wizard  # noqa: PLC0415
+            from websecure.core.utils.config import deep_merge  # noqa: PLC0415
             _answers = run_wizard()
             if not _answers:
                 sys.exit(0)
