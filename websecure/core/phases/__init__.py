@@ -54,7 +54,6 @@ from websecure.core.phases._finalize import (
     run_reporting_and_integration,
     run_oast_verification,
     run_fuzz_and_param_discovery,
-    run_authorization_matrix,
     run_business_logic_races,
 )
 from websecure.core.phases._plan import (
@@ -89,7 +88,6 @@ __all__ = [
     'run_reporting_and_integration',
     'run_oast_verification',
     'run_fuzz_and_param_discovery',
-    'run_authorization_matrix',
     'run_business_logic_races',
     'build_plan',
     'run_plan_if_needed',

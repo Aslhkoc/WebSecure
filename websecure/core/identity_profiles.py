@@ -7,7 +7,7 @@ Neden tek kaynak?
 -----------------
 Eskiden User-Agent + client-hint havuzları EN AZ 6 dosyada ayrı ayrı
 kopyalanmıştı (``waf_bypass/_headers``, ``session_factory``, ``http/_policy``,
-``browser_crawler``, ``business_logic``, ``human_adapter``) ve hepsi 2024
+``browser_crawler``, ``business_logic`` ve silinen bir insan-taklit modülü) ve hepsi 2024
 sürümlerinde (Chrome 122-125 / Firefox 124-125) donmuştu. Bu iki sorun doğurur:
 
 1. **Sürüm bayatlığı** — 3 yıl eski bir tarayıcı sürümü (ör. 2026'da Chrome 123)
@@ -61,10 +61,6 @@ class BrowserIdentity:
     )
     accept_language: str = "en-US,en;q=0.9"
     accept_encoding: str = "gzip, deflate, br, zstd"
-
-    @property
-    def sec_ch_ua(self) -> str:
-        return client_hints_for_ua(self.user_agent).get("sec-ch-ua", "")
 
     def as_headers(self) -> Dict[str, str]:
         """Enjeksiyona hazır, UA ile TUTARLI tam başlık sözlüğü."""

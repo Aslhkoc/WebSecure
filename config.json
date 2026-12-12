@@ -273,68 +273,8 @@
     "enabled": true,
     "timeout": 30,
     "verify_tls": true,
-    "flows": [
-      {
-        "name": "sample_login_and_profile",
-        "base_headers": {
-          "Accept": "text/html,application/xhtml+xml"
-        },
-        "steps": [
-          {
-            "method": "GET",
-            "url": "/login",
-            "expect": [
-              {
-                "status": 200
-              }
-            ]
-          },
-          {
-            "method": "POST",
-            "url": "/login",
-            "body": "username={{username}}&password={{password}}",
-            "headers": {
-              "Content-Type": "application/x-www-form-urlencoded"
-            },
-            "expect": [
-              {
-                "status": 200
-              }
-            ]
-          },
-          {
-            "method": "GET",
-            "url": "/profile",
-            "expect": [
-              {
-                "status": 200
-              },
-              {
-                "contains": "profile"
-              }
-            ]
-          }
-        ]
-      }
-    ],
-    "races": [
-      {
-        "name": "cart_add_race",
-        "target": {
-          "method": "POST",
-          "url": "/cart/add",
-          "body": "id=1&qty=1",
-          "headers": {
-            "Content-Type": "application/x-www-form-urlencoded"
-          }
-        },
-        "concurrency": 6,
-        "repeat": 2,
-        "timeout": 8,
-        "sync_gate": true,
-        "jitter_ms": 5
-      }
-    ],
+    "flows": [],
+    "races": [],
     "seed": 1337,
     "idempotency": {
       "enabled": true,

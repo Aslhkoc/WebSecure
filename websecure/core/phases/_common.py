@@ -237,8 +237,31 @@ def _merge_forms_meta(results: Dict[str, Any], pages) -> int:
     return added
 
 
+def attack_targets(urls) -> List[str]:
+    """Saldırı fazlarına verilecek uç noktalar: statik varlık ve tarayıcı artefaktı
+    (şablon/özyineleme çöpü) elenir, uygulamaya ulaşmayan çerçeve parametreleri
+    (`_rsc`) çıkarılır, sıra korunarak tekilleştirilir.
+
+    Keşif havuzu (rapor, js_analysis) bunları tutar; payload göndermek ise boşa
+    istektir: circlecoffee'de isteklerin %47'si `_rsc`'ye, 127 XML POST'u Next.js
+    chunk .js dosyalarına gitti.
+    """
+    from websecure.core.utils.net import is_junk_url, is_static_asset, strip_inert_params
+    out: List[str] = []
+    seen: set = set()
+    for u in urls or ():
+        if not isinstance(u, str) or not u or is_junk_url(u) or is_static_asset(u):
+            continue
+        u = strip_inert_params(u)
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+
 def _ctx_endpoints(ctx) -> List[str]:
-    """Keşfedilen uç noktalar — KANONİK kaynak ctx.results['endpoints'].
+    """Saldırı fazlarının uç noktaları — KANONİK kaynak ctx.results['endpoints'],
+    attack_targets süzgecinden geçmiş.
 
     main.Context'te `endpoints` bu kovayı döndüren bir property'dir; phases.run()'ın
     SimpleNamespace ctx'inde ise yoktur. Doğrudan getattr(ctx,'endpoints') bu yolda
@@ -247,7 +270,7 @@ def _ctx_endpoints(ctx) -> List[str]:
     eps = getattr(ctx, "endpoints", None)
     if not eps:
         eps = (getattr(ctx, "results", None) or {}).get("endpoints") or []
-    return [u for u in eps if isinstance(u, str) and u]
+    return attack_targets(eps)
 
 
 def _ctx_forms(results) -> List[Dict[str, Any]]:

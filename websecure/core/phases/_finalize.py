@@ -10,10 +10,8 @@ from typing import Optional
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result
 from websecure.core.phases._common import (
-    _filter_kwargs,
     _get_config,
     _logger,
-    _opt_import,
 )
 
 
@@ -278,59 +276,6 @@ def run_fuzz_and_param_discovery(ctx) -> None:
     except Exception as exc:
         _logger.debug("[phases] ParamDiscoveryPipeline error: %r", exc)
         add_result("meta", {"stage": "fuzz_param_discovery", "status": "delegated_to_main_loop"})
-
-def run_authorization_matrix(ctx) -> None:
-    """
-    Yetkilendirme matrisi (IDOR/PrivEsc) testi.
-    scanners.auth modülünü kullanır.
-    """
-    mod = _opt_import("websecure.scanners.auth_scanners")
-    if not mod:
-        add_result("auth_matrix", {"status": "skipped", "reason": "Module not found"})
-        return
-
-    # run(session, base_url, users=[...]) imzasına uyum sağla
-    run_fn = getattr(mod, "run", None)
-    if not callable(run_fn):
-        add_result("auth_matrix", {"status": "skipped", "reason": "run() function missing"})
-        return
-
-    # Config'den kullanıcıları al
-    cfg = getattr(ctx, "config", {}) or {}
-    auth_cfg = cfg.get("auth", {}) or {}
-    if not auth_cfg.get("matrix_enabled", True):
-        return
-
-    users = auth_cfg.get("users", []) # [{"user": "admin", "pass": "123"}, ...]
-    
-    _logger.info("Launching Authorization Matrix Scan...")
-    
-    # Session ve URL
-    sess = getattr(ctx, "session", None) or hardened_session()
-    url = getattr(ctx, "base_url", "")
-    
-    try:
-        # Modülün run fonksiyonunu çağır.
-        # BUG FIX ("run() missing 1 required positional argument: 'target'"):
-        # auth_scanners.run imzası (target, session, results, debug) — ilk ZORUNLU
-        # param 'target'. Eski kod yalnız url/base_url veriyordu, _filter_kwargs
-        # 'target'ı eşleştiremeyip düşürünce çağrı patlıyordu. 'target' anahtarını
-        # ekle (url/base_url da uyumlu imzalar için kalsın).
-        kw = _filter_kwargs(run_fn, {
-            "target": url, "url": url, "base_url": url,
-            "session": sess, "config": cfg, "users": users,
-        })
-        findings = run_fn(**kw)
-        
-        if findings:
-            for f in findings:
-                add_result("auth_matrix", f)
-        add_result("meta", {"stage": "auth_matrix", "findings": len(findings) if findings else 0})
-
-    except Exception as e:
-        _logger.error(f"Auth Matrix Error: {e}")
-        add_result("errors", {"stage": "auth_matrix", "error": str(e)})
-
 
 def run_business_logic_races(ctx) -> None:
     """

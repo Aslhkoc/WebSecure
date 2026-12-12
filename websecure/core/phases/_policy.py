@@ -23,6 +23,7 @@ from websecure.core.phases._procs import (
 from websecure.core.phases._common import (
     _logger,
     _proxy_from_config,
+    attack_targets,
 )
 
 
@@ -88,10 +89,9 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     "crlf_injection":      90,
     "open_redirect":       90,
     "subdomain_takeover":  90,
-    "human_adapter":       30,
     "active_verification": 240,
     "llm_verification":    360,
-    "verify_and_score":    60,
+    "correlation":         60,
     "reporting":           60,
     "exploit_orchestrator": 120,
     "chain_reactor":        120,
@@ -194,7 +194,7 @@ _FINALIZER_PHASES: List[str] = [
     # Aşama-2'de yarışıyordu; sonuç hangi fazın önce bittiğine bağlıydı.
     "polyglot_probe",
     "exploit_orchestrator", "oast_verification", "active_verification",
-    "llm_verification", "verify_and_score", "reporting",
+    "llm_verification", "correlation", "reporting",
 ]
 
 # Aşama 2 (saldırı) = bu sınıflara girmeyen TÜM etkin fazlar (catch-all).
@@ -219,7 +219,7 @@ _PHASE_PRIORITY: Dict[str, int] = {
     "scanners.request_smuggling": 88,
     # Yüksek-etki enjeksiyon / erişim kontrolü
     "xss": 85, "sqli": 86, "nosqli": 85, "jwt": 84, "idor": 84, "auth_matrix": 84,
-    "authorization_matrix": 84, "mass_assignment": 82, "open_redirect": 80,
+    "mass_assignment": 82, "open_redirect": 80,
     "crlf_injection": 80, "prototype_pollution": 80, "cors": 78,
     "scanners.graphql": 78, "scanners.graphql_attacks": 78,
     "races": 76, "race_condition": 76, "dom_xss": 75,
@@ -228,7 +228,7 @@ _PHASE_PRIORITY: Dict[str, int] = {
     # Orta
     "scanners.tls": 55, "scanners.ws_fuzz": 55, "param_pollution": 55,
     "business_logic": 55, "clickjacking": 50, "waf_bypass_validate": 50,
-    "human_adapter": 50, "subdomain_takeover": 50,
+    "subdomain_takeover": 50,
     # Düşük / en son (pasif veya türev)
     "headers_scanner": 35, "session_scanner": 35, "waf_fingerprint": 35,
     "polyglot_probe": 30, "dalfox_verify": 25,
@@ -293,6 +293,23 @@ def _prioritize_offensive_targets(ctx) -> None:
     if not isinstance(results, dict):
         return
     eps = list(results.get("endpoints") or [])
+    if not eps:
+        return
+    # Havuz bütçe altında olsa da saldırıya yalnız saldırılabilir uçlar gider
+    # (statik varlık / artefakt / `_rsc` önbellek anahtarı elenir). Eskiden bu
+    # köprü yalnız cap aşılınca çalışıyordu; 46 uçlu circlecoffee hiç süzülmedi.
+    clean = attack_targets(eps)
+    if clean != eps:
+        results["all_endpoints"] = eps  # tam liste rapor için korunur
+        results["endpoints"] = clean
+        add_result("meta", {
+            "stage": "offensive_target_filter",
+            "discovered": len(eps),
+            "attackable": len(clean),
+            "note": "statik varlık, tarayıcı artefaktı ve uygulamaya ulaşmayan "
+                    "çerçeve parametreleri (_rsc) saldırı hedeflerinden çıkarıldı",
+        })
+    eps = clean
     if len(eps) <= 1:
         return
     cfg = getattr(ctx, "config", {}) or {}
@@ -331,7 +348,7 @@ def _prioritize_offensive_targets(ctx) -> None:
 
     if len(eps) <= cap:
         return  # zaten bütçede — dokunma
-    results["all_endpoints"] = eps  # tam liste rapor için korunur
+    results.setdefault("all_endpoints", eps)  # tam liste rapor için korunur
     ranked = sorted(eps, key=_key, reverse=True)
     results["endpoints"] = ranked[:cap]
     add_result("meta", {

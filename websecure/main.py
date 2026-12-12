@@ -744,7 +744,6 @@ def _run_scan_phases(
     """
     debug, detailed, logger, mode = _resolve_scan_mode(cfg, profile)
     driver, session = _setup_driver_and_session(cfg)
-    _human_adapter_inst = _init_human_adapter(cfg)
     _playwright_prelogin(cfg, session)
     _check_egress(cfg, results, session)
     # Hedef erişilebilirlik kapısı: çıkış sağlıklıyken hedef tamamen erişilemezse
@@ -775,7 +774,6 @@ def _run_scan_phases(
         logger,
         driver,
         session,
-        _human_adapter_inst,
     )
     _prime_target_session(cfg, url, session)
     _run_smart_login(cfg, url, debug, driver, session)
@@ -804,7 +802,7 @@ def _run_scan_phases(
     # "Tamamlandı" dediğinde gerçekten bitmiş olur.
     print("[•] Skorlama/Doğrulama (MD)…")
     t = mark("reporting")
-    buckets, final = _collect_and_verify_findings(results)
+    buckets, final = _collect_and_verify_findings(results, ctx)
     written = _write_reports(cfg, url, results, detailed, mode, session, buckets, final)
     mark("reporting", t)
 
@@ -863,22 +861,6 @@ def _setup_driver_and_session(cfg):
 
     session = _setup_session_from_config(cfg)
     return driver, session
-
-
-def _init_human_adapter(cfg):
-    """Insan-benzeri zamanlama adaptoru (scan_profile; yoksa None)."""
-    # --- HumanLike session adapter (stealth/evasion modu) ---
-    _human_adapter_inst = None
-    try:
-        from websecure.core.human_adapter import make_human_session as _make_human_sess  # noqa: PLC0415
-        _scan_profile_name = str((cfg.get("settings") or {}).get("scan_profile", "stealth")).lower()
-        if _scan_profile_name in ("stealth", "paranoid", "casual"):
-            _human_adapter_inst = _make_human_sess(profile=_scan_profile_name)
-            _logger.info(f"[HumanAdapter] Aktif: profil={_scan_profile_name}")
-            print(f"[+] HumanLike Adapter etkin (profil: {_scan_profile_name})")
-    except Exception as _ha_exc:
-        _logger.debug(f"[HumanAdapter] Yüklenemedi: {_ha_exc}")
-    return _human_adapter_inst
 
 
 def _playwright_prelogin(cfg, session):
@@ -984,7 +966,7 @@ def _run_auth_flow(cfg, url, debug, driver, session):
                 '(bearer/api_key/cookie veya login_url+creds eksik).')
 
 
-def _build_scan_context(cfg, url, scheme, results, debug, detailed, logger, driver, session, _human_adapter_inst):
+def _build_scan_context(cfg, url, scheme, results, debug, detailed, logger, driver, session):
     """Faz plani icin tarama baglami (ctx) kurar."""
     def _build_ctx():
         required = {"url", "scheme", "config", "driver", "session", "results", "detailed", "save_report", "debug",
@@ -1004,7 +986,7 @@ def _build_scan_context(cfg, url, scheme, results, debug, detailed, logger, driv
                 "url", "scheme", "config", "driver", "session", "results", "detailed",
                 "save_report", "debug", "logger", "base_plan",
                 # Faz 19 fix: faz runner'ların ihtiyaç duyduğu ek alanlar
-                "human_adapter", "_plan_ran", "target", "waf_profile",
+                "_plan_ran", "target", "waf_profile",
                 "bypass_session", "technologies", "authenticated",
                 "base_url",
                 "auth_ctx", "auth",
@@ -1027,12 +1009,6 @@ def _build_scan_context(cfg, url, scheme, results, debug, detailed, logger, driv
         ctx.base_url = url  # Fix: base_url olmadan ffuf/feroxbuster/sqlmap/js_analysis atlıyordu
         ctx.session, ctx.results, ctx.detailed = session, results, detailed
         ctx.save_report, ctx.debug, ctx.logger = True, debug, logger
-        # Faz 19 fix: human_adapter'ı plan çalışmadan ÖNCE inject et
-        try:
-            ctx.human_adapter = _human_adapter_inst  # None olabilir, sorun değil
-        except (AttributeError, TypeError) as _fix_e:
-            _logger.debug(f"[main] {type(_fix_e).__name__}: {_fix_e!r}")
-
         # [WS3] Inject manual phases for correct reporting
         manual_plan = [
             {"id": "discovery", "title": "Keşif", "enabled": True, "visible": True},
@@ -1658,8 +1634,23 @@ def _prioritize_endpoints(url, results):
             _logger.debug(f"[PlanB] EndpointPrioritizer error: {_ep_exc!r}")
 
 
-def _collect_and_verify_findings(results):
-    """Kova bulgulari + OAST olaylari -> gercek bulgu filtresi -> verify_and_score; kanit zincirleri."""
+def _scoring_context(ctx) -> dict:
+    """Skorlamanın tarama bağlamı: kimlikli tarama (PR:L) ve WAF varlığı (AC:H)."""
+    if ctx is None:
+        return {"auth_required": False, "waf_detected": False}
+    waf = getattr(ctx, "waf_profile", None)
+    return {
+        "auth_required": bool(getattr(ctx, "authenticated", False)),
+        "waf_detected": bool(getattr(waf, "detected", False)) if waf is not None else False,
+    }
+
+
+def _collect_and_verify_findings(results, ctx=None):
+    """Kova bulgulari + OAST olaylari -> gercek bulgu filtresi -> verify_and_score; kanit zincirleri.
+
+    Tarama boyunca TEK doğrulama + CVSS skorlaması buradadır ve gerçek kimlik/WAF
+    bağlamıyla yapılır (eskiden bağlamlı skor bir fazda yapılıp atılıyor, rapor bu
+    bağlamsız skoru gösteriyordu)."""
     buckets = get_bucket_results()
 
     all_dicts = []      # (kova, kayıt)
@@ -1691,7 +1682,15 @@ def _collect_and_verify_findings(results):
             _n_dropped,
         )
 
-    final = verify_and_score(all_findings, oast_events)
+    final = verify_and_score(all_findings, oast_events, **_scoring_context(ctx))
+    if not oast_events:
+        _oast_types = {"SSRF", "XXE", "SSRF/XXE", "Server-Side Request Forgery",
+                       "XML External Entity", "Blind SSRF"}
+        _n_oast_dep = sum(1 for f in final if isinstance(f, dict) and f.get("type") in _oast_types)
+        if _n_oast_dep:
+            _logger.warning(
+                "[main] %d SSRF/XXE bulgusu bant-dışı (OAST) doğrulanamadı: OAST sunucusu yok. "
+                "config.json 'oast.interactsh_url' ile etkinleştirin.", _n_oast_dep)
 
     # Plan B (B9): Evidence chain builder — correlate findings into attack chains
     if _PLAN_B_AVAILABLE and _EvidenceChainBuilder is not None and all_findings:

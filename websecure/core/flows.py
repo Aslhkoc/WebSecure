@@ -117,6 +117,19 @@ if _iul.find_spec("websecure.core.http") is not None:
 else:
     get_http = None  # type: ignore
 
+def _flow_http(session, cfg: Mapping[str, Any]):
+    """Akış/idempotensi isteklerinin istemcisi: ÖNCE taramanın oturumu.
+
+    Oturum kimlik çerezlerini, proxy/Tor yönlendirmesini ve canlı izlemeyi taşır.
+    Eskiden paylaşılan get_http istemcisi tercih ediliyordu: kimliksiz koşuyor ve
+    canlı izleme kaydına hiç düşmüyordu (circlecoffee: akış "başarısız" ama tek
+    isteği bile görünmüyordu). get_http yalnız oturum yoksa yedektir.
+    """
+    if session is not None:
+        return session
+    return get_http(cfg.get("http") or {}) if callable(get_http) else None
+
+
 def _ws_normalize_url(base_url: str, url: str) -> str:
     if url.startswith("http://") or url.startswith("https://"):
         return url
@@ -132,7 +145,10 @@ def run_business_logic_flows(session, base_url: str, cfg: Mapping[str, Any], res
         add_result("meta", {"stage": "bizlogic", "status": "skipped:no-flows"})
         return 0
 
-    client = get_http(cfg.get("http") or {}) if callable(get_http) else None
+    client = _flow_http(session, cfg)
+    if client is None:
+        add_result("meta", {"stage": "bizlogic", "status": "skipped:no-http-client"})
+        return 0
     findings = 0
 
     for flow in flows:
@@ -156,16 +172,10 @@ def run_business_logic_flows(session, base_url: str, cfg: Mapping[str, Any], res
             timeout_s = float(step.get("timeout", bl.get("timeout", 20)))
             verify_tls = bool(step.get("verify_tls", bl.get("verify_tls", True)))
 
-            if client is not None:
-                resp_u = client.request(method, url, headers=headers, data=body, json=json_obj, timeout=timeout_s, verify=verify_tls)  # type: ignore
-                status = resp_u.status_code
-                text = resp_u.text
-                r_headers = getattr(resp_u, "headers", {}) or {}
-            else:
-                r = session.request(method, url, headers=headers, data=body, json=json_obj, timeout=timeout_s, verify=verify_tls)
-                status = r.status_code
-                text = r.text
-                r_headers = getattr(r, "headers", {}) or {}
+            r = client.request(method, url, headers=headers, data=body, json=json_obj, timeout=timeout_s, verify=verify_tls)
+            status = r.status_code
+            text = r.text
+            r_headers = getattr(r, "headers", {}) or {}
 
             _store_values(text, r_headers, step.get("store") or step.get("extract") or [], ctx_store)
             failures = _assertions(types.SimpleNamespace(status_code=status), text, step.get("expect") or [])
@@ -227,7 +237,10 @@ def run_idempotency_checks(
         add_result("meta", {"stage": "idempotency", "status": "skipped:no-checks"})
         return 0
 
-    client = get_http(cfg.get("http") or {}) if callable(get_http) else None
+    client = _flow_http(session, cfg)
+    if client is None:
+        add_result("meta", {"stage": "bizlogic", "status": "skipped:no-http-client"})
+        return 0
     findings = 0
     repeat = max(2, int(idem.get("repeat", 2)))
     for chk in checks:
@@ -240,14 +253,9 @@ def run_idempotency_checks(
         fps: List[str] = []
         codes: List[int] = []
         for _ in range(repeat):
-            if client is not None:
-                resp_u = client.request(method, url, headers=headers, json=payload, timeout=timeout_s, verify=verify_tls)  # type: ignore[union-attr]
-                fps.append(_rfp(resp_u.text or ""))
-                codes.append(resp_u.status_code)
-            else:
-                r = session.request(method, url, headers=headers, json=payload, timeout=timeout_s, verify=verify_tls)
-                fps.append(_rfp(r.text or ""))
-                codes.append(r.status_code)
+            r = client.request(method, url, headers=headers, json=payload, timeout=timeout_s, verify=verify_tls)
+            fps.append(_rfp(r.text or ""))
+            codes.append(r.status_code)
         anom = _idem_anom(fps)
         item = {
             "name": chk.get("name") or "idempotency",

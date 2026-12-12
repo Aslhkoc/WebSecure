@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import logging
 import random
-import ssl
 import threading
 import time
 from dataclasses import dataclass
@@ -14,15 +13,6 @@ from importlib.util import find_spec
 
 import requests
 from websecure.core.concurrency import ContextThread
-
-# =======================
-# Opsiyonel async bağımlılık (istisnasız)
-# =======================
-
-_AIOHTTP = bool(find_spec("aiohttp"))
-if _AIOHTTP:
-    import aiohttp  # type: ignore[import-untyped]  # aiohttp has no bundled stubs
-
 
 # =======================
 # Raporlama kancası (opsiyonel)
@@ -107,7 +97,7 @@ def _emit(cb: Optional[Callable[[str, Dict[str, Any]], None]], evt: str, data: D
 
 
 # =======================
-# Rate gates (sync / async)
+# Rate gate
 # =======================
 
 class RateGate:
@@ -142,55 +132,6 @@ class RateGate:
             delta = now - self._last
             if delta < self.period:
                 time.sleep(self.period - delta)
-                self._last = _now()
-            else:
-                self._last = now
-
-
-class AsyncRateGate:
-    """Global rate ve inflight sınırlayıcı (asyncio, non-blocking)."""
-
-    def __init__(self, rate_ms: int = 0, max_inflight: Optional[int] = None):
-        self.rate_ms = max(0, int(rate_ms))
-        self.period = self.rate_ms / 1000.0 if self.rate_ms > 0 else 0.0
-        self._last = 0.0
-        self._lock = asyncio.Lock()
-        upper = max_inflight if (max_inflight and max_inflight > 0) else 10 ** 9
-        self._sem = asyncio.Semaphore(upper)
-        self._acq = 0
-        self._acq_lock = asyncio.Lock()
-        # P12 fix: threading.Lock for synchronous release() to avoid race conditions
-        import threading as _threading
-        self._sync_release_lock = _threading.Lock()
-
-    async def acquire(self) -> None:
-        await self._sem.acquire()
-        async with self._acq_lock:
-            self._acq += 1
-
-    def release(self) -> None:
-        # P12 fix: was fire-and-forget with loop.create_task() — counter could remain
-        # un-decremented after release() returned, causing race conditions and possible
-        # double-release of the semaphore. Use a threading-compatible synchronous approach
-        # instead: guard with a regular threading.Lock so the decrement is immediate.
-        with self._sync_release_lock:
-            if self._acq > 0:
-                self._acq -= 1
-                # asyncio.Semaphore.release() does not raise even when called synchronously
-                # from a non-async context, so this is safe.
-                try:
-                    self._sem.release()
-                except Exception:
-                    pass
-
-    async def throttle(self) -> None:
-        if self.period <= 0:
-            return
-        async with self._lock:
-            now = _now()
-            delta = now - self._last
-            if delta < self.period:
-                await asyncio.sleep(self.period - delta)
                 self._last = _now()
             else:
                 self._last = now
@@ -250,34 +191,6 @@ class RequestExecutor:
             time.sleep(self.policy.compute_sleep(attempt, resp))
 
 
-class AsyncRequestExecutor:
-    def __init__(self, client: "aiohttp.ClientSession", timeout: int, policy: RetryPolicy,
-                 event_cb: Optional[Callable[[str, Dict[str, Any]], None]] = None):
-        self.client = client
-        self.timeout = int(timeout)
-        self.policy = policy
-        self.cb = event_cb
-
-    async def send(self, method: str, url: str, *, headers=None, data=None, jsn=None) -> Tuple[int, str, Optional["aiohttp.ClientResponse"]]:
-        to = aiohttp.ClientTimeout(total=self.timeout)  # type: ignore
-        async with self.client.request(method, url, headers=headers, data=data, json=jsn, timeout=to, allow_redirects=True) as r:  # type: ignore
-            txt = await r.text()
-            return getattr(r, "status", -1), txt, r  # type: ignore
-
-    async def run_with_retries(self, method: str, url: str, *, headers=None, data=None, jsn=None) -> Tuple[int, str]:
-        attempt = 0
-        status = -1
-        text = ""
-        resp = None
-        while True:
-            attempt += 1
-            status, text, resp = await self.send(method, url, headers=headers, data=data, jsn=jsn)
-            if status not in self.policy.retry_for or attempt > self.policy.retry_max:
-                return status, text
-            _emit(self.cb, "bl.retry", {"attempt": attempt, "status": status})
-            await asyncio.sleep(self.policy.compute_sleep(attempt, None))
-
-
 # =======================
 # Engines
 # =======================
@@ -305,14 +218,12 @@ class RaceSpec:
 
 class RaceEngine:
     def run(self, spec: RaceSpec, *, session: Optional[requests.Session] = None,
-            base_ssl_ctx: Optional[ssl.SSLContext] = None,
             event_cb: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Tuple[List[Tuple[int, int, str]], List[str], List[str]]:
         raise NotImplementedError
 
 
 class ThreadEngine(RaceEngine):
     def run(self, spec: RaceSpec, *, session: Optional[requests.Session] = None,
-            base_ssl_ctx: Optional[ssl.SSLContext] = None,
             event_cb: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Tuple[List[Tuple[int, int, str]], List[str], List[str]]:
 
         sess = session if session is not None else hardened_session({})
@@ -376,103 +287,6 @@ class ThreadEngine(RaceEngine):
         return sigs, bodies, errors
 
 
-class AsyncioEngine(RaceEngine):
-    def run(self, spec: RaceSpec, *, session: Optional[requests.Session] = None,
-            base_ssl_ctx: Optional[ssl.SSLContext] = None,
-            event_cb: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Tuple[List[Tuple[int, int, str]], List[str], List[str]]:
-        if not _AIOHTTP:
-            raise RuntimeError("aiohttp not available for asyncio engine")
-
-        async def _main() -> Tuple[List[Tuple[int, int, str]], List[str], List[str]]:
-            # SSL context — use caller-provided context if given
-            if base_ssl_ctx is not None:
-                ssl_ctx = base_ssl_ctx
-            elif spec.verify_tls:
-                ssl_ctx = ssl.create_default_context()
-            else:
-                ssl_ctx = ssl.create_default_context()
-                ssl_ctx.check_hostname = False
-                ssl_ctx.verify_mode = ssl.CERT_NONE
-
-            connector = aiohttp.TCPConnector(ssl=ssl_ctx, limit=max(spec.conc * 2, 20))  # type: ignore
-            sigs: List[Tuple[int, int, str]] = []
-            bodies: List[str] = []
-            errors: List[str] = []
-
-            async with aiohttp.ClientSession(connector=connector) as client:  # type: ignore
-                rg = AsyncRateGate(rate_ms=spec.rate_ms, max_inflight=spec.max_inflight)
-                execu = AsyncRequestExecutor(client, spec.timeout, spec.policy, event_cb=event_cb)
-
-                async def one_task() -> Tuple[int, int, str, str]:
-                    await rg.acquire()
-                    # FIX (faz5): rg.release() try/finally'e alındı — istek exception
-                    # atınca AsyncRateGate semaphore'u sızıyordu (deadlock riski).
-                    try:
-                        if spec.jitter_ms > 0:
-                            await asyncio.sleep(random.uniform(0, spec.jitter_ms / 1000.0))
-                        await rg.throttle()
-                        st, txt = await execu.run_with_retries(spec.method, spec.url, headers=spec.headers, data=spec.data, jsn=spec.jsn)
-                        ln = len(txt or "")
-                        fp = _body_fingerprint(txt or "")
-                        sample = txt[:_BODY_SAMPLE] if spec.debug else ""
-                        return (st, ln, fp, sample)
-                    finally:
-                        rg.release()
-
-                tasks: List["asyncio.Task[Any]"] = []
-                for _ in range(spec.conc * spec.repeat):
-                    tasks.append(asyncio.create_task(one_task()))
-
-                await asyncio.sleep(0.01)  # mikro senkron kapı
-                # FIX (faz5): return_exceptions=True — önceden False idi, tek bir
-                # bağlantı hatası gather'ı patlatıp TÜM race testini (run_race_conditions)
-                # çökertiyordu. Artık hatalı task'lar `errors`e yazılır, sağlam task'lar
-                # sonuç üretmeye devam eder.
-                results = await asyncio.gather(*tasks, return_exceptions=True)
-                for r in results:
-                    if isinstance(r, BaseException):
-                        errors.append(f"{type(r).__name__}: {r!r}"[:200])
-                        continue
-                    st, ln, fp, sample = r
-                    sigs.append((st, ln, fp))
-                    if spec.debug and sample:
-                        bodies.append(sample)
-
-            return sigs, bodies, errors
-
-        # BUG FIX (Race Scan Failed: "no current event loop in thread phase::races"):
-        # get_event_loop_policy().get_event_loop() ana-thread DIŞINDA çalışan loop
-        # yoksa loop OLUŞTURMAZ, RuntimeError fırlatır (Python 3.10+). Bu fonksiyon
-        # _safe'in 'phase::races' daemon thread'inden çağrıldığı için race scan'i
-        # tamamen düşürüyordu. Modern get_running_loop() ile "çalışan loop var mı"
-        # güvenle saptanır; yoksa kendi loop'umuzu kurarız.
-        try:
-            asyncio.get_running_loop()
-            loop_running = True
-        except RuntimeError:
-            loop_running = False
-
-        if loop_running:
-            # Zaten çalışan bir loop var → ayrı thread’de yeni loop ile çalıştır.
-            result_box: Dict[str, Any] = {}
-
-            def _worker():
-                loop2 = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop2)
-                try:
-                    result_box["val"] = loop2.run_until_complete(_main())
-                finally:
-                    loop2.close()
-
-            t = ContextThread(target=_worker, daemon=True)
-            t.start()
-            t.join()
-            return result_box.get("val", ([], [], []))
-        else:
-            # Çalışan loop yok (sync bağlam / worker thread) → asyncio.run güvenli.
-            return asyncio.run(_main())
-
-
 # =======================
 # Assertions
 # =======================
@@ -523,7 +337,7 @@ def run_race_conditions(session: requests.Session, base_url: str, cfg: Dict[str,
                         event_cb: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Dict[str, Any]:
     """
     config.business_logic.races: list of tests
-      - name, engine("auto"|"asyncio"|"thread"), target {method,url,headers,body/json}, concurrency, repeat, timeout
+      - name, target {method,url,headers,body/json}, concurrency, repeat, timeout
       - sync_gate(bool, default True), barrier_timeout(float s), jitter_ms(int)
       - retry {max:int, for:[codes], backoff_factor:float, jitter_ms:int, respect_retry_after:bool}
       - rate {ms:int, max_inflight:int}
@@ -560,7 +374,6 @@ def run_race_conditions(session: requests.Session, base_url: str, cfg: Dict[str,
         jitter_ms = int(test.get("jitter_ms", 5))
         barrier_timeout = float(test.get("barrier_timeout", 2.0))
         sync_gate = bool(test.get("sync_gate", True))
-        engine_req = str(test.get("engine", "auto")).lower()
         assertions = test.get("assertions") or {}
 
         retry_cfg = test.get("retry") or {}
@@ -586,17 +399,12 @@ def run_race_conditions(session: requests.Session, base_url: str, cfg: Dict[str,
             rate_ms=rate_ms, max_inflight=max_inflight, debug=debug
         )
 
-        # Engine seçimi (exceptionsız)
+        # Tek motor: taramanın OTURUMUYLA koşan thread motoru (çerez, kimlik,
+        # proxy/Tor ve canlı izleme oturumda). Eski aiohttp motoru ayrı bir istemci
+        # açıyordu: oturumu ve Tor'u atlıyor, Tor altında anında hata verip testi
+        # "çalıştı" gösteriyordu (circlecoffee: 12 istek 0.28 sn).
+        eng = ThreadEngine()
         used_engine = "thread"
-        if engine_req == "asyncio" and _AIOHTTP:
-            eng: RaceEngine = AsyncioEngine()
-            used_engine = "asyncio"
-        elif engine_req == "auto" and _AIOHTTP:
-            eng = AsyncioEngine()
-            used_engine = "asyncio"
-        else:
-            eng = ThreadEngine()
-            used_engine = "thread"
 
         _emit(event_cb, "bl.start", {"name": name, "engine": used_engine, "url": url})
         sigs, bodies, errors = eng.run(spec, session=session, event_cb=event_cb)

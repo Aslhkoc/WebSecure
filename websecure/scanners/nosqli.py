@@ -34,6 +34,18 @@ _FALSE_TWIN_SUBS: Tuple[Tuple[str, str], ...] = (
 _NOMATCH = "ws_nomatch_7f3a"
 
 
+def _answers_html(resp: Any) -> bool:
+    """Yanıt bir HTML sayfası mı (JSON API değil)? İçerik türü ya da gövde başı."""
+    try:
+        ctype = str((resp.headers or {}).get("Content-Type", "") or "").lower()
+    except Exception:
+        ctype = ""
+    if "html" in ctype:
+        return True
+    head = str(getattr(resp, "text", "") or "")[:64].lstrip().lower()
+    return head.startswith(("<!doctype html", "<html"))
+
+
 def _false_twin(payload: Any) -> Any:
     """Payload'ın boolean-YANLIŞ ikizi; türetilemiyorsa None (zayıf sinyal doğrulanamaz).
 
@@ -513,6 +525,13 @@ class NoSQLiScanner(BaseScanner):
         try:
             base_resp = self.session.post(url, json=baseline, timeout=5)
             if base_resp.status_code in (404, 405):
+                return
+            if _answers_html(base_resp):
+                # Uç JSON gövdeyi işlemiyor: HTML sayfa / WAF engel sayfası döndü.
+                # Operatör yükleri sorgu motoruna ulaşmaz; yüzlerce POST boşa gider
+                # (circlecoffee: /auth/reset-password'a 1477 istek). Form tabanlı
+                # testler bu uçları ayrıca kapsar.
+                logger.debug(f"[NoSQLi] JSON body fuzz skipped, endpoint answers HTML: {url}")
                 return
         except _requests.exceptions.Timeout as exc:
             logger.warning(f"[NoSQLi] JSON baseline timed out for {url}: {exc!r}")

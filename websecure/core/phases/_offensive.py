@@ -14,6 +14,7 @@ from typing import Dict
 from typing import List
 from typing import Tuple
 from websecure.core.concurrency import ContextThread
+from websecure.core.utils.net import is_static_asset
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result
 from websecure.core.reporting import redact_sensitive
@@ -50,7 +51,6 @@ from websecure.core.phases._tools import (
 )
 from websecure.core.phases._finalize import (
     _setup_oast_domain,
-    run_authorization_matrix,
     run_business_logic_races,
     run_fuzz_and_param_discovery,
     run_oast_verification,
@@ -81,7 +81,7 @@ def _runner_oast_active(ctx) -> None:
     session = getattr(ctx, "session", None)
     auth_ctx = getattr(ctx, "auth_ctx", None) or getattr(ctx, "auth", None)
     endpoints = _param_targets(ctx) or _ctx_endpoints(ctx) or []
-    endpoints = [u for u in endpoints if isinstance(u, str) and not _is_static_asset(u)]
+    endpoints = [u for u in endpoints if isinstance(u, str) and not is_static_asset(u)]
     if not endpoints:
         add_result("meta", {"stage": "oast_active", "status": "skipped:no-endpoints"})
         return
@@ -142,9 +142,6 @@ def _runner_oast_verification(ctx) -> None:
 
 def _runner_reporting_and_integration(ctx) -> None:
     run_reporting_and_integration(ctx)
-
-def _runner_authorization_matrix(ctx) -> None:
-    run_authorization_matrix(ctx)
 
 def _runner_feroxbuster(ctx):
     run_feroxbuster_scan(ctx)
@@ -884,6 +881,13 @@ def _runner_idor(ctx) -> None:
 
 
 def _runner_auth_matrix(ctx) -> None:
+    """Yetki matrisi + kimlik akışı saldırıları (OAuth2, SAML, 2FA, parola sıfırlama,
+    yetki yükseltme). TEK sahip: eski `authorization_matrix` fazı aynı
+    auth_scanners.run'ı ikinci kez koşturuyordu (circlecoffee: 432 + 240 istek)."""
+    cfg = getattr(ctx, "config", {}) or {}
+    if not ((cfg.get("auth") or {}) if isinstance(cfg, dict) else {}).get("matrix_enabled", True):
+        add_result("meta", {"stage": "auth_matrix", "status": "skipped:disabled"})
+        return
     mod = _opt_import("websecure.scanners.auth_scanners")
     if not mod:
         add_result("meta", {"stage": "auth_matrix", "status": "skipped:module-not-found"})
@@ -974,38 +978,6 @@ def _runner_business_logic(ctx) -> None:
         _report_phase_error("business_logic_flows", "phases._runner_business_logic", e)
 
 
-_DOM_XSS_SKIP_EXT = (
-    ".js", ".mjs", ".cjs", ".css", ".map", ".woff", ".woff2", ".ttf", ".eot",
-    ".otf", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico",
-    ".mp4", ".webm", ".mp3", ".wav", ".pdf", ".wasm", ".zip", ".gz",
-)
-_DOM_XSS_SKIP_PATH = (
-    "/_next/static/", "/static/chunks/", "/static/media/", "/_next/static",
-    "/static/js/", "/static/css/", "/assets/", "/dist/", "/build/static/",
-)
-
-
-def _is_static_asset(u: str) -> bool:
-    """Statik varlık mı (DOM XSS testine UYGUN DEĞİL)?
-
-    DOM XSS yalnız uygulama DOM'u olan HTML sayfalarında anlamlıdır. Statik
-    .js/.css/medya dosyaları tarayıcıda düz metin gösterilir; bunlara DOM XSS
-    testi yapmak yüzlerce SAHTE bulgu üretiyordu (Next.js chunk'ları: her
-    /_next/static/chunks/*.js için fragment/window.name/localStorage/postMessage
-    = 4 sahte High/Critical). Bu yüzden DOM XSS hedeflerinden elenir.
-    """
-    try:
-        from urllib.parse import urlparse as _up
-        p = _up(u).path.lower()
-    except Exception:
-        return False
-    if any(p.endswith(ext) for ext in _DOM_XSS_SKIP_EXT):
-        return True
-    if any(seg in p for seg in _DOM_XSS_SKIP_PATH):
-        return True
-    return False
-
-
 _DOM_NON_PAGE_RX = re.compile(r"/(?:api|rest|graphql|socket\.io|ws)(?:/|$|\?)", re.I)
 
 
@@ -1039,7 +1011,7 @@ def _runner_dom_xss(ctx) -> None:
     # HTML sayfalarına uygulanır. Eşlenik gerçek bir HTML hedef kalmazsa ana url'e düş.
     # Tarayıcı aşamaları ilk 20 sayfayı alır → bütçe önce parametreli/ilginç sayfalara.
     endpoints = _dom_xss_order(
-        _prioritize_urls([e for e in _raw_eps if isinstance(e, str) and e and not _is_static_asset(e)])
+        _prioritize_urls([e for e in _raw_eps if isinstance(e, str) and e and not is_static_asset(e)])
     ) or [url]
     _skipped = len(_raw_eps) - len(endpoints)
     if _skipped > 0:
@@ -1407,7 +1379,7 @@ def _runner_chain_reactor(ctx) -> None:
         # chain_detection graftan TÜRETİLEN spekülatif çok-hop zincirleridir
         # (confidence="Medium", sentetik düğümler): kanıtlanmış exploit DEĞİL. Bunları
         # Critical bulgu olarak sürmek kanıtsız-severity FP seli üretir (e2e'de 7 FP) ve
-        # verify_and_score korelasyonu da yalnız bilgi ("correlation" raporu) üretir.
+        # korelasyon fazı da yalnız bilgi ("correlation" raporu) üretir.
         # Yalnız bilgi amaçlı meta'ya say; bulgu kovasına GİRMEZ.
         # chain_exploitation ise kanıt-kapılıdır (ChainExploitRunner yalnız gerçek cred
         # dump/ATO çıkarınca sonuç döner, aksi halde None) → exploitation kovasına sür.
@@ -1427,36 +1399,6 @@ def _runner_chain_reactor(ctx) -> None:
     except Exception as e:
         _logger.warning(f"[phases] Chain Reactor runner error: {e}")
         _report_phase_error("chain_reactor", "phases._runner_chain_reactor", e)
-
-
-def _runner_human_adapter(ctx) -> None:
-    """HumanLike Adapter — tarama oturumunu insan benzeri davranışla sarar."""
-    try:
-        from websecure.core.human_adapter import make_human_session  # noqa: PLC0415
-        cfg = getattr(ctx, "config", {}) or {}
-        _scan_profile = str((cfg.get("settings") or {}).get("scan_profile", "stealth")).lower()
-        human_sess = make_human_session(profile=_scan_profile)
-        # ctx'e human_adapter nesnesini ekle; diğer fazlar isteğe bağlı kullanabilir
-        if hasattr(ctx, "__dict__") or hasattr(ctx, "__slots__"):
-            try:
-                ctx.human_adapter = human_sess
-            except (AttributeError, TypeError) as _fix_e:
-                _logger.debug(f"[core.phases.__init__] {type(_fix_e).__name__}: {_fix_e!r}")
-        add_result("meta", {"stage": "human_adapter", "status": "active", "profile": _scan_profile})
-        _logger.info(f"[phases] HumanLike adapter aktif: {_scan_profile}")
-    except ImportError:
-        add_result("meta", {"stage": "human_adapter", "status": "skipped:module-not-found"})
-    except Exception as e:
-        _logger.warning(f"[phases] HumanLike adapter error: {e}")
-        _report_phase_error("human_adapter", "phases._runner_human_adapter", e)
-
-
-_VERIFY_BUCKETS = {
-    "offensive", "sqlmap", "xss", "ssrf", "idor", "ssti", "auth_matrix",
-    "nosqli", "csrf", "jwt", "lfi", "cmdi", "cors", "crlf_injection",
-    "session_scanner", "prototype_pollution", "xxe", "race_condition",
-    "headers", "tls", "subdomain_takeover", "dom_xss",
-}
 
 
 _ACTIVE_VERIFY_SKIP = {"final", "meta", "oast_callbacks", "summary"}
@@ -1483,13 +1425,13 @@ def _collect_verifiable(g_res: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _runner_active_verification(ctx) -> None:
     """Derin doğrulama katman 1: bulguları bağımsız kanıtla yeniden üret
-    (core.active_verifier). verify_and_score'dan ÖNCE koşar ki CVSS/rapor hükmü görsün."""
+    (core.active_verifier). Tarama-sonu skorlamasından ÖNCE koşar ki CVSS/rapor hükmü görsün."""
     from websecure.core.active_verifier import run_active_verification
     from websecure.core.reporting import get_global_results
     cfg = getattr(ctx, "config", {}) or {}
     target = str(getattr(ctx, "url", None) or getattr(ctx, "target", None)
                  or getattr(ctx, "base_url", None) or "")
-    # Rapor/results.json ctx.results'tan, verify_and_score global sonuçlardan beslenir
+    # Rapor/results.json ctx.results'tan, tarama-sonu skorlaması global sonuçlardan beslenir
     # ve ikisi AYRI kopyalardır → hüküm ikisine de yazılmalı (motor önbelleği aynı
     # noktayı tek kez doğrular, ikinci kopya istek atmadan aynı hükmü alır).
     _ctx_res = getattr(ctx, "results", {}) or {}
@@ -1530,39 +1472,14 @@ def _runner_llm_verification(ctx) -> None:
     _logger.info(f"[phases] LLM doğrulama: {stats}")
 
 
-def _runner_verify_and_score(ctx) -> None:
-    """Run verification + CVSS scoring + correlation on all accumulated findings."""
-    try:
-        from websecure.core.reporting import get_global_results, verify_and_score
-        g_res = get_global_results()
-        all_findings = []
-        for bucket, items in g_res.items():
-            if bucket in _VERIFY_BUCKETS:
-                all_findings.extend([i for i in items if isinstance(i, dict)])
-        oast_events = g_res.get("oast_callbacks", [])
-        # CVSS scoring runs ONCE inside verify_and_score with the real auth/WAF
-        # context (Madde 3 — önceki çift score_findings çağrısı kaldırıldı).
-        waf_profile = getattr(ctx, "waf_profile", None)
-        waf_detected = bool(getattr(waf_profile, "detected", False)) if waf_profile else False
-        auth_required = bool(getattr(ctx, "authenticated", False))
-        scored = verify_and_score(all_findings, oast_events,
-                                  auth_required=auth_required, waf_detected=waf_detected)
-        add_result("final", {"findings": scored, "total": len(scored)})
-        _logger.info(f"[phases] Verified & scored {len(scored)} findings")
+def _runner_correlation(ctx) -> None:
+    """Tarama içi korelasyon (zincir hipotezleri) + PayloadScorer geri beslemesi.
 
-        # Warn if OAST-dependent findings exist but OAST was not configured
-        if not oast_events:
-            _OAST_TYPES = {"SSRF", "XXE", "SSRF/XXE", "Server-Side Request Forgery",
-                           "XML External Entity", "Blind SSRF"}
-            unverified_oast = [f for f in scored if f.get("type") in _OAST_TYPES]
-            if unverified_oast:
-                _logger.warning(
-                    f"[phases] {len(unverified_oast)} SSRF/XXE finding(s) could not be verified: "
-                    "no OAST server configured. Configure 'oast.interactsh_url' in config.json "
-                    "to enable out-of-band confirmation."
-                )
-    except Exception as e:
-        _logger.warning(f"[phases] verify_and_score error: {e}")
+    Doğrulama + CVSS skorlaması burada YAPILMAZ: tarama sonunda main tek seferde,
+    TÜM kovalar (CVE fazları dahil) ve gerçek kimlik/WAF bağlamıyla yapar. Eski
+    `verify_and_score` fazı aynı işi bağlamla burada yapıp `final`e yazıyor, main
+    ise baştan BAĞLAMSIZ yeniden skorluyordu; rapordaki skor bağlamsız olandı.
+    """
 
     # --- Correlation Engine: exploit zinciri + tekrar eden bulgular ---
     try:

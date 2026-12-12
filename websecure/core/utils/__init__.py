@@ -15,6 +15,7 @@ from .net import (
     is_junk_url,
     is_streaming_endpoint,
     is_static_asset,
+    strip_inert_params,
     validate_url,
 )
 
@@ -59,7 +60,7 @@ __all__ = [
     "silence_insecure_request_warnings", "allowed_http_methods", "build_raw_http_request",
     "build_response_head", "normalize_url",
     "canonicalize_url", "same_origin", "same_site", "registrable_domain", "is_public_dns_name", "is_junk_url",
-    "is_streaming_endpoint", "is_static_asset",
+    "is_streaming_endpoint", "is_static_asset", "strip_inert_params",
     "validate_url",
     # helpers
     "random_string", "strip_reflections",

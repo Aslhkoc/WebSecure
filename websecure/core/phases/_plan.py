@@ -53,7 +53,6 @@ from websecure.core.phases._discovery import (
 )
 from websecure.core.phases._offensive import (
     _runner_auth_matrix,
-    _runner_authorization_matrix,
     _runner_business_logic,
     _runner_business_logic_races,
     _runner_bypass_403,
@@ -72,7 +71,6 @@ from websecure.core.phases._offensive import (
     _runner_graphql,
     _runner_headers_scanner,
     _runner_httpx_probe,
-    _runner_human_adapter,
     _runner_idor,
     _runner_js_analysis,
     _runner_jwt,
@@ -103,7 +101,7 @@ from websecure.core.phases._offensive import (
     _runner_subdomain_takeover,
     _runner_active_verification,
     _runner_llm_verification,
-    _runner_verify_and_score,
+    _runner_correlation,
     _runner_waf_bypass_validate,
     _runner_waf_fingerprint,
     _runner_xss,
@@ -464,13 +462,6 @@ def _offensive_phases(ctx) -> List[Phase]:
             tags=["waf", "bypass", "offensive"],
         ),
         Phase(
-            id="human_adapter",
-            title="HumanLike Session Adapter",
-            enabled=_flag("human_adapter", default=True),
-            runner=lambda c: _safe(c, lambda: _runner_human_adapter(c), "human_adapter"),
-            tags=["stealth", "evasion", "session"],
-        ),
-        Phase(
             id="exploit_orchestrator",
             title="Exploit Orchestrator (Zincir Saldırı)",
             enabled=_flag("exploit_orchestrator", default=True),
@@ -505,17 +496,10 @@ def _offensive_phases(ctx) -> List[Phase]:
             runner=lambda c: _safe(c, lambda: _runner_fuzz_and_param_discovery(c), "fuzz_param_discovery"),
             tags=["fuzz", "param", "discovery", "active"],
         ),
-        Phase(
-            id="authorization_matrix",
-            title="Authorization Matrix (IDOR/PrivEsc)",
-            enabled=_flag("authorization_matrix", default=True),
-            runner=lambda c: _safe(c, lambda: _runner_authorization_matrix(c), "authorization_matrix"),
-            tags=["auth", "idor", "access_control", "active"],
-        ),
         # ── Doğrulama & Raporlama ─────────────────────────────────────────
         Phase(id="active_verification", title="Aktif Yeniden Doğrulama (PoC)", enabled=_flag("active_verification", default=True), runner=lambda c: _safe(c, lambda: _runner_active_verification(c), "active_verification"), tags=["verify", "active", "poc"]),
         Phase(id="llm_verification", title="LLM Doğrulama (Katman 2)", enabled=_flag("llm_verification", default=False), runner=lambda c: _safe(c, lambda: _runner_llm_verification(c), "llm_verification"), tags=["verify", "llm"]),
-        Phase(id="verify_and_score", title="Doğrulama & Skorlama", enabled=True, runner=lambda c: _safe(c, lambda: _runner_verify_and_score(c), "verify_and_score"), tags=["verify","score"]),
+        Phase(id="correlation", title="Korelasyon & Payload Geri Besleme", enabled=True, runner=lambda c: _safe(c, lambda: _runner_correlation(c), "correlation"), tags=["correlation", "feedback"]),
         Phase(id="reporting", title="Raporlama", enabled=True, runner=lambda c: _safe(c, lambda: _runner_reporting_and_integration(c), "reporting"), tags=["report"])
     ]
 

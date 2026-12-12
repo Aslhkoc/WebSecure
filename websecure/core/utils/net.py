@@ -346,16 +346,56 @@ def host_matches(url: str, patterns) -> bool:
     return False
 
 
+_STATIC_EXTS = (
+    ".js", ".mjs", ".cjs", ".css", ".map", ".woff", ".woff2", ".ttf", ".eot",
+    ".otf", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico",
+    ".mp4", ".webm", ".mp3", ".wav", ".pdf", ".wasm", ".zip", ".tar", ".gz",
+)
+_STATIC_PATH_MARKERS = (
+    "/_next/static/", "/static/chunks/", "/static/media/", "/static/js/",
+    "/static/css/", "/assets/", "/dist/", "/build/static/",
+)
+
+
 def is_static_asset(url: str) -> bool:
-    path = (urlparse(url).path or "").lower()
-    # Common static extensions
-    exts = (
-        ".css", ".js", ".jpg", ".jpeg", ".png", ".gif", ".svg", ".ico", ".webp",
-        ".woff", ".woff2", ".ttf", ".eot", ".otf",
-        ".mp4", ".webm", ".mp3", ".wav",
-        ".pdf", ".zip", ".tar", ".gz"
-    )
-    return path.endswith(exts)
+    """Statik varlık mı (enjeksiyon/DOM hedefi DEĞİL)? TEK kaynak.
+
+    .js/.css/medya dosyaları ve paketleyici çıktı dizinleri (Next.js chunk'ları,
+    /assets/, /dist/) uygulama kodu çalıştırmaz: onlara payload göndermek hem boşa
+    istek (circlecoffee: chunk .js'lere 127 XML POST'u) hem sahte DOM XSS üretir.
+    """
+    try:
+        path = (urlparse(str(url or "")).path or "").lower()
+    except ValueError:
+        return False
+    return path.endswith(_STATIC_EXTS) or any(m in path for m in _STATIC_PATH_MARKERS)
+
+
+# Uygulamanın okumadığı, çerçevenin önbellek anahtarı olarak eklediği sorgu
+# parametreleri. Next.js App Router her RSC ön-yüklemesine `_rsc=<hash>` ekler;
+# sunucu yanıtı `RSC: 1` başlığına göre seçer, parametre değeri hiçbir koda ulaşmaz.
+_INERT_QUERY_PARAMS = frozenset({"_rsc"})
+
+
+def strip_inert_params(url: str) -> str:
+    """URL'den uygulamaya ulaşmayan çerçeve parametrelerini çıkar.
+
+    Bu parametreler enjeksiyon noktası değildir: circlecoffee taramasında 12.467
+    isteğin 5.823'ü (sqli/nosqli/lfi/cmdi/xss…) `_rsc`'ye payload gönderdi ve aynı
+    sayfa farklı `_rsc` değerleriyle havuzda çoğalıyordu.
+    """
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return url
+    if not p.query:
+        return url
+    pairs = parse_qsl(p.query, keep_blank_values=True)
+    kept = [(k, v) for k, v in pairs if k not in _INERT_QUERY_PARAMS]
+    if len(kept) == len(pairs):
+        return url
+    from urllib.parse import urlencode
+    return urlunparse(p._replace(query=urlencode(kept)))
 
 
 def validate_url(url: str) -> Tuple[bool, Optional[str], Optional[str]]:

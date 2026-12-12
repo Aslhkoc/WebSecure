@@ -61,7 +61,7 @@ _MODULE_FLAGS: Dict[str, Tuple[str, ...]] = {
     "mass_assignment": ("mass_assignment",),
     "jwt_attacks": ("jwt",),
     "nosqli": ("nosqli",),
-    "auth_scanners": ("auth_matrix", "authorization_matrix"),
+    "auth_scanners": ("auth_matrix",),
     "cors": ("cors",),
     "headers": ("headers_scanner",),
     "tls": ("scanners.tls",),
@@ -95,7 +95,7 @@ _TOOL_PHASE_FLAGS: Tuple[str, ...] = (
     "nuclei", "ffuf", "feroxbuster", "katana", "browser_crawler",
     "http_crawler_orchestrator", "httpx_probe", "dalfox_verify",
     "fuzz_param_discovery", "polyglot_probe", "waf_bypass_validate",
-    "chain_reactor", "human_adapter",
+    "chain_reactor",
 )
 
 _ALL_MODULES: List[str] = [*_MODULE_FLAGS, *_TOP_LEVEL_TOGGLES]
