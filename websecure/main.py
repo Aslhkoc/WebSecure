@@ -240,8 +240,10 @@ from websecure.core.utils import (
 from websecure.core.phases._context import ScanContext, ScanMode
 from websecure.core.reporting import (
     add_result,
+    coerce_meta,
     configure_logging,
     get_bucket_results,
+    is_reportable_finding,
     perform_reporting,
 )
 
@@ -1660,39 +1662,28 @@ def _collect_and_verify_findings(results):
     """Kova bulgulari + OAST olaylari -> gercek bulgu filtresi -> verify_and_score; kanit zincirleri."""
     buckets = get_bucket_results()
 
-    all_dicts = []
+    all_dicts = []      # (kova, kayıt)
     for _k, _lst in (buckets or {}).items():
         if isinstance(_lst, list):
             for _it in _lst:
                 if isinstance(_it, dict):
-                    all_dicts.append(_it)
+                    all_dicts.append((_k, _it))
 
     # OAST event'lerini TÜM kayıtlardan topla (filtrelemeden önce — event
     # taşıyan kayıt elensin istemeyiz).
     oast_events = []
-    for _it in all_dicts:
+    for _k, _it in all_dicts:
         evs = _it.get("events")
         if isinstance(evs, list):
             for _ev in evs:
                 if isinstance(_ev, dict):
                     oast_events.append(_ev)
 
-    # B3 FIX (saçmalayan kayıt): get_bucket_results() TÜM kovaları döndürür —
-    # "errors", "meta", "oast" timeout kayıtları dahil. Eskiden bunların hepsi
-    # skorlanıp `final`'e (ve SARIF/JUnit/results.json'a) sahte CVSS 6.1/Medium
-    # ile giriyordu: 142 adet type'sız/severity'siz hayalet "bulgu" (ör.
-    # {stage:oast, error:timeout}). HTML rapor bunları _has_label ile zaten
-    # eliyordu ama makine-okur çıktılar kirleniyordu. Gerçek bulgu en az bir
-    # kimlik alanı taşır (type/title/severity/name/vuln); taşımayan saf hata/
-    # meta/timeout kayıtlarını skorlamadan önce ele.
-    # Tutma kümesi HTML raporun _has_label filtresiyle (type/title/message)
-    # hizalı — artı severity/name/vuln. Böylece rapor ile final/SARIF tutarlı:
-    # raporun göstereceği hiçbir bulgu elenmez, kimliksiz hata/meta/timeout
-    # kayıtları (message dahil hiçbir kimlik alanı yok) ise elenir.
-    def _is_real_finding(it: dict) -> bool:
-        return any(it.get(k) for k in ("type", "title", "message", "severity", "name", "vuln"))
-
-    all_findings = [_it for _it in all_dicts if _is_real_finding(_it)]
+    # get_bucket_results() TÜM kovaları döndürür: errors/meta/phase_error, faz zaman
+    # aşımı ve nmap port satırları dahil. Bunlar skorlanınca `final`e sahte CVSS ile
+    # "bulgu" olarak giriyordu (circlecoffee: "phase_timeout — info", "Açık port 80").
+    # Neyin bulgu olduğuna tek yerde reporting.is_reportable_finding karar verir.
+    all_findings = [_it for _k, _it in all_dicts if is_reportable_finding(_k, _it)]
     _n_dropped = len(all_dicts) - len(all_findings)
     if _n_dropped:
         _logger.debug(
@@ -1728,12 +1719,22 @@ def _write_reports(cfg, url, results, detailed, mode, session, buckets, final):
     report_payload.update(buckets)
     # Bucket'lardan nmap/tls/discovery verilerini açıkça al
     _bkts = get_bucket_results()
+    # meta kovası add_result("meta", …) kayıtlarının listesidir (aşama atlama
+    # nedenleri, kimlik durumu, profil). Eskiden {target,mode,detailed} ile EZİLİYOR,
+    # rapor atlanan aşamaları hiç göremiyordu → birleştir, aşamaları koru.
+    _meta = coerce_meta([results.get("meta"), _bkts.get("meta")],
+                        target=url, mode=mode, detailed=detailed)
+    try:
+        from websecure.core.live_monitor import get_live_monitor  # noqa: PLC0415
+        _block = get_live_monitor().totals()
+    except Exception as _lm_exc:  # noqa: BLE001 — sayaç yoksa rapor yine yazılır
+        _logger.debug("[main] canlı monitör sayaçları okunamadı: %r", _lm_exc)
+        _block = {}
     report_payload.update({
-        "meta": {
-            "target": url,
-            "mode": mode,
-            "detailed": detailed,
-        },
+        "meta": _meta,
+        # Canlı monitörün istek/WAF-engel/IP-rotasyon sayaçları — rapordaki
+        # Engelleme tablosu (eskiden 5029 ban rapora hiç yansımıyordu).
+        "block_summary": _block,
         "final": final,
         # 'final' burada verify_and_score'un ürettiği TAM konsolide listedir →
         # otoriter işaretle ki rapor katmanı (html_dashboard/_iter_findings) onu
@@ -1802,18 +1803,7 @@ if __name__ == "__main__":
                 if _bucket_data:
                     _payload.update(_bucket_data)
                 # "meta" may be a list (from add_result("meta", {...}) calls) — coerce to dict
-                _meta = _payload.get("meta")
-                if isinstance(_meta, list):
-                    _meta_dict: dict = {}
-                    for _m in _meta:
-                        if isinstance(_m, dict):
-                            _meta_dict.update(_m)
-                    _meta_dict["interrupted"] = True
-                    _payload["meta"] = _meta_dict
-                elif isinstance(_meta, dict):
-                    _meta["interrupted"] = True
-                else:
-                    _payload["meta"] = {"interrupted": True}
+                _payload["meta"] = coerce_meta(_payload.get("meta"), interrupted=True)
                 _rep_safe.perform_reporting(None, _cfg, _payload)
                 print("[+] Raporlar başarıyla kaydedildi.")
             except Exception as _re:

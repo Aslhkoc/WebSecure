@@ -819,7 +819,7 @@ class LiveMonitor:
     def __init__(self, verbose: bool = True, view: Optional[MonitorView] = None) -> None:
         self.verbose = verbose
         self._lock = threading.Lock()
-        self._counters = {"requests": 0, "findings": 0, "rotations": 0}
+        self._counters = {"requests": 0, "findings": 0, "rotations": 0, "bans": 0}
         self._view: MonitorView = view or LineView()
         self._active = False          # begin_scan..finish arası
         self._atexit_set = False
@@ -829,7 +829,7 @@ class LiveMonitor:
         """Faz planı başlarken çağrılır: uygun görünümü seçer ve başlatır."""
         if self._active:
             return
-        self._counters = {"requests": 0, "findings": 0, "rotations": 0}
+        self._counters = {"requests": 0, "findings": 0, "rotations": 0, "bans": 0}
         view = _choose_view(info.target, debug=debug) if self.verbose else LineView()
         try:
             view.begin(info)
@@ -868,6 +868,10 @@ class LiveMonitor:
             self.finish()
         else:
             self._view.finish(self._totals())
+
+    def totals(self) -> Dict[str, int]:
+        """İstek / açık / IP rotasyonu / WAF-engel sayaçları (rapor Engelleme tablosu)."""
+        return self._totals()
 
     def _totals(self) -> Dict[str, int]:
         c = dict(self._counters)
@@ -915,6 +919,8 @@ class LiveMonitor:
         self._view.event("rotation", f"req#{req_count}" + (f" -> {proxy}" if proxy else ""))
 
     def log_ban_detected(self, status: int, url: str) -> None:
+        with self._lock:
+            self._counters["bans"] += 1
         self._view.event("ban", f"HTTP {status}  {_short(url, 70)}")
 
     def log_resume(self, pages_crawled: int, url: str = "") -> None:

@@ -50,6 +50,10 @@ from websecure.core.reporting._findings import (
     summarize_by_severity,
     _NON_FINDING_BUCKETS,
     _iter_findings,
+    finding_title,
+    finding_description,
+    is_reportable_finding,
+    coerce_meta,
 )
 from websecure.core.reporting._ingest import (
     add_session,
@@ -132,6 +136,10 @@ __all__ = [
     'enrich_cvss_cwe',
     'summarize_by_severity',
     '_NON_FINDING_BUCKETS',
+    'finding_title',
+    'finding_description',
+    'is_reportable_finding',
+    'coerce_meta',
     '_iter_findings',
     'add_session',
     'note_payload_usage',

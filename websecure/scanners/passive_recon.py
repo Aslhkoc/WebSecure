@@ -169,12 +169,14 @@ try:
     # indirir. passive_recon aynı pattern'leri kullandığından AYNI downgrade'i uygulamalı;
     # yoksa juice-shop Google-OAuth-client-ID gibi public tanımlayıcılar burada sahte
     # High çıkar (severity-inflation FP).
-    from websecure.scanners.js_analyzer import _PUBLIC_CLIENT_SECRET_TYPES
+    from websecure.scanners.js_analyzer import classify_client_secret as _classify_secret
     from websecure.scanners.js_analyzer import redact_secret as _redact_secret
     from websecure.scanners.js_analyzer import secret_finding_type as _secret_finding_type
 except Exception:  # pragma: no cover - defensive
     _JS_SECRET_PATTERNS = None
-    _PUBLIC_CLIENT_SECRET_TYPES = frozenset()
+
+    def _classify_secret(secret_type: str, value: str):
+        return {"severity": "High", "locked": False, "evidence": {}}
 
     def _redact_secret(value: str) -> str:
         value = value or ""
@@ -223,7 +225,8 @@ class PassiveJSScanner(BaseScanner):
         return findings
 
     def _secret_finding(self, url: str, name: str, secret: str, *, severity: str,
-                        severity_locked: bool = False) -> Dict[str, Any]:
+                        severity_locked: bool = False,
+                        extra_evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """js_analyzer ile AYNI tür/parametre/maskeleme → rapor tekilleştirmesi aynı sırrı
         tek bulguya çöker (O7b: "JS Secret Exposure" + "Hardcoded Secret" çift bulgu) ve ham
         sır değeri rapora yazılmaz (eskiden evidence.snippet maskesizdi)."""
@@ -233,7 +236,7 @@ class PassiveJSScanner(BaseScanner):
             url=url,
             severity=severity,
             details=f"Potential {name} in JS. Value (redacted): {redacted}",
-            evidence={"redacted_value": redacted, "location": url},
+            evidence={"redacted_value": redacted, "location": url, **(extra_evidence or {})},
             parameter=name,
             severity_locked=severity_locked,
             source="passive_recon",
@@ -247,14 +250,16 @@ class PassiveJSScanner(BaseScanner):
             for name, rx in _JS_SECRET_PATTERNS:
                 for match in rx.finditer(content):
                     secret = match.group(match.lastindex) if match.lastindex else match.group(0)
-                    if not self._is_false_positive(secret):
-                        # Public-by-design tanımlayıcılar Low (js_analyzer ile tutarlı)
-                        _is_public = name in _PUBLIC_CLIENT_SECRET_TYPES
-                        results.append(self._secret_finding(
-                            url, name, secret,
-                            severity="Low" if _is_public else "High",
-                            severity_locked=_is_public,
-                        ))
+                    if self._is_false_positive(secret):
+                        continue
+                    # Önem derecesi js_analyzer ile TEK kaynaktan: public tanımlayıcı
+                    # Low, anon JWT Info, ayrıcalıklı JWT Critical, sahte JWT elenir.
+                    _cls = _classify_secret(name, secret)
+                    if _cls is None:
+                        continue
+                    results.append(self._secret_finding(
+                        url, name, secret, severity=_cls["severity"],
+                        severity_locked=_cls["locked"], extra_evidence=_cls["evidence"]))
         else:
             for name, pattern in self.SECRET_PATTERNS.items():
                 for match in re.finditer(pattern, content):
@@ -709,6 +714,9 @@ class _BucketProvider(NamedTuple):
     url: Callable[[str], str]   # kova adı → liste URL'si
     list_marker: str            # herkese açık listeleme yanıtında bulunur
     missing_marker: str         # "kova yok" yanıtı ("" = takeover anlamsız)
+    # Var-ama-kısıtlı kovada sağlayıcının XML hata kodları. Gövdesiz/HTML 403 (Tor
+    # çıkışını engelleyen Google sayfası, WAF) kovanın varlığını KANITLAMAZ.
+    private_codes: tuple = ()
 
 
 class CloudBucketScanner(BaseScanner):
@@ -741,16 +749,19 @@ class CloudBucketScanner(BaseScanner):
             "S3 Bucket",
             lambda n: (f"https://s3.amazonaws.com/{n}/" if "." in n   # noktalı ad: sertifika uyumu için path-style
                        else f"https://{n}.s3.amazonaws.com/"),
-            "<ListBucketResult", "NoSuchBucket"),
+            "<ListBucketResult", "NoSuchBucket",
+            ("AccessDenied", "AllAccessDisabled", "PermanentRedirect")),
         "gcs": _BucketProvider(
             "GCS Bucket",
             lambda n: f"https://storage.googleapis.com/{n}/",
-            "<ListBucketResult", "NoSuchBucket"),
+            "<ListBucketResult", "NoSuchBucket",
+            ("AccessDenied", "UserProjectAccountProblem", "UserProjectRequired")),
         # Azure adı "hesap/konteyner"; hesap yoksa DNS çözülmez (takeover HTTP ile ölçülemez).
         "azure": _BucketProvider(
             "Azure Blob",
             lambda n: "https://{0}.blob.core.windows.net/{1}?restype=container&comp=list".format(*n.split("/", 1)),
-            "<EnumerationResults", ""),
+            "<EnumerationResults", "",
+            ("PublicAccessNotPermitted", "AuthorizationFailure", "NoAuthenticationInformation")),
     }
     _NAME_RX = {
         "s3": re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"),
@@ -766,6 +777,7 @@ class CloudBucketScanner(BaseScanner):
         ("azure", re.compile(r"\b([a-z0-9]{3,24}\.blob\.core\.windows\.net/[a-z0-9][a-z0-9-]{1,61}[a-z0-9])", re.I)),
     )
     _PRIVATE_STATUSES = frozenset({301, 401, 403, 409})  # 301: S3 başka bölgede; 401/403: anonim ret; 409: Azure public kapalı
+    _CODE_RX = re.compile(r"<Code>\s*([A-Za-z]+)\s*</Code>")
 
     def run(self, target: str, **kwargs) -> List[Dict[str, Any]]:
         host = kwargs.get("domain") or urlparse(target).hostname or target
@@ -785,6 +797,10 @@ class CloudBucketScanner(BaseScanner):
             return []
 
         workers = max(1, min(20, int(self._max_workers or 8)))
+        # Taban çizgisi: var olamayacak rastgele ad da "kısıtlı" yanıtı alıyorsa o
+        # sağlayıcının yanıtı ayırt edici değil (proxy/WAF/Tor bloğu) → Private yok.
+        self._indistinct = {prov for prov in {c[0] for c in candidates}
+                            if self._random_name_looks_private(prov)}
         findings: List[Dict[str, Any]] = []
         with ContextThreadPoolExecutor(max_workers=workers) as ex:
             for f in ex.map(lambda c: self._probe(c[0], c[1], c in referenced), candidates):
@@ -828,6 +844,31 @@ class CloudBucketScanner(BaseScanner):
 
     # -- sınama --------------------------------------------------------------
 
+    def _private_signal(self, provider: str, status: int, body: str) -> bool:
+        """Yanıt "kova var, anonim erişim kısıtlı" mı? Durum kodu + sağlayıcının
+        kendi XML hata kodu birlikte gerekir."""
+        if status not in self._PRIVATE_STATUSES:
+            return False
+        m = self._CODE_RX.search(body or "")
+        return bool(m and m.group(1) in self._PROVIDERS[provider].private_codes)
+
+    def _random_name_looks_private(self, provider: str) -> bool:
+        import secrets as _secrets
+        name = f"wsprobe{_secrets.token_hex(8)}"
+        if provider == "azure":
+            name = f"{name[:24]}/{name}"
+        try:
+            r = self.session.get(self._PROVIDERS[provider].url(name), timeout=6,
+                                 allow_redirects=False)
+        except Exception as exc:
+            logger.debug(f"[CloudBucket] taban çizgisi ({provider}): {type(exc).__name__}")
+            return False
+        looks = self._private_signal(provider, r.status_code, (r.text or "")[:20000])
+        if looks:
+            logger.info(f"[CloudBucket] {provider}: rastgele ad da 'kısıtlı' yanıtı aldı — "
+                        "Private tespiti bu sağlayıcıda güvenilmez, atlanıyor")
+        return looks
+
     def _probe(self, provider: str, name: str, attributed: bool) -> Optional[Dict[str, Any]]:
         p = self._PROVIDERS[provider]
         url = p.url(name)
@@ -854,7 +895,8 @@ class CloudBucketScanner(BaseScanner):
                 details=(f"Hedef sayfa '{name}' kovasına referans veriyor ama kova mevcut değil; "
                          "saldırgan aynı adla kovayı oluşturup içerik sunabilir."),
                 evidence=evidence)
-        if status in self._PRIVATE_STATUSES:
+        if (self._private_signal(provider, status, body)
+                and provider not in getattr(self, "_indistinct", set())):
             return self.create_finding(
                 type=f"{p.label}: Tespit Edildi (Private)", url=url, severity="Info",
                 details=f"{p.label} '{name}' mevcut, erişim kısıtlı ({origin}).",

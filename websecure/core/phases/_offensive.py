@@ -1747,8 +1747,11 @@ def _runner_httpx_probe(ctx) -> None:
         for _pr in result.extra.get("probe_results", []):
             if isinstance(_pr, dict) and (_pr.get("url") or _pr.get("input")):
                 add_result("httpx", _pr)
+        # httpx bulguları (teknoloji tespiti, ilginç durum kodu) keşif kaydıdır →
+        # 'passive' kovası: raporda Info olarak görünür, canlı panelde açık sayılmaz.
+        # Eskiden 'meta'ya yazılıyordu; meta artık bulgu listesine girmez.
         for f in result.findings:
-            add_result("meta", f.to_dict())
+            add_result("passive", f.to_dict())
         add_result("meta", {
             "stage": "httpx_probe",
             "status": "ok",

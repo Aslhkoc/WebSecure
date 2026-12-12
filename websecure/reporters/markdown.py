@@ -249,10 +249,8 @@ def render(results: Dict) -> str:
     # render'lar (Exploit Playbook / Taranan Alanlar / Atlanan Görevler). Kodu
     # burada tekrar yazmak yerine kaynak fonksiyonları çağır (tek-kaynak). ---
     try:
-        _meta = results.get("meta")
-        _meta_list = _meta if isinstance(_meta, list) else ([_meta] if isinstance(_meta, dict) else [])
         for _sec in (_rep._render_exploit_playbook(items), _rep._render_scanned_areas(results),
-                     _rep._render_skipped_summary(_meta_list)):
+                     _rep._render_skipped_summary(results)):
             if _sec and _sec.strip():
                 lines.append("")
                 lines.append(_sec)

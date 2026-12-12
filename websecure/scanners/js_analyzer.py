@@ -252,6 +252,53 @@ _PUBLIC_CLIENT_SECRET_TYPES: frozenset = frozenset({
     "Internal IP",      # bilgi sızıntısı sinyali — sömürülebilir sır değil
 })
 
+# BaaS (Supabase vb.) JWT rolleri: anon = istemciye TASARIMI GEREĞİ gömülür
+# (güvenlik sunucu tarafı RLS kurallarında); service_role = tüm kuralları aşar.
+_PUBLIC_JWT_ROLES = frozenset({"anon", "anonymous", "public"})
+_PRIVILEGED_JWT_ROLES = frozenset({"service_role", "admin", "supabase_admin", "root"})
+_CRITICAL_SECRET_TYPES = frozenset({
+    "AWS Access Key", "AWS Secret Key", "Private Key", "Database URL", "Stripe Key",
+})
+
+
+def classify_client_secret(secret_type: str, value: str) -> Optional[Dict[str, Any]]:
+    """İstemci tarafı koddaki bir sır eşleşmesinin önem derecesi — TEK KAYNAK
+    (js_analyzer + passive_recon; eskiden passive_recon JWT'yi çözmeden High
+    yazıyor, CVSS onu Critical'a şişiriyordu: circlecoffee Supabase anon anahtarı).
+
+    None → sahte eşleşme (yapısal olarak JWT değil), raporlanmaz. Aksi halde
+    ``{"severity", "locked", "evidence"}`` (evidence: ek kanıt alanları)."""
+    sev = "Critical" if secret_type in _CRITICAL_SECRET_TYPES else "High"
+    locked = False
+    ev: Dict[str, Any] = {}
+    if secret_type in _PUBLIC_CLIENT_SECRET_TYPES:
+        sev, locked = "Low", True
+        ev["note"] = (f"{secret_type} client-side JS'e TASARIMI GEREĞİ gömülür (public "
+                      "tanımlayıcı/endpoint) — tek başına sömürülemez. Gerçek risk için "
+                      "karşılık gelen SERVER-SIDE sırrı (client secret / private key) arayın.")
+    elif secret_type in ("JWT Token", "JWT"):
+        claims = _decode_jwt_claims(value)
+        if claims is None:
+            return None
+        ev["jwt_claims"] = claims
+        role = str(claims.get("role") or "").lower()
+        locked = True
+        if claims.get("expired"):
+            sev, ev["note"] = "Low", "JWT süresi dolmuş (exp geçmiş) — canlı sır değil"
+        elif role in _PRIVILEGED_JWT_ROLES:
+            sev, ev["note"] = "Critical", (
+                f"Ayrıcalıklı rol ('{role}') taşıyan JWT istemci koduna gömülmüş — sunucu "
+                "kurallarını (RLS) aşar; derhal iptal edin.")
+        elif role in _PUBLIC_JWT_ROLES:
+            sev, ev["note"] = "Info", (
+                f"Rolü '{role}' olan public/anon anahtar (ör. Supabase anon key) istemciye "
+                "tasarımı gereği gömülür; güvenlik sunucu tarafı kurallarına (RLS) bağlıdır.")
+        else:
+            sev, ev["note"] = "High", ("Client-side JS bundle'ında JWT — public/anon token "
+                                       "olabilir; claim'lere göre doğrulayın (alg/role/exp).")
+    return {"severity": sev, "locked": locked, "evidence": ev}
+
+
 # JS file extensions we want to analyse
 _JS_EXTENSIONS = {".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue"}
 
@@ -674,52 +721,17 @@ class JSAnalyzer:
                     unique = len(set(value))
                     if unique < 4:  # "AAAAAAAAAAAAAAAA" gibi placeholder -> atla
                         continue
+                _cls = classify_client_secret(secret_type, value)
+                if _cls is None:
+                    continue  # yapısal olarak JWT değil → FP, raporlama
                 redacted = redact_secret(value)
-                _sev = "Critical" if secret_type in (
-                    "AWS Access Key", "AWS Secret Key", "Private Key",
-                    "Database URL", "Stripe Key",
-                ) else "High"
-                # Public-by-design türler client bundle'da High değil Low'dur.
-                _public_locked = False
-                if secret_type in _PUBLIC_CLIENT_SECRET_TYPES:
-                    _sev = "Low"
-                    _public_locked = True
+                _sev, _locked = _cls["severity"], _cls["locked"]
                 _evidence: Dict[str, Any] = {
                     "redacted_value": redacted,
                     "location": js_url,
                     "match": f"Pattern '{secret_type}' matched in JS bundle",
+                    **_cls["evidence"],
                 }
-                _locked = _public_locked
-                if _public_locked:
-                    _evidence["note"] = (
-                        f"{secret_type} client-side JS'e TASARIMI GEREĞİ gömülür "
-                        "(public tanımlayıcı/endpoint) — tek başına sömürülemez. "
-                        "Gerçek risk için karşılık gelen SERVER-SIDE sırrı (client "
-                        "secret / private key) arayın."
-                    )
-                # [Fix-4] JWT'ye özel: Next.js/SPA client bundle'larında JWT yapısına
-                # benzeyen base64 (Flight data, config) çok yaygın FP. Token'ı GERÇEKTEN
-                # çöz: header'da `alg` yoksa SAHTE eşleşme → bulguyu at. Çözülürse
-                # claim'leri evidence'a koy (evidence:null Critical sorunu çözülür) ve
-                # client-bundle'daki doğrulanmamış JWT'yi Critical'a şişirtme (locked).
-                if secret_type == "JWT Token":
-                    _claims = _decode_jwt_claims(value)
-                    if _claims is None:
-                        continue  # yapısal olarak JWT değil → FP, raporlama
-                    _evidence["jwt_claims"] = _claims
-                    # Süresi dolmuş token canlı bir sır değil → Low
-                    if _claims.get("expired"):
-                        _sev = "Low"
-                        _evidence["note"] = "JWT süresi dolmuş (exp geçmiş) — canlı sır değil"
-                    else:
-                        # Client bundle'da doğrulanmamış JWT: çoğu public/anon token.
-                        # Scanner High'da kalsın, CVSS Critical'a şişirmesin.
-                        _sev = "High"
-                        _evidence["note"] = (
-                            "Client-side JS bundle'ında JWT — public/anon token olabilir; "
-                            "claim'lere göre doğrulayın (alg/role/exp)."
-                        )
-                    _locked = True
                 findings.append({
                     "type": secret_finding_type(secret_type),
                     "severity": _sev,

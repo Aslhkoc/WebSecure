@@ -422,7 +422,77 @@ _NON_FINDING_BUCKETS: frozenset = frozenset({
     # rapordaki dedike "HTTP Probe Sonuçları" tablosunda gösterilir; bulgu/severity
     # sayısına KATILMAMALI (gerçek httpx bulguları zaten 'meta'ya yazılıyor).
     "httpx", "http_probe",
+    # Tarama TEŞHİSİ (faz zaman aşımı / watchdog hatası / atlanan istek) — bulgu
+    # değil; raporda "Tamamlanamayan Fazlar" ve "Engelleme" tablolarında gösterilir.
+    "errors", "phase_error", "http_skipped", "block_summary",
 })
+
+
+_DIAGNOSTIC_TYPES: frozenset = frozenset({"phase_timeout", "phase_error"})
+# Açıklama metninin aranacağı alanlar (tarayıcılar farklı adlar kullanıyor).
+_DESCRIPTION_KEYS = ("description", "detail", "details", "message", "reason", "note",
+                     "verification_note")
+
+
+def finding_title(it: Dict[str, Any]) -> str:
+    """Bulgunun görünen başlığı: type → vuln_type → name → title → message."""
+    for k in ("type", "vuln_type", "name", "title"):
+        v = it.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    msg = it.get("message")
+    if isinstance(msg, str) and msg.strip():
+        return msg.strip()[:100]
+    return "Bulgu"
+
+
+def finding_description(it: Dict[str, Any]) -> str:
+    """Bulgunun açıklama metni. Tarayıcıların çoğu ``detail``/``message`` yazar;
+    yalnız ``description`` okumak raporda boş "Açıklama: —" üretiyordu."""
+    for k in _DESCRIPTION_KEYS:
+        v = it.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def is_reportable_finding(bucket: str, it: Dict[str, Any]) -> bool:
+    """Kayıt rapordaki bulgu listesine (``final``) girmeli mi?
+
+    Girmez: keşif/özet/meta ve teşhis kovaları, faz zaman aşımı kayıtları, nmap'in
+    tipsiz port satırları (Açık Portlar tablosunda gösterilir) ve hiçbir kimlik
+    alanı olmayan durum kayıtları ({stage, error})."""
+    if not isinstance(it, dict):
+        return False
+    if not _is_finding_bucket(bucket):
+        return False
+    if str(it.get("type") or "") in _DIAGNOSTIC_TYPES:
+        return False
+    if not (it.get("type") or it.get("vuln_type")) and it.get("port") and it.get("state"):
+        return False
+    return any(it.get(k) for k in ("type", "vuln_type", "title", "message", "severity", "name", "vuln"))
+
+
+def coerce_meta(raw: Any, **base: Any) -> Dict[str, Any]:
+    """``meta`` kovasını (add_result("meta", …) kayıt listesi ya da sözlük) tek sözlüğe
+    indirger: aşama kayıtları (``stage`` taşıyanlar) ``stages`` listesinde korunur,
+    diğer skaler alanlar birleştirilir, ``base`` alanları üstüne yazılır."""
+    out: Dict[str, Any] = {}
+    stages: List[Dict[str, Any]] = []
+    records = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        prev = rec.get("stages")
+        if isinstance(prev, list):
+            stages.extend(x for x in prev if isinstance(x, dict))
+        if rec.get("stage"):
+            stages.append(dict(rec))
+            continue
+        out.update({k: v for k, v in rec.items() if k != "stages"})
+    out.update({k: v for k, v in base.items() if v is not None})
+    out["stages"] = stages
+    return out
 
 
 def _is_finding_bucket(name: str) -> bool:

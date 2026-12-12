@@ -17,6 +17,9 @@ from websecure.core.reporting._findings import (
     _coerce_final,
     _dedupe_findings,
     _norm_sev_en,
+    coerce_meta,
+    finding_description,
+    finding_title,
     summarize_by_severity,
 )
 
@@ -453,36 +456,69 @@ def _e_autofill(items: list[Dict[str, Any]]) -> list[Dict[str, Any]]:
 
 
 def _e_table_engelleme(results: Dict[str, Any]) -> str:
-    rl = results.get("rate_limit_obs") or []
-    abe = results.get("anti_block_event") or []
-    http_skipped = results.get("http_skipped") or []
+    """WAF/rate-limit engel özeti + tekil engel olayları.
+
+    Sütunlar her satır türünde aynı anlamı taşır (eskiden http_skipped satırında
+    neden 'URL' sütununa, URL 'Kod' sütununa kayıyordu)."""
+    lines: list[str] = []
+    blk = results.get("block_summary")
+    if isinstance(blk, dict) and blk:
+        reqs = int(blk.get("requests") or 0)
+        bans = int(blk.get("bans") or 0)
+        rot = int(blk.get("rotations") or 0)
+        ratio = f" (%{bans * 100 // reqs})" if reqs else ""
+        lines += ["| Metrik | Değer |", "|-|-|",
+                  f"| Toplam istek | {reqs} |",
+                  f"| WAF/rate-limit engeli (403/429/503) | {bans}{ratio} |",
+                  f"| Tor IP rotasyonu | {rot} |", ""]
+        if bans and not rot:
+            lines += ["_Engel alındı ama çıkış IP'si hiç değişmedi — Tor kontrol portu "
+                      "(proxy.tor_control) erişilebilir değildi._", ""]
     rows = []
-    for r in rl:
-        rows.append(["rate_limit", str(r.get("url") or ""), str(r.get("status") or ""),
-                     str(r.get("retry_after") or r.get("window") or "")])
-    for a in abe:
-        rows.append(["anti_block", str(a.get("kind") or a.get("reason") or ""), str(a.get("url") or ""),
-                     str(a.get("action") or "")])
-    for s in http_skipped:
-        rows.append(["http_skipped", str(s.get("reason") or ""), str(s.get("url") or ""), "-"])
-    if not rows:
-        return "_Engelleme olayına rastlanmadı._"
-    lines = ["| Tür | URL/Detay | Kod | Aksiyon/Zaman |", "|-|-|-|-|"]
-    for t, u, k, ra in rows[:200]:
-        lines.append(f"| {t} | {u} | {k} | {ra} |")
-    return "\n".join(lines)
+    for r in results.get("rate_limit_obs") or []:
+        if isinstance(r, dict):
+            rows.append(["rate_limit", "", str(r.get("url") or ""), str(r.get("status") or ""),
+                         str(r.get("retry_after") or r.get("window") or "")])
+    for ev in results.get("anti_block_event") or []:
+        if isinstance(ev, dict):
+            rows.append(["anti_block", str(ev.get("kind") or ev.get("reason") or ""),
+                         str(ev.get("url") or ""), str(ev.get("status") or ""),
+                         str(ev.get("action") or "")])
+    for sk in results.get("http_skipped") or []:
+        if isinstance(sk, dict):
+            rows.append(["http_skipped", str(sk.get("reason") or ""), str(sk.get("url") or ""),
+                         str(sk.get("status") or ""), str(sk.get("error") or "-")[:80]])
+    if rows:
+        lines += ["| Tür | Neden | URL | Kod | Aksiyon / Hata |", "|-|-|-|-|-|"]
+        lines += [f"| {t} | {why} | {u} | {k} | {act} |" for t, why, u, k, act in rows[:200]]
+    return "\n".join(lines).rstrip() if lines else "_Engelleme olayına rastlanmadı._"
 
 
 def _e_table_input_coverage(results: Dict[str, Any]) -> str:
+    """Keşfedilen saldırı yüzeyi. ``crawl_summary`` yalnız klasik crawler yolunda
+    yazılıyor; yoksa (SPA/tarayıcı keşfi) gerçek kovalardan sayılır — eskiden
+    46 endpoint/12 form keşfedilmişken tablo hep 0 gösteriyordu."""
     pub = results.get("public_surface") or []
-    crawl = results.get("crawl_summary") or {}
-    endpoints = int(crawl.get("endpoints") or 0)
-    forms = int(crawl.get("forms") or 0)
-    inputs = int(crawl.get("inputs") or 0)
+    _crawl_raw = results.get("crawl_summary")
+    crawl: Dict[str, Any] = _crawl_raw if isinstance(_crawl_raw, dict) else {}
+    _cov_raw = results.get("coverage_summary")
+    if isinstance(_cov_raw, list) and _cov_raw and isinstance(_cov_raw[-1], dict):
+        _cov_raw = _cov_raw[-1]
+    cov: Dict[str, Any] = _cov_raw if isinstance(_cov_raw, dict) else {}
+    eps = results.get("endpoints")
+    endpoints = int(crawl.get("endpoints") or cov.get("total_unique_endpoints")
+                    or (len(eps) if isinstance(eps, list) else 0))
+    pages = [p for p in (results.get("forms_meta") or []) if isinstance(p, dict)]
+    forms = [f for p in pages for f in (p.get("forms") or []) if isinstance(f, dict)]
+    n_forms = int(crawl.get("forms") or len(forms))
+    n_inputs = int(crawl.get("inputs") or sum(len(f.get("inputs") or []) for f in forms))
+    params = results.get("discovered_params")
     lines = ["| Alan | Değer |", "|-|-|"]
     lines.append(f"| Keşfedilen endpoint | {endpoints} |")
-    lines.append(f"| Form sayısı | {forms} |")
-    lines.append(f"| Input alanı | {inputs} |")
+    lines.append(f"| Form sayısı | {n_forms} |")
+    lines.append(f"| Input alanı | {n_inputs} |")
+    if isinstance(params, list) and params:
+        lines.append(f"| Keşfedilen parametre | {len(params)} |")
     lines.append(f"| Public Surface kayıtları | {len(pub)} |")
     return "\n".join(lines)
 
@@ -611,6 +647,35 @@ def _e_table_ports(results: Dict) -> str:
     return "\n".join(header_lines)
 
 
+_SECURITY_HEADERS = (
+    "Strict-Transport-Security", "Content-Security-Policy", "X-Frame-Options",
+    "X-Content-Type-Options", "Referrer-Policy", "Permissions-Policy",
+)
+
+
+def _is_2xx(status: Any) -> bool:
+    try:
+        return 200 <= int(status) < 300
+    except (TypeError, ValueError):
+        return False
+
+
+def _security_header_matrix(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """security_headers kovası ham yanıt başlıklarını ({ad: değer}) taşır; tablo
+    {ad: {status, note}} bekliyordu → başlık satırı basılıp tablo boş kalıyordu."""
+    raw = rec.get("headers")
+    if not isinstance(raw, dict) or not raw or any(isinstance(v, dict) for v in raw.values()):
+        return rec
+    present = {str(k).lower(): str(v) for k, v in raw.items()}
+    matrix = {}
+    for h in _SECURITY_HEADERS:
+        val = present.get(h.lower())
+        matrix[h] = ({"status": "Var", "note": val[:80]} if val is not None
+                     else {"status": "Eksik", "note": ""})
+    note = f"{rec.get('url') or ''} (HTTP {rec.get('status')})" if rec.get("status") else ""
+    return {"matrix": matrix, "source": note}
+
+
 def _e_table_tls_headers(results: Dict[str, Any]) -> str:
     # tls_summary (yapılandırılmış özet) veya tls bucket'ından normalize et
     tls_raw = results.get("tls_summary") or results.get("tls") or []
@@ -647,10 +712,19 @@ def _e_table_tls_headers(results: Dict[str, Any]) -> str:
     # headers bucket'ından da dene
     if not hdr:
         hdr_raw = results.get("headers") or results.get("security_headers") or {}
-        if isinstance(hdr_raw, list) and hdr_raw:
-            hdr_raw = hdr_raw[0] if isinstance(hdr_raw[0], dict) else {}
+        if isinstance(hdr_raw, list):
+            recs = [r for r in hdr_raw if isinstance(r, dict)]
+            # Başlık özeti gerçek bir sayfadan (2xx) alınmalı; WAF engel/hata sayfası
+            # sitenin başlıklarını temsil etmez (circlecoffee: 403 sayfası → hepsi "Eksik").
+            hdr_raw = next((r for r in recs if _is_2xx(r.get("status"))), None)
+            if hdr_raw is None and recs:
+                bad = recs[0]
+                lines_note = (f"_Güvenlik başlığı özeti yalnız engel/hata yanıtından alınabildi "
+                              f"({bad.get('url') or ''}, HTTP {bad.get('status')}) — sitenin "
+                              f"gerçek başlıklarını temsil etmez; başlık bulgularına bakın._")
+                hdr_raw = {"_note": lines_note}
         if isinstance(hdr_raw, dict):
-            hdr = hdr_raw
+            hdr = _security_header_matrix(hdr_raw)
 
     lines = []
     if tls:
@@ -667,13 +741,17 @@ def _e_table_tls_headers(results: Dict[str, Any]) -> str:
                 f"`{t.get('cn') or '—'}` | {t.get('status') or '—'} | {issues} |"
             )
         lines.append("")
-    if hdr:
+    if isinstance(hdr, dict) and hdr.get("_note"):
+        lines.append(str(hdr["_note"]))
+        lines.append("")
+    elif hdr:
         matrix = hdr.get("matrix") or hdr.get("headers") or {}
         if not matrix and isinstance(hdr, dict):
             # Bazı formatlarda doğrudan {header: {status,note}} gelir
             matrix = {k: v for k, v in hdr.items() if isinstance(v, dict)}
         if matrix:
-            lines.append("**Security Headers Özeti**")
+            lines.append("**Security Headers Özeti**"
+                         + (f" — {hdr['source']}" if hdr.get("source") else ""))
             lines.append("")
             lines.append("| Başlık | Durum | Not |")
             lines.append("|-|-|-|")
@@ -757,6 +835,66 @@ def _e_glossary() -> str:
     )
 
 
+def _section(title: str, body: Any) -> list[str]:
+    """Boş bölüm basılmaz (eskiden her bulguda 5 adet "**Başlık** —" satırı vardı)."""
+    text = str(body or "").strip()
+    return [f"**{title}**", text, ""] if text and text != "—" else []
+
+
+def _excerpt(val: Any, limit: int = 1200) -> str:
+    if isinstance(val, (dict, list)):
+        val = json.dumps(val, ensure_ascii=False, default=str)
+    text = str(val or "").strip()
+    return text[:limit] + ("\n…" if len(text) > limit else "")
+
+
+def _render_finding_detail(idx: int, it: Dict[str, Any]) -> list[str]:
+    sev = _norm_sev_en(it.get("severity"))
+    out = [f"### {idx}. {finding_title(it)} — {sev}"]
+    out += _section("Açıklama", finding_description(it))
+    out += _section("Etki", it.get("impact"))
+    out += _section("Kök Neden", it.get("root_cause"))
+    loc = [f"- URL: {it.get('url')}"] if it.get("url") else []
+    param = it.get("parameter") or it.get("param")
+    if param:
+        loc.append(f"- Parametre: `{param}`")
+    if it.get("source") or it.get("tool"):
+        loc.append(f"- Araç: {it.get('source') or it.get('tool')}")
+    out += _section("Konum", "\n".join(loc))
+    out += _section("Nasıl Tespit Edildi", it.get("how_detected"))
+    out += _section("Nasıl Doğrulandı", _verification_lines(it) or it.get("how_verified"))
+    ps = it.get("payload_sample") or ""
+    if ps:
+        out += ["**Kullanılan Payload/Komut**", "", "```", str(ps), "```", ""]
+    req = it.get("request") or it.get("raw_request")
+    resp = it.get("response") or it.get("raw_response")
+    if req or resp:
+        out.append("**Kanıt (istek / yanıt)**")
+        out.append("")
+        out.append("```http")
+        if req:
+            out.append(_excerpt(req))
+        if req and resp:
+            out.append("")
+            out.append("--- yanıt ---")
+        if resp:
+            out.append(_excerpt(resp))
+        out.append("```")
+        out.append("")
+    steps = [s for s in (it.get("repro_steps") or []) if isinstance(s, str)]
+    _av_poc = (it.get("active_verification") or {}).get("poc") if isinstance(
+        it.get("active_verification"), dict) else ""
+    if steps or _av_poc:
+        out.append("**Yeniden Üretim Adımları**")
+        out += [f"- {s}" for s in steps]
+        if _av_poc:
+            out += ["- Doğrulanmış yeniden üretme komutu:", "```bash", str(_av_poc), "```"]
+        out.append("")
+    out += _section("Düzeltme Önerisi", it.get("remediation"))
+    out += _section("POC Artefaktları (dosya yolu)", it.get("poc_path") or it.get("artifact_path"))
+    return out
+
+
 def render_e_phase_markdown_report(results: Dict) -> str:
     # Güvence: results dict değilse boş dict kabul et
     res = results if isinstance(results, dict) else {}
@@ -777,15 +915,13 @@ def render_e_phase_markdown_report(results: Dict) -> str:
     target = (meta.get("target") if isinstance(meta, dict) else "") or ""
     when = _now_iso()
     sev_counts = summarize_by_severity({"final": items})
-    total = sum(sev_counts.values())
-    risk_brief = []
-    if sev_counts.get("Critical", 0):
-        risk_brief.append(f"{sev_counts['Critical']} critical")
-    if sev_counts.get("High", 0):
-        risk_brief.append(f"{sev_counts['High']} high")
-    if not risk_brief:
-        risk_brief.append("no critical/high findings")
-    risk_sentence = ", ".join(risk_brief)
+    # Canlı panelle aynı tanım: "açık" = Low ve üstü; Info kayıtları ayrıca sayılır
+    # (eskiden 136 "bulgu" yazıyordu, panel 45 açık gösteriyordu).
+    n_info = sev_counts.get("Informational", 0)
+    n_vuln = sum(sev_counts.values()) - n_info
+    risk_brief = [f"{sev_counts[k]} {k.lower()}" for k in ("Critical", "High", "Medium", "Low")
+                  if sev_counts.get(k, 0)]
+    risk_sentence = ", ".join(risk_brief) if risk_brief else "kritik/yüksek açık yok"
 
     lines: list[str] = []
     lines.append(f"# WebSecure Raporu — {target}")
@@ -793,8 +929,10 @@ def render_e_phase_markdown_report(results: Dict) -> str:
     lines.append(f"_Tarih:_ {when}")
     lines.append("")
     lines.append("## Özet (Yönetici)")
-    lines.append(
-        f"{total} bulgu tespit edildi; {risk_sentence}. İş etkisi: müşteri verisi, kimlik doğrulama ve hizmet sürekliliği risk altında olabilir; acil öncelik kritik/yüksek bulguların giderilmesidir.")
+    _impact = (" İş etkisi: müşteri verisi, kimlik doğrulama ve hizmet sürekliliği risk altında "
+               "olabilir; acil öncelik kritik/yüksek bulguların giderilmesidir."
+               if sev_counts.get("Critical") or sev_counts.get("High") else "")
+    lines.append(f"{n_vuln} açık bulgu (Low ve üstü): {risk_sentence}; ayrıca {n_info} bilgi kaydı.{_impact}")
     lines.append("")
 
     # ===== Grafikler =====
@@ -810,9 +948,10 @@ def render_e_phase_markdown_report(results: Dict) -> str:
 
         lines.append("### Grafikler")
         lines.append('<div class="chart-row">')
-        lines.append(_img(kinds.get("risk")))
-        lines.append(_img(kinds.get("success")))
-        lines.append(_img(kinds.get("tried")))  # denenen saldırılar
+        # Üretilen her grafik (risk önce). Eskiden yalnız risk/success/tried türleri
+        # aranıyordu; üretilen 'failed' grafiği rapora hiç girmiyordu.
+        for _kind in sorted(kinds, key=lambda k: (k != "risk", k)):
+            lines.append(_img(kinds[_kind]))
         lines.append("</div>")
         lines.append("")
 
@@ -836,55 +975,17 @@ def render_e_phase_markdown_report(results: Dict) -> str:
     lines.append("### Dizin & Dosya Keşfi (FFUF / Feroxbuster)")
     lines.append(_e_table_discovery(results))
     lines.append("")
+    _skipped = _render_skipped_summary(results)
+    if _skipped:
+        lines.append(_skipped)
+        lines.append("")
 
     # ===== Teknik Detay (Her bulgu) =====
     lines.append("## Teknik Detay")
     rank_order = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1, "Info": 0}
     items_sorted = sorted(items, key=lambda i: -rank_order.get(normalize_severity(i.get("severity")), 0))
     for idx, it in enumerate(items_sorted, 1):
-        sev = _norm_sev_en(it.get("severity"))
-        lines.append(f"### {idx}. {it.get('type') or 'GEN'} — {sev}")
-        lines.append("**Açıklama**")
-        lines.append(str(it.get("description") or it.get("reason") or "—"))
-        lines.append("")
-        lines.append("**Etki**")
-        lines.append(str(it.get("impact") or "—"))
-        lines.append("")
-        lines.append("**Kök Neden**")
-        lines.append(str(it.get("root_cause") or "—"))
-        lines.append("")
-        lines.append("**Nasıl Tespit Edildi**")
-        lines.append(str(it.get("how_detected") or "—"))
-        lines.append("")
-        lines.append("**Nasıl Doğrulandı**")
-        lines.append(_verification_lines(it) or str(it.get("how_verified") or "—"))
-        lines.append("")
-        lines.append("**Kullanılan Payload/Komut**")
-        lines.append("")
-        ps = it.get("payload_sample") or ""
-        lines.append("```")
-        lines.append(str(ps))
-        lines.append("```")
-        lines.append("")
-        lines.append("**Yeniden Üretim Adımları**")
-        for s in (it.get("repro_steps") or []):
-            if isinstance(s, str):
-                lines.append(f"- {s}")
-        _av_poc = (it.get("active_verification") or {}).get("poc") if isinstance(
-            it.get("active_verification"), dict) else ""
-        if _av_poc:
-            lines.append("- Doğrulanmış yeniden üretme komutu:")
-            lines.append("```bash")
-            lines.append(str(_av_poc))
-            lines.append("```")
-        lines.append("")
-        lines.append("**Düzeltme Önerisi**")
-        lines.append(str(it.get("remediation") or "—"))
-        lines.append("")
-        lines.append("**POC Artefaktları (dosya yolu)**")
-        p = it.get("poc_path") or it.get("artifact_path") or ""
-        lines.append(str(p or "—"))
-        lines.append("")
+        lines.extend(_render_finding_detail(idx, it))
 
     # ===== Sözlük =====
     lines.append(_e_glossary())
@@ -895,15 +996,37 @@ def render_e_phase_markdown_report(results: Dict) -> str:
 # --- Phase logging helpers (no try/except) ---
 
 
-def _render_skipped_summary(items: list[dict]) -> str:
-    skipped = [i for i in items if str(i.get("status","")).startswith("skipped:")]
-    if not skipped:
+def _render_skipped_summary(results: Dict[str, Any]) -> str:
+    """Tamamlanamayan / atlanan fazlar: watchdog zaman aşımı, faz hatası ve aşama
+    atlama nedenleri. Eskiden bu fonksiyon hiçbir yerden çağrılmıyordu ve meta
+    ezildiği için atlanan aşamalar rapora hiç ulaşmıyordu."""
+    rows: list[tuple[str, str, str]] = []
+    for e in results.get("errors") or []:
+        if isinstance(e, dict) and e.get("type") == "phase_timeout":
+            rows.append((str(e.get("phase") or "?"), "süre doldu",
+                         f"{e.get('timeout_secs')} sn sonra watchdog tarafından kesildi"))
+    for e in results.get("phase_error") or []:
+        if isinstance(e, dict):
+            _m_raw = e.get("meta")
+            m: Dict[str, Any] = _m_raw if isinstance(_m_raw, dict) else {}
+            rows.append((str(m.get("phase") or e.get("target") or "?"),
+                         str(m.get("exc_type") or "hata"), str(e.get("message") or "")[:160]))
+    meta = results.get("meta")
+    stages = coerce_meta(meta).get("stages", []) if meta is not None else []
+    for st in stages:
+        status = str(st.get("status") or "")
+        sev = str(st.get("severity") or "").lower()
+        why = st.get("reason") or st.get("error") or st.get("message") or ""
+        if (status and status != "ok") or st.get("error") or sev == "warning":
+            rows.append((str(st.get("stage")), status or sev or "uyarı", str(why)[:160]))
+    if not rows:
         return ""
-    by_reason: dict[str,int] = {}
-    for it in skipped:
-        r = str(it.get("status"))
-        by_reason[r] = by_reason.get(r, 0) + 1
-    lines = ["\n### Skipped / Atlanan Görevler"]
-    for r, n in sorted(by_reason.items(), key=lambda kv: kv[0]):
-        lines.append(f"- {r}: {n}")
+    lines = ["### Tamamlanamayan / Atlanan Fazlar",
+             "_Bu fazların sonuçları eksik ya da hiç yok; ilgili açık türleri test edilmemiş olabilir._",
+             "", "| Faz | Durum | Ayrıntı |", "|-|-|-|"]
+    seen = set()
+    for row in rows:
+        if row not in seen:
+            seen.add(row)
+            lines.append("| {} | {} | {} |".format(*(c.replace("|", "/") for c in row)))
     return "\n".join(lines)

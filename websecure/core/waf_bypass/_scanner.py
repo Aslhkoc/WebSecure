@@ -212,11 +212,12 @@ class WAFBypassScanner:
                 )
 
             else:
-                # WAF detected but not bypassed — Medium
+                # WAF tespit edildi, bypass yok → bu bir KORUMA, açık değil: Info.
+                # (Eskiden Medium: circlecoffee raporunda "WAF Detected — medium".)
                 finding = {
                     "type": "WAF Detected",
                     "url": target,
-                    "severity": "Medium",
+                    "severity": "Info",
                     "detail": (
                         f"WAF ({waf_vendor}) detected and successfully blocking payloads. "
                         f"No bypass found with current mutation library."
@@ -242,7 +243,7 @@ class WAFBypassScanner:
             finding = {
                 "type": "WAF Detected",
                 "url": target,
-                "severity": "Medium",
+                "severity": "Info",
                 "detail": (
                     f"WAF ({_v}) is blocking even the plain baseline request "
                     f"(HTTP {baseline_status}). Target sits behind an actively "
@@ -286,7 +287,7 @@ class WAFBypassScanner:
             finding = {
                 "type": "WAF Detected",
                 "url": target,
-                "severity": "Low",
+                "severity": "Info",
                 "detail": (
                     f"WAF ({_v}) present per prior detection / behavioral blocking. "
                     f"Vendor fingerprint inconclusive in this phase (likely masked "

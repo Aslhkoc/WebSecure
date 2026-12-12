@@ -953,6 +953,32 @@ def run_ffuf_scan(ctx) -> None:
         _logger.debug("FFUF temp wordlists deleted.")
 
 
+_UNIFORM_MIN_HITS = 20        # bu kadar AYNI yanıt + çoğunluk → gerçek yol değil
+_UNIFORM_MIN_SHARE = 0.6
+
+
+def _drop_uniform_responses(findings: list, tool: str) -> list:
+    """Sonuçların çoğunluğunu oluşturan tek tip (durum + boyut) yanıtı ele.
+
+    Gerçek içerik keşfinde onlarca yolun bayt-bayt aynı yanıtı dönmesi catch-all ya
+    da WAF ban sayfasıdır. Taban çizgisi (SoftNotFoundBaseline) tarama BAŞINDA
+    ölçülür; ban ffuf koşarken başlarsa ya da taban isteği başarısız olursa yakalanmaz
+    (circlecoffee: 1968 × 403/25213 "keşfedilen yol"). Ağ gerektirmez."""
+    groups: dict = {}
+    for f in findings:
+        if isinstance(f, dict) and f.get("status") is not None and f.get("length") is not None:
+            groups.setdefault((f.get("status"), f.get("length")), []).append(f)
+    if not groups:
+        return findings
+    key, hits = max(groups.items(), key=lambda kv: len(kv[1]))
+    if len(hits) < _UNIFORM_MIN_HITS or len(hits) < _UNIFORM_MIN_SHARE * len(findings):
+        return findings
+    _logger.info("[%s] %d/%d isabet aynı yanıt (HTTP %s, %s bayt) — catch-all/WAF sayfası, elendi",
+                 tool, len(hits), len(findings), key[0], key[1])
+    drop = {id(f) for f in hits}
+    return [f for f in findings if id(f) not in drop]
+
+
 def _drop_soft_not_found(ctx, url: str, findings: list, tool: str) -> list:
     """ffuf/feroxbuster isabetlerinden kök veya DİZİN catch-all "yok" yanıtına eşit
     olanları (aynı durum, tolerans içinde aynı boyut) eler.
@@ -960,6 +986,7 @@ def _drop_soft_not_found(ctx, url: str, findings: list, tool: str) -> list:
     O7b tur-2: juice /api/* ve /rest/* için yola göre boyutu değişen 500 "Unexpected
     path" sayfası döndürür → sabit -fs onu kaçırıyor, ~400 sahte uç enjeksiyon
     fazlarını süre tavanına itiyordu. Dizin örneği SoftNotFoundBaseline'da önbellekli."""
+    findings = _drop_uniform_responses(findings, tool)
     session = getattr(ctx, "session", None)
     if session is None or not findings:
         return findings

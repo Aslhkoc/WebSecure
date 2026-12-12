@@ -231,6 +231,9 @@ _REMEDIATION: Dict[str, str] = {
     "xxe": "Disable external entity processing in XML parsers. Use JSON where possible. Validate XML schemas strictly.",
     "idor": "Enforce object-level authorization checks on every resource access. Use indirect references (UUIDs) instead of sequential IDs.",
     "csrf": "Implement CSRF tokens on all state-changing requests. Use SameSite=Strict cookies. Validate Origin/Referer headers.",
+    # "Hardcoded Secret: JWT Token" önce burada eşleşmeli — yoksa "jwt" anahtarına
+    # düşüp alakasız "alg:none" tavsiyesi alıyordu (sızan anahtar ≠ zayıf doğrulama).
+    "hardcoded secret": "Remove the secret from client-side code and repository history, rotate/revoke the exposed credential immediately, and load secrets server-side from a vault or environment. Public-by-design keys (e.g. BaaS anon keys) must be backed by strict server-side rules (RLS).",
     "jwt": "Never use the 'none' algorithm. Validate the algorithm on the server side. Use strong secrets (>=256 bits) or RS256.",
     "request smuggling": "Normalize HTTP requests at the load balancer. Configure consistent timeout settings. Prefer HTTP/2 end-to-end.",
     "file upload": "Validate file type server-side using magic bytes. Store uploads outside webroot. Randomize filenames and serve via CDN.",
@@ -382,15 +385,23 @@ class CVSSScorer:
         # 'Scanning 0 forms...' durum mesajı raporda 2× sahte High). Aynı kapı burada.
         _has_locus = any(finding.get(k) for k in (
             "url", "target", "endpoint", "matched_at", "matched-at"))
-        if _is_known_type(finding_type):
+        _cvss_applies = _is_known_type(finding_type)
+        if _cvss_applies:
             _would_inflate = _SEV_RANK.get(severity_label, 0) > _SEV_RANK.get(_scanner_sev, 0)
             if _scanner_sev and _would_inflate and (_locked or not _has_locus):
                 # CVSS yükseltecekti ama bulgu (a) işaretli-zayıf VEYA (b) locus'suz
                 # → tarayıcının değerini koru (yükseltme).
                 result["severity"] = _scanner_sev
+                _cvss_applies = False
             else:
                 result["severity"] = severity_label
-        elif not result.get("severity"):
+        if not _cvss_applies:
+            # Skor bu bulgunun değil türün en kötü vakasının (ya da generic 6.1/6.5)
+            # skoru olurdu → raporlanan önem derecesiyle çelişir ("Info, CVSS 6.5").
+            # Skor yoksa tüketiciler severity'den türetilen `cvss`e düşer.
+            result["cvss_score"] = None
+            result["cvss_vector"] = ""
+        if not _is_known_type(finding_type) and not result.get("severity"):
             # FALSE-POSITIVE FIX (2026-06-22): BİLİNMEYEN tip + severity YOK → Info.
             # Eski kod _lookup_vector("") fallback'ini (6.1 = Medium) uyguluyordu →
             # findings akışına sızan TİP'siz DURUM mesajları ("Tespit edilen
