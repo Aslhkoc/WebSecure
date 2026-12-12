@@ -121,8 +121,14 @@ def verify_and_score(findings: List[Dict], oast_events: List[Dict],
     def _sort_key(f: Dict):
         # severity is now CVSS-authoritative (Madde 2); cvss_severity is gone.
         sev = f.get("severity") or "Info"
-        score = f.get("cvss_score", 0.0)
-        return (_SEVERITY_ORDER.get(sev, 4), -float(score))
+        # cvss_score anahtarı VAR ama None olabilir (skorlama istisnayla atlandıysa):
+        # .get varsayılanı yalnız anahtar YOKKEN döner, None'da değil → -float(None)
+        # tüm rapor sıralamasını çökertiyordu (canlı tarama rc=1).
+        try:
+            score = float(f.get("cvss_score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        return (_SEVERITY_ORDER.get(sev, 4), -score)
 
     unique.sort(key=_sort_key)
     return unique
