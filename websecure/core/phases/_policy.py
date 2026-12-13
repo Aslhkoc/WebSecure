@@ -169,12 +169,20 @@ _STEALTH_OFFENSIVE_WATCHDOG_FLOOR = 1800
 # Sınıflandırılmamış HER etkin faz güvenli varsayılan olarak Aşama 2'ye düşer
 # (catch-all) → hiçbir faz sessizce atlanmaz.
 
+# Ön aşama — arka plan şeridi BAŞLAMADAN koşan sessiz keşif. Gerçek tarayıcı
+# (Playwright) SOCKS kimliği veremediği için Tor'da Python araçlarıyla AYNI çıkış
+# devresini paylaşır; ffuf/feroxbuster/nuclei/sqlmap aynı anda başlarsa her yeni
+# çıkış IP'si saniyeler içinde WAF'a yasaklanır ve tarayıcı yalnız engel sayfası
+# görür → SPA formları ve sitenin arka ucu (Supabase vb.) hiç keşfedilmez
+# (circlecoffee 2026-12-13: 3 yeniden denemede de 403). Kapsam değişmez, yalnız sıra.
+_STAGE_PRE_BACKGROUND: List[str] = ["browser_crawler"]
+
 # Aşama 0 — WAF tespiti (hızlı, profili kurar; offensive payload seçimini etkiler)
 _STAGE_WAF: List[str] = ["waf_detect"]
 
 # Aşama 1 — keşif/crawl: offensive'in tükettiği endpoint + forms_meta yüzeyini üretir
 _STAGE_DISCOVERY: List[str] = [
-    "katana", "browser_crawler", "discovery", "http_crawler_orchestrator",
+    "katana", "discovery", "http_crawler_orchestrator",
     "js_analysis", "httpx_probe", "fuzz_param_discovery",
 ]
 
@@ -199,7 +207,8 @@ _FINALIZER_PHASES: List[str] = [
 
 # Aşama 2 (saldırı) = bu sınıflara girmeyen TÜM etkin fazlar (catch-all).
 _NON_OFFENSIVE_PHASES: set = (
-    set(_STAGE_WAF) | set(_STAGE_DISCOVERY) | set(_BACKGROUND_PHASES) | set(_FINALIZER_PHASES)
+    set(_STAGE_PRE_BACKGROUND) | set(_STAGE_WAF) | set(_STAGE_DISCOVERY)
+    | set(_BACKGROUND_PHASES) | set(_FINALIZER_PHASES)
 )
 
 # Aşama-içi ve background havuz genişlikleri (gerçek istek throttle'ı AIMD gate'tir;

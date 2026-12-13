@@ -32,6 +32,7 @@ from websecure.core.phases._policy import (
     _PHASE_PRIORITY,
     _STAGE_DISCOVERY,
     _STAGE_MAX_WORKERS,
+    _STAGE_PRE_BACKGROUND,
     _STAGE_WAF,
     _prioritize_offensive_targets,
     _safe,
@@ -863,6 +864,11 @@ def run_plan_if_needed(ctx: Any):
                     fut.result()
                 except Exception as exc:
                     _logger.error("[phases] Stage phase error (id=%s): %s", futs[fut], exc)
+
+    # Ön aşama: gerçek tarayıcı keşfi, gürültülü arka plan şeridi hedefi (ve Tor'da
+    # ortak çıkış IP'sini) WAF'a yasaklatmadan ÖNCE koşar.
+    if not _deadline_or_cancel():
+        _run_stage(_enabled(_STAGE_PRE_BACKGROUND), "Ön aşama — tarayıcı keşfi")
 
     # --- Background lane: independent slow work, started up front (overlaps all stages) ---
     _bg_items = _enabled(_BACKGROUND_PHASES)
