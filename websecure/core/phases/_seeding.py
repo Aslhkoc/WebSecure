@@ -519,13 +519,20 @@ def _ep_signature(u: str) -> tuple:
     return (pr.netloc, segs, names)
 
 
-def _prioritize_urls(urls: List[str]) -> List[str]:
+def _prioritize_urls(urls: List[str], *, keep_media_proxy: bool = False) -> List[str]:
     """
     Sorts URLs by 'interest' level for offensive scanning.
     High Priority: Login, Admin, Payment, Parameters
     Low Priority: Deep nesting, Static-looking, Logout
+
+    Enjeksiyon fazlarının ortak sıralayıcısıdır: çerçeve görüntü proxy'leri
+    (/_next/image?url= …) varsayılan olarak elenir — yükler uygulamaya ulaşmaz.
+    SSRF/OOB yolu ``keep_media_proxy=True`` ile korur.
     """
     if not urls: return []
+    if not keep_media_proxy:
+        from websecure.core.utils.net import is_framework_media_proxy
+        urls = [u for u in urls if not (isinstance(u, str) and is_framework_media_proxy(u))]
 
     def _score(u: str) -> int:
         s = 0
@@ -585,7 +592,8 @@ def _is_root_query_url(u: str) -> bool:
     return bool(_p.query) and (_p.path or "/") in ("", "/")
 
 
-def _param_targets(ctx, limit: int = 40, max_root: int = 8) -> List[str]:
+def _param_targets(ctx, limit: int = 40, max_root: int = 8, *,
+                   keep_media_proxy: bool = False) -> List[str]:
     """Ağır enjeksiyon fazları (sqli/lfi) için parametreli hedef listesi.
 
     Öncelik sırası deterministiktir (_prioritize_urls): keşfedilmiş GERÇEK
@@ -594,7 +602,7 @@ def _param_targets(ctx, limit: int = 40, max_root: int = 8) -> List[str]:
     doldurup URL başına ~20-30sn'lik taramalarla faz watchdog'unu aşıyordu."""
     out: List[str] = []
     n_root = 0
-    for u in _prioritize_urls(_ctx_endpoints(ctx)):
+    for u in _prioritize_urls(_ctx_endpoints(ctx), keep_media_proxy=keep_media_proxy):
         if "?" not in u:
             continue
         if _is_root_query_url(u):

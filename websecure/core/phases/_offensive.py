@@ -80,7 +80,8 @@ def _runner_oast_active(ctx) -> None:
 
     session = getattr(ctx, "session", None)
     auth_ctx = getattr(ctx, "auth_ctx", None) or getattr(ctx, "auth", None)
-    endpoints = _param_targets(ctx) or _ctx_endpoints(ctx) or []
+    # OOB yükü (SSRF tetikleyici) görüntü proxy'sinin url= parametresinde anlamlı.
+    endpoints = _param_targets(ctx, keep_media_proxy=True) or _ctx_endpoints(ctx) or []
     endpoints = [u for u in endpoints if isinstance(u, str) and not is_static_asset(u)]
     if not endpoints:
         add_result("meta", {"stage": "oast_active", "status": "skipped:no-endpoints"})

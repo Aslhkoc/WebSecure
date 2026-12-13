@@ -405,6 +405,26 @@ def is_static_asset(url: str) -> bool:
     return path.endswith(_STATIC_EXTS) or any(m in path for m in _STATIC_PATH_MARKERS)
 
 
+# Çerçeve/CDN görüntü optimize edicileri: parametreleri (url/w/q, href) uygulama
+# kodu değil çerçeve okur ve doğrular; tek anlamlı saldırı sınıfı SSRF'tir.
+_MEDIA_PROXY_PATHS = ("/_next/image", "/_vercel/image", "/_image")
+_MEDIA_PROXY_PREFIXES = ("/_ipx/", "/cdn-cgi/image/")
+
+
+def is_framework_media_proxy(url: str) -> bool:
+    """Çerçeve görüntü proxy'si mi (Next.js/Vercel/Astro/Nuxt IPX/Cloudflare)?
+
+    SQLi/NoSQLi/CMDi/LFI/XSS/açık yönlendirme yükleri bu uçlarda hiçbir uygulama
+    koduna ulaşmaz (circlecoffee 2026-12-13: isteklerin %28'i — ~5.400 — `/_next/
+    image?url=`'e gitti). SSRF ve OAST yolları bu uçları korur."""
+    try:
+        path = (urlparse(str(url or "")).path or "").lower().rstrip("/")
+    except ValueError:
+        return False
+    return path in _MEDIA_PROXY_PATHS or any(
+        (path + "/").startswith(p) for p in _MEDIA_PROXY_PREFIXES)
+
+
 # Uygulamanın okumadığı, çerçevenin önbellek anahtarı olarak eklediği sorgu
 # parametreleri. Next.js App Router her RSC ön-yüklemesine `_rsc=<hash>` ekler;
 # sunucu yanıtı `RSC: 1` başlığına göre seçer, parametre değeri hiçbir koda ulaşmaz.
