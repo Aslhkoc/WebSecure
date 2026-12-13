@@ -381,15 +381,85 @@ class BrowserCrawler:
             browser = await self._launch_browser(launch_opts, pw)
             if browser is None:  # Chromium başlatılamadı (nedeni _launch_browser'da loglandı)
                 return self._result
-            page = await self._open_page(browser)
-            self._attach_listeners(page, base_url)
-            await _install_scope_guard(page, base_url)
-            await self._crawl_pages(page, to_visit, base_domain, budget, _over_budget)
+            self._browser = browser
+            self._base_url = base_url
+            self._block_retries_left = self._BLOCK_RETRY_BUDGET
+            page = await self._new_page()
+            page = await self._crawl_pages(page, to_visit, base_domain, budget, _over_budget)
             await self._discover_spa_routes(page, base_url, base_domain, _over_budget)
             await browser.close()
 
         self._finalize_result()
         return self._result
+
+    async def _new_page(self):
+        """Yeni bağlam + sayfa; dinleyiciler ve kapsam kalkanı takılı."""
+        page = await self._open_page(self._browser)
+        self._attach_listeners(page, self._base_url)
+        await _install_scope_guard(page, self._base_url)
+        return page
+
+    # Belge yanıtı engel sayfası (WAF ban / hız sınırı) → içerik gerçek değil.
+    _BLOCK_STATUSES = frozenset({403, 429, 503})
+    # Kök sayfa dışındaki engellenen sayfalar için tarama boyu toplam yeniden deneme
+    # hakkı (gerçek yetki-403'lü sayfalar bütçeyi tüketmesin).
+    _BLOCK_RETRY_BUDGET = 4
+    _BLOCK_RETRY_WAITS_S = (15.0, 30.0, 45.0)
+
+    async def _goto(self, page, url: str, nav_timeout: int):
+        """(yanıt, başarılı) — networkidle, olmazsa domcontentloaded."""
+        try:
+            return await page.goto(url, timeout=nav_timeout, wait_until="networkidle"), True
+        except Exception:
+            # networkidle can timeout on SPAs — fall back to domcontentloaded
+            try:
+                return await page.goto(url, timeout=nav_timeout,
+                                       wait_until="domcontentloaded"), True
+            except Exception as nav_err:
+                _logger.debug(f"[BrowserCrawler] Navigation failed for {url}: {nav_err}")
+                return None, False
+
+    async def _navigate(self, page, url: str, nav_timeout: int, _over_budget):
+        """Sayfaya git; belge engel statüsüyle dönerse kimlik yenileyip YENİ bağlamla
+        (eski bağlantı havuzu = yasaklı çıkış devresi kapanır) bekleyerek yeniden dene.
+
+        Döner: (sayfa, yüklendi_mi). Sayfa yeniden açılmış olabilir.
+
+        Eskiden belge statüsüne hiç bakılmıyordu: Aşama-1'de paralel içerik keşfi
+        Tor çıkışını WAF'a yakalatınca kök sayfa 403 engel sayfası olarak "yüklendi",
+        bağlantı/form yok → 42 sn'de boş "ok"; SPA formları ve sitenin Supabase arka
+        ucu hiç keşfedilmedi (circlecoffee 2026-12-13)."""
+        is_root = url.rstrip("/") == self._base_url.rstrip("/")
+        for attempt in range(len(self._BLOCK_RETRY_WAITS_S) + 1):
+            if attempt:
+                if _over_budget() or (not is_root and self._block_retries_left <= 0):
+                    break
+                if not is_root:
+                    self._block_retries_left -= 1
+                wait_s = self._BLOCK_RETRY_WAITS_S[attempt - 1]
+                if self.config.proxy_url:
+                    try:
+                        from websecure.core.waf_bypass import rotate_tor_identity
+                        rotate_tor_identity()
+                    except Exception as _re:
+                        _logger.debug(f"[BrowserCrawler] Tor rotasyonu atlandı: {_re!r}")
+                try:
+                    await page.context.close()
+                except Exception as _ce:
+                    _logger.debug(f"[BrowserCrawler] bağlam kapatma: {_ce!r}")
+                await asyncio.sleep(wait_s)
+                page = await self._new_page()
+            resp, ok = await self._goto(page, url, nav_timeout)
+            if not ok:
+                return page, False
+            status = int(getattr(resp, "status", 0) or 0) if resp is not None else 0
+            if status not in self._BLOCK_STATUSES:
+                return page, True
+            _logger.info("[BrowserCrawler] %s engel yanıtı %d (deneme %d) — yeniden denenecek",
+                         url[:120], status, attempt + 1)
+        _logger.warning("[BrowserCrawler] %s engelli kaldı (WAF/hız sınırı) — sayfa atlandı",
+                        url[:120])
+        return page, False
 
     def _build_launch_options(self):
         """Chromium baslatma secenekleri: daima headless, proxy (socks5h->socks5) + WebRTC sizinti kapatma."""
@@ -587,15 +657,9 @@ class BrowserCrawler:
             page_count += 1
 
             try:
-                try:
-                    await page.goto(url, timeout=nav_timeout, wait_until="networkidle")
-                except Exception:
-                    # networkidle can timeout on SPAs — fall back to domcontentloaded
-                    try:
-                        await page.goto(url, timeout=nav_timeout, wait_until="domcontentloaded")
-                    except Exception as nav_err:
-                        _logger.debug(f"[BrowserCrawler] Navigation failed for {url}: {nav_err}")
-                        continue
+                page, loaded = await self._navigate(page, url, nav_timeout, _over_budget)
+                if not loaded:
+                    continue
                 await page.wait_for_timeout(self.config.wait_after_load_ms)
 
                 # Scroll to trigger lazy loading
@@ -707,6 +771,7 @@ class BrowserCrawler:
 
             except Exception as e:
                 _logger.debug(f"[BrowserCrawler] Error on {url}: {e}")
+        return page  # engel sonrası yeniden açılmış olabilir → SPA rota keşfi bunu kullanır
 
     # SPA formu başına en çok bu kadar sn (doldur + gönder + XHR bekle); sayfa başına
     # en çok _MAX_SUBMIT_CAPTURES form → keşif bütçesini yemez.
