@@ -20,6 +20,7 @@ import json
 import re
 import shutil
 import sys
+import threading
 import time
 import subprocess
 import urllib.request
@@ -335,17 +336,63 @@ def ensure_curl_cffi() -> bool:
 # interactsh — special: needs to be launched + token captured
 # ---------------------------------------------------------------------------
 
+def _drain_stream(stream) -> None:
+    """Alt sürecin stdout'unu sürekli boşalt. Okunmayan PIPE dolunca (Windows'ta
+    ~64 KB) yazan süreç bloke olur — interactsh-client poll etmeyi bırakır."""
+    try:
+        for _ in iter(stream.readline, ""):
+            pass
+    except Exception:
+        pass
+
+
+def _stop_proc(proc) -> None:
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=3)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _bind_interactsh_lifetime(proc) -> None:
+    """interactsh-client'ı tarama sürecine bağla: süreç çıkışında (atexit) ve
+    Ctrl+C'de (alt-süreç kaydı) sonlandırılır. Eskiden hiç kapatılmıyordu →
+    Windows'ta her taramadan sonra öksüz bir istemci OAST sunucusunu poll etmeye
+    devam ediyordu."""
+    import atexit
+    atexit.register(_stop_proc, proc)
+    try:
+        from websecure.core.phases._procs import register_child_proc
+        register_child_proc(proc, phase="oast_session")
+    except Exception:
+        pass
+
+
+def _interactsh_command(exe_path: Path, out_path: Path, ic_cfg: dict) -> list:
+    """interactsh-client komutu: etkileşimler JSONL dosyasına (core.oast okur).
+    Kendi (korumalı) sunucusu tanımlıysa -s/-t ile ona bağlanır."""
+    cmd = [str(exe_path), "-json", "-o", str(out_path)]
+    token = str(ic_cfg.get("token") or "")
+    server = str(ic_cfg.get("server") or "").strip()
+    if token and "BURAYA" not in token and server:
+        cmd += ["-s", re.sub(r"^https?://", "", server).rstrip("/"), "-t", token]
+    return cmd
+
+
 def ensure_interactsh(cfg: dict) -> bool:
     """
     interactsh-client binary'sini indirir (gerekirse) ve arka planda başlatır.
-    Token/host bilgisini stdout'tan okur, cfg['oast'] alanlarını doldurur.
-    Config'de zaten geçerli bir token varsa hiçbir şey yapmaz.
+
+    İkili interactsh protokolünü konuşan TEK bileşendir; kayıtlı alanı stdout'tan
+    okunup ``cfg['oast']``'a (root_domain/dns_domain) yazılır, etkileşimleri
+    ``-json -o`` ile ``interactsh.output_file``'a yazar → core.oast oradan okur.
     """
     _oast = cfg.get("oast", {}) or {}
     _ic   = _oast.get("interactsh", {}) or {}
-    _tok  = _ic.get("token", "")
-    if _oast.get("enabled") and _ic.get("enabled") and _tok and "BURAYA" not in _tok:
-        return True
 
     # Ensure binary is present (download if needed)
     if not _ensure_go_binary("interactsh"):
@@ -364,9 +411,11 @@ def ensure_interactsh(cfg: dict) -> bool:
             return False
 
     print("[*] interactsh-client başlatılıyor…")
+    out_path = _paths.ensure(_paths.output_dir() / "logs") / (
+        f"interactsh_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
     try:
         proc = subprocess.Popen(
-            [str(exe_path)],
+            _interactsh_command(exe_path, out_path, _ic),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
         )
@@ -400,13 +449,21 @@ def ensure_interactsh(cfg: dict) -> bool:
 
         if token and host:
             cfg.setdefault("oast", {})["enabled"] = True
-            cfg["oast"].setdefault("interactsh", {})["enabled"] = True
-            cfg["oast"]["interactsh"]["token"]  = token
-            cfg["oast"]["interactsh"]["server"] = (
+            _ic_out = cfg["oast"].setdefault("interactsh", {})
+            _ic_out["enabled"] = True
+            _ic_out["token"] = token
+            _ic_out["server"] = (
                 "https://" + host.split(".", 1)[1] if "." in host else "https://oast.me"
             )
-            cfg["oast"]["dns_domain"]   = host
-            cfg["_interactsh_proc"]     = proc
+            _ic_out["output_file"] = str(out_path)
+            # Yükler BU alanın altına kurulur; config'deki statik root_domain (ör.
+            # oast.me) kayıtsızdır → oraya giden geri çağrı hiç okunamaz.
+            cfg["oast"]["dns_domain"] = host
+            cfg["oast"]["root_domain"] = host
+            cfg["_interactsh_proc"] = proc
+            threading.Thread(target=_drain_stream, args=(proc.stdout,),
+                             name="interactsh-drain", daemon=True).start()
+            _bind_interactsh_lifetime(proc)
             print(f"[+] interactsh aktif → {host}")
             return True
         else:
@@ -433,6 +490,9 @@ def ensure_interactsh(cfg: dict) -> bool:
 
     except Exception as exc:
         print(f"[!] interactsh başlatılamadı: {exc}")
+        _p = locals().get("proc")
+        if _p is not None and cfg.get("_interactsh_proc") is not _p:
+            _stop_proc(_p)   # başlatıldı ama oturum kurulamadı → öksüz bırakma
         return False
 
 

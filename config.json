@@ -215,10 +215,7 @@
       "server": "https://oast.me",
       "token": ""
     },
-    "wait_seconds": 90,
-    "interact_base": "https://oast.me",
-    "interact_register_path": "/register",
-    "interact_poll_path": "/poll"
+    "wait_seconds": 90
   },
   "graphql": {
     "endpoints": [],

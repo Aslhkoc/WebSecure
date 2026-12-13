@@ -1393,7 +1393,7 @@ class SQLInjectionScanner(BaseScanner):
 
     def _run_oob_phase(self, urls: List[str]) -> None:
         """OOB DNS SQLi via interactsh OAST. Callback doğrulaması async."""
-        oob_host = "ws-oob.internal"
+        oob_host = ""
         try:
             # Prefer the global OAST poller's registered domain (has live interactsh session)
             from websecure.core.oast import get_oast_poller, OASTClient
@@ -1409,6 +1409,10 @@ class SQLInjectionScanner(BaseScanner):
                 oob_host = OASTClient().get_host()
         except Exception as _fix_e:
             logger.debug(f"[scanners.sqli] {type(_fix_e).__name__}: {_fix_e!r}")
+        if not oob_host:
+            # Canlı OAST alanı yok → geri çağrı alınamaz; yük göndermek boşa istek.
+            logger.info("[SQLi/OOB] Canlı OAST alanı yok — OOB SQLi adımı atlandı")
+            return
 
         prober = OOBSQLiProber()
         for url in urls:

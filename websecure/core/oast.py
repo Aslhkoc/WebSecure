@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-import base64
+import re
 import inspect
 import json as _json
 import logging
@@ -16,75 +16,7 @@ from urllib.parse import urlencode, parse_qsl, urlsplit, urlunsplit
 import requests as _req
 from websecure.core.concurrency import ContextThreadPoolExecutor
 
-# ---------------------------------------------------------------------------
-# RSA + AES-GCM yardımcıları (interactsh şifreli polling için)
-# ---------------------------------------------------------------------------
-try:
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa, padding as _asym_padding
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from cryptography.hazmat.backends import default_backend
-    _CRYPTO_OK = True
-except ImportError:
-    _CRYPTO_OK = False
-
 _logger = logging.getLogger(__name__)
-
-
-def _generate_rsa_keypair(key_size: int = 2048) -> tuple[bytes, str]:
-    """
-    RSA anahtar çifti üretir.
-    Döner: (private_key_pem_bytes, public_key_der_base64_str)
-    """
-    if not _CRYPTO_OK:
-        raise RuntimeError("cryptography paketi gerekli: pip install cryptography")
-    private_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=key_size,
-        backend=default_backend(),
-    )
-    private_pem = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
-    public_der = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.DER,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    public_b64 = base64.b64encode(public_der).decode("ascii")
-    return private_pem, public_b64
-
-
-def _rsa_decrypt(private_key_pem: bytes, ciphertext: bytes) -> bytes:
-    """RSA-OAEP ile şifrelenmiş veriyi çözer."""
-    if not _CRYPTO_OK:
-        raise RuntimeError("cryptography paketi gerekli")
-    private_key = serialization.load_pem_private_key(
-        private_key_pem, password=None, backend=default_backend()
-    )
-    return private_key.decrypt(
-        ciphertext,
-        _asym_padding.OAEP(
-            mgf=_asym_padding.MGF1(algorithm=hashes.SHA256()),
-            algorithm=hashes.SHA256(),
-            label=None,
-        ),
-    )
-
-
-def _aes_gcm_decrypt(key: bytes, data: bytes) -> bytes:
-    """
-    AES-GCM ile şifrelenmiş veriyi çözer.
-    interactsh formatı: ilk 12 byte nonce, geri kalan ciphertext+tag
-    """
-    if not _CRYPTO_OK:
-        raise RuntimeError("cryptography paketi gerekli")
-    if len(data) < 12:
-        raise ValueError("AES-GCM verisi çok kısa")
-    nonce, ciphertext = data[:12], data[12:]
-    aesgcm = AESGCM(key)
-    return aesgcm.decrypt(nonce, ciphertext, None)
 
 # --- Dynamic Imports for Resilience ---
 httpx = import_module('httpx') if find_spec('httpx') is not None else None
@@ -173,11 +105,10 @@ class OSATConfig:
     payload_prefix: str = "x"
     dns_domain: str = ""
     token_prefix: str = ""
-    interact_base: str = "https://interact.sh"
-    interact_register_path: str = "/register"
-    interact_poll_path: str = "/poll"
     verify_tls: bool = True
     proxy: Optional[str] = None
+    # interactsh-client ikilisinin `-json -o` etkileşim dosyası (startup yazar).
+    interactsh_output: str = ""
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> "OSATConfig":
@@ -196,11 +127,10 @@ class OSATConfig:
             payload_prefix=str(d.get("payload_prefix", d.get("token_prefix", "x"))),
             dns_domain=str(d.get("dns_domain", d.get("root_domain", ""))),
             token_prefix=str(d.get("token_prefix", d.get("payload_prefix", ""))),
-            interact_base=str(d.get("interact_base", "https://interact.sh")),
-            interact_register_path=str(d.get("interact_register_path", "/register")),
-            interact_poll_path=str(d.get("interact_poll_path", "/poll")),
             verify_tls=bool(d.get("verify_tls", True)),
             proxy=d.get("proxy", None),
+            interactsh_output=str(d.get("interactsh_output")
+                                  or (d.get("interactsh") or {}).get("output_file") or ""),
         )
         if not cfg.dns_domain and cfg.root_domain: cfg.dns_domain = cfg.root_domain
         if not cfg.token_prefix and cfg.payload_prefix: cfg.token_prefix = cfg.payload_prefix
@@ -236,18 +166,9 @@ class _BaseOSAT:
         self._client_kwargs: Dict[str, Any] = client_kwargs
         self._client_obj = None
         self._client_loop = None
-        # HTTP/2 (h2/hpack) gönderim katmanı bazı ortamlarda kayıt isteğinde
-        # "TypeError: argument 1 must be str, not bytes" fırlatabiliyor. Kayıt
-        # başarısız olursa bu bayrak set edilir ve istemci http2 olmadan yeniden
-        # kurulur (graceful fallback) — OOB tamamen ölmesin.
-        self._http2_enabled = bool(client_kwargs.get("http2", False))
-        self._force_no_http2 = False
 
     def _make_async_client(self):
-        kwargs = dict(self._client_kwargs)
-        if self._force_no_http2:
-            kwargs.pop("http2", None)
-        return httpx.AsyncClient(**kwargs)
+        return httpx.AsyncClient(**dict(self._client_kwargs))
 
     @property
     def _client(self):
@@ -271,55 +192,6 @@ class _BaseOSAT:
             self._client_loop = asyncio.get_running_loop()
         except RuntimeError:
             self._client_loop = None
-
-    async def _resilient_request(self, method: str, url: str, **kwargs):
-        """httpx isteği; httpx'in 'argument 1 must be str, not bytes' transport
-        edge-case'inde (h2/hpack VEYA bazı SOCKS/Tor yığınlarında görülür) senkron
-        ``requests`` (urllib3 — h2/hpack yok, PySocks SOCKS proxy'yi taşır) ile bir
-        thread'de yeniden dener. Böylece httpx'e özgü bu TypeError OAST kaydını
-        tamamen öldürmez. Dönen nesne .status_code ve .json() sunar.
-        """
-        try:
-            return await getattr(self._client, method)(url, **kwargs)
-        except TypeError as te:
-            # 1) http2/hpack şüphesi — http2'siz, yığın-içi tek deneme (ucuz).
-            if self._http2_enabled and not self._force_no_http2:
-                _logger.debug("[OAST] %s TypeError (%s) — http2 kapatılıp yeniden", method, te)
-                self._force_no_http2 = True
-                self._client_obj = None  # _client property http2'siz yeniden kursun
-                try:
-                    return await getattr(self._client, method)(url, **kwargs)
-                except TypeError as te2:
-                    te = te2  # hâlâ patlıyorsa → requests fallback
-            # 2) Farklı transport (requests/urllib3) ile thread'de yeniden dene.
-            _logger.debug("[OAST] %s httpx TypeError (%s) — requests fallback", method, te)
-            return await asyncio.to_thread(self._requests_call, method, url, kwargs)
-
-    def _requests_call(self, method: str, url: str, kwargs: Dict[str, Any]):
-        """Senkron requests çağrısı (thread'de). httpx ile aynı kwarg adlarını
-        (json=/params=) kabul eder; SOCKS proxy PySocks ile taşınır."""
-        import requests as _rq
-        proxy = getattr(self.cfg, "proxy", None)
-        # Çift-SOCKS koruması: global Tor socket yaması aktifken süreçteki tüm
-        # socket'ler ZATEN Tor'dan geçer. Buna ek olarak requests'e proxies vermek
-        # PySocks'u PySocks üzerine sarar → "argument 1 must be str, not bytes"
-        # (interactsh kaydının kök nedeni). Yama aktifse proxy'yi atla; trafik yine
-        # Tor'dan çıkar (gerçek IP sızmaz).
-        try:
-            from websecure.core.egress import is_global_tor_socket_active as _tor_sock
-            if _tor_sock():
-                proxy = None
-        except Exception:
-            pass
-        proxies = {"http": proxy, "https": proxy} if proxy else None
-        fn = getattr(_rq, method)
-        return fn(
-            url,
-            proxies=proxies,
-            verify=bool(getattr(self.cfg, "verify_tls", True)),
-            timeout=float(getattr(self.cfg, "timeout", 10) or 10),
-            **kwargs,
-        )
 
     async def aclose(self) -> None:
         obj = self._client_obj
@@ -355,151 +227,88 @@ class GenericOSATClient(_BaseOSAT, IOSATClient):
             _logger.debug("[OAST] poll_async error: %s", exc)
         return found
 
-class InteractshClient(_BaseOSAT, IOSATClient):
-    """
-    Gerçek interactsh protokolü ile çalışan OAST istemcisi.
+def read_interactsh_events(path: str) -> List[Dict[str, Any]]:
+    """interactsh-client'ın ``-json -o`` etkileşim dosyasını (JSONL) oku.
 
-    interactsh sunucusu (interact.sh / oast.fun) RSA-OAEP + AES-GCM
-    tabanlı şifreli polling kullanır:
+    İkili dosyaya satır satır yazar; okuma anında yarım kalan son satır ya da bozuk
+    satır atlanır (bir sonraki poll'da tam okunur). Dosya henüz yoksa (hiç etkileşim
+    gelmediyse ikili oluşturmamış olabilir) boş liste."""
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return []
+    events: List[Dict[str, Any]] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = _json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            events.append(ev)
+    return events
 
-    1. Kayıt: RSA public key + secret -> sunucu correlation_id + domain döner
-    2. Polling: /poll?id=...&secret=... -> {"aes_key": "<b64>", "data": [...]}
-       - aes_key, RSA-OAEP ile şifreli AES anahtarıdır
-       - data öğeleri AES-GCM ile şifreli JSON eventlerdir (nonce ilk 12 byte)
-    """
+
+def match_oast_token(event: Dict[str, Any], tokens: Iterable[str]) -> Optional[str]:
+    """Etkileşimi enjekte ettiğimiz token'a bağla.
+
+    Yük alanı ``<token>.<correlation-id+nonce>.<sunucu>`` olduğundan token, olayın
+    ``full-id`` etiketlerinden biridir (DNS ve HTTP Host). Yoksa ham istekte ayraçlı
+    arama yapılır (kısa token'ın başka kelimenin içinde eşleşmesi engellenir)."""
+    toks = [str(t) for t in (tokens or []) if t]
+    if not toks or not isinstance(event, dict):
+        return None
+    labels = set(str(event.get("full-id") or "").lower().split("."))
+    for t in toks:
+        if t.lower() in labels:
+            return t
+    raw = str(event.get("raw-request") or "")
+    for t in toks:
+        if re.search(r"(?<![A-Za-z0-9-])" + re.escape(t) + r"(?![A-Za-z0-9-])", raw):
+            return t
+    return None
+
+
+class InteractshClient(IOSATClient):
+    """interactsh OAST istemcisi — ``interactsh-client`` ikilisinin oturumuna bağlı.
+
+    interactsh protokolünü (istemci-üretimi correlation-id + RSA kayıt, AES şifreli
+    poll) ikili konuşur: ``startup.ensure_interactsh`` onu ``-json -o <dosya>`` ile
+    başlatır ve kayıtlı alanı (``<cid+nonce>.oast.live``) ``cfg['oast']``'a yazar.
+    Bu sınıf yükleri o alanın ALTINA kurar (``<token>.<alan>`` — sunucu correlation-id'yi
+    etiketlerden çözer, alt etiketli etkileşim de bu oturuma düşer) ve etkileşimleri
+    ikilinin JSONL çıktısından okuyup token ile eşler.
+
+    Eski Python HTTP kaydı protokolü yanlış konuşuyordu (correlation-id göndermiyor,
+    sunucunun alan döndürmesini bekliyordu, AES-GCM varsayıyordu); Tor socket yaması
+    altında httpx'in fırlattığı ExceptionGroup da requests yedeğini atlatıyordu →
+    kör/OOB tespit hiç çalışmadı (circlecoffee 2026-12-13)."""
 
     def __init__(self, cfg: OSATConfig):
-        super().__init__(cfg)
+        self.cfg = cfg
         self._registered = False
-        self._correlation_id: Optional[str] = None
-        self._secret: Optional[str] = None
-        self._private_key_pem: Optional[bytes] = None
-        self._public_key_b64: Optional[str] = None
-        self._encrypted: bool = True  # Sunucu şifreleme kullanıyor mu
+        self._register_failed = False
 
-    async def _oast_server_reachable(self, timeout: float = 6.0) -> bool:
-        """interact_base'e KISA bir erişim probu (Tor-farkında, requests yoluyla).
-
-        Public interactsh sunucuları (interact.sh/oast.fun) sık sık kapalıdır.
-        Kayıt-ölü bir kanala tam RSA+register denemesi 30s'e kadar bekleyip
-        korkutucu bir hata basıyordu. Bu prob, herhangi bir HTTP yanıtı (kod fark
-        etmez — sunucu ayakta demektir) alınırsa True döner; bağlantı/SSL/timeout
-        hatasında False. Böylece ulaşılamazsa hızlı + sakin biçimde atlanır.
-        """
-        base = (self.cfg.interact_base or "").rstrip("/")
-        if not base:
-            return False
-
-        def _probe() -> bool:
-            try:
-                import requests as _rq
-            except Exception:
-                return True  # requests yoksa engelleme yapma; normal akış denesin
-            proxy = getattr(self.cfg, "proxy", None)
-            proxies = {"http": proxy, "https": proxy} if proxy else None
-            try:
-                _rq.get(
-                    base,
-                    proxies=proxies,
-                    verify=bool(getattr(self.cfg, "verify_tls", True)),
-                    timeout=timeout,
-                )
-                return True  # herhangi bir yanıt = sunucu erişilebilir
-            except Exception:
-                return False
-
-        try:
-            return await asyncio.to_thread(_probe)
-        except Exception:
-            return False
+    def _root(self) -> str:
+        return (self.cfg.root_domain or self.cfg.dns_domain or "").strip(".")
 
     async def _ensure_registered(self) -> None:
-        # _register_failed: kayıt bir kez başarısız olduysa tekrar deneme (her
-        # token/poll çağrısında yeniden denenip ~1000 tekrarlı WARNING basmasını önler).
-        if self._registered or getattr(self, "_register_failed", False):
+        if self._registered or self._register_failed:
             return
-
-        # HIZLI ERİŞİM PROBU: sunucu ulaşılamazsa tam kayıt denemeden, SAKİN bir
-        # mesajla atla. Sunucu ileride erişilir olursa (örn. kendi interactsh'ini
-        # kurup oast.interact_base'i ayarlarsan) bu prob geçer → OOB kendiliğinden
-        # tekrar açılır (kalıcı kapatma YOK).
-        if not await self._oast_server_reachable():
-            self._register_failed = True
-            _logger.warning(
-                "[OAST] Sunucu erişilemez (%s) → kör/OOB callback doğrulaması bu "
-                "tarama için ATLANDI. Bu bir HATA DEĞİL: diğer tüm tespitler "
-                "(time-based, differential, error-based dâhil) normal çalışır. Kör "
-                "SSRF/RCE/XXE'yi callback ile doğrulamak istersen kendi interactsh "
-                "sunucunu kurup config'de oast.interact_base'i ona çevir.",
-                self.cfg.interact_base,
-            )
+        if self.cfg.interactsh_output and self._root():
+            self._registered = True
+            _logger.info("[OAST] interactsh-client oturumu bağlı: domain=%s", self._root())
             return
-
-        url = self.cfg.interact_base.rstrip("/") + self.cfg.interact_register_path
-        secret = uuid.uuid4().hex
-
-        # RSA anahtar çifti oluştur (cryptography mevcut değilse şifresiz fallback)
-        if _CRYPTO_OK:
-            try:
-                self._private_key_pem, self._public_key_b64 = _generate_rsa_keypair()
-            except Exception as e:
-                _logger.debug(f"[OAST] RSA üretim hatası: {e} — şifresiz mod deneniyor")
-                self._encrypted = False
-        else:
-            self._encrypted = False
-
-        payload: Dict[str, Any] = {"secret-key": secret}
-        if self._encrypted and self._public_key_b64:
-            payload["public-key"] = self._public_key_b64
-
-        try:
-            # http2/hpack VEYA SOCKS-proxy yığını "argument 1 must be str, not bytes"
-            # fırlatırsa _resilient_request http2-off + requests fallback ile çözer.
-            r = await self._resilient_request("post", url, json=payload)
-            if r.status_code not in (200, 201):
-                # Bazı self-hosted örnekler GET ile kayıt destekler
-                r = await self._resilient_request("get", url, params={"secret": secret})
-
-            if r.status_code in (200, 201):
-                data = r.json() or {}
-                self._correlation_id = str(
-                    data.get("id") or data.get("correlation_id") or ""
-                )
-                if not self._correlation_id:
-                    _logger.warning(
-                        "[OAST] interactsh yanıt geldi fakat correlation_id boş — "
-                        "polling token eşleşmesi çalışmayacak (tekrar denenmeyecek)"
-                    )
-                    self._registered = False
-                    self._register_failed = True
-                    return
-                self._secret = str(data.get("secret-key") or data.get("secret") or secret)
-                root = str(data.get("domain") or "").strip(".")
-                if root:
-                    self.cfg.root_domain = root
-                    self.cfg.dns_domain = root
-                self._registered = True
-                _logger.info(
-                    f"[OAST] interactsh kaydı başarılı: "
-                    f"id={self._correlation_id[:12]}, "
-                    f"domain={self.cfg.root_domain}, encrypted={self._encrypted}"
-                )
-        except Exception as e:
-            # asyncio.TaskGroup/ExceptionGroup gerçek alt-hatayı sarmalar
-            # ("unhandled errors in a TaskGroup (1 sub-exception)") → kök nedeni aç.
-            _root = e
-            _depth = 0
-            while getattr(_root, "exceptions", None) and _depth < 6:
-                _root = _root.exceptions[0]
-                _depth += 1
-            # YALNIZ BİR KEZ logla; _register_failed bundan sonra tekrar girmeyi engeller.
-            _logger.warning(
-                "[OAST] interactsh kaydı başarısız — OOB/blind (kör) tespit bu tarama "
-                "boyunca devre dışı, tekrar denenmeyecek. Sebep: %s: %s",
-                type(_root).__name__, _root,
-            )
-            self._registered = False
-            self._register_failed = True
+        self._register_failed = True
+        _logger.warning(
+            "[OAST] interactsh-client oturumu yok (ikili indirilemedi ya da sunucuya "
+            "kayıt olamadı) → kör/OOB callback doğrulaması bu tarama için ATLANDI. "
+            "Diğer tespitler (time-based, differential, error-based) normal çalışır.")
 
     async def new_token(self) -> str:
         await self._ensure_registered()
@@ -507,7 +316,7 @@ class InteractshClient(_BaseOSAT, IOSATClient):
 
     def payloads_for(self, token: str) -> Dict[str, List[str]]:
         return build_payloads(
-            self.cfg.root_domain, token,
+            self._root(), token,
             include_dns=self.cfg.enable_dns,
             include_http=self.cfg.enable_http,
             include_bxss=self.cfg.enable_bxss,
@@ -517,80 +326,23 @@ class InteractshClient(_BaseOSAT, IOSATClient):
         await self._ensure_registered()
         if not self._registered:
             return []
-
-        poll_url = self.cfg.interact_base.rstrip("/") + self.cfg.interact_poll_path
         tokens = set(interested_tokens or [])
         found: List[Dict[str, Any]] = []
-
-        try:
-            # Polling de aynı httpx-transport TypeError'una düşebilir (Tor/SOCKS) —
-            # kayıt gibi requests fallback'ine sahip _resilient_request'ten geç,
-            # yoksa kayıt başarılı olsa bile OOB eventleri sessizce alınamaz.
-            r = await self._resilient_request(
-                "get",
-                poll_url,
-                params={"id": self._correlation_id, "secret": self._secret},
-            )
-            if r.status_code != 200:
-                return found
-
-            data = r.json() or {}
-
-            # --- Şifreli yanıt (gerçek interactsh protokolü) ---
-            if self._encrypted and self._private_key_pem and "aes_key" in data:
-                evs = self._decrypt_events(data)
-            else:
-                # Şifresiz fallback (self-hosted veya test ortamı)
-                evs = data.get("data") or data.get("events") or data.get("records") or []
-
-            for ev in evs:
-                if not isinstance(ev, dict):
-                    continue
-                tok = str(ev.get("unique-id") or ev.get("unique_id") or ev.get("token") or "")
-                if not tok:
-                    # Ham istek içinde token ara
-                    raw_req = str(ev.get("raw-request") or ev.get("request") or "")
-                    for t in tokens:
-                        # Use delimited search to avoid short-token substring collisions
-                        if t and any(
-                            f"{sep}{t}{sep2}" in raw_req
-                            for sep in (".", "/", "=", "?", "&", " ", "\n", "\r")
-                            for sep2 in (".", " ", "\n", "\r", "&", '"', "'", "")
-                        ):
-                            tok = t
-                            break
-                if tok in tokens:
-                    found.append({
-                        "token": tok,
-                        "raw": ev,
-                        "ts": ev.get("timestamp") or ev.get("time"),
-                        "protocol": ev.get("protocol", ""),
-                        "remote_address": ev.get("remote-address", ""),
-                    })
-        except Exception as e:
-            _logger.debug(f"[OAST] Polling hatası: {e}")
+        for ev in read_interactsh_events(self.cfg.interactsh_output):
+            tok = match_oast_token(ev, tokens)
+            if tok:
+                found.append({
+                    "token": tok,
+                    "raw": ev,
+                    "ts": ev.get("timestamp") or ev.get("time"),
+                    "protocol": ev.get("protocol", ""),
+                    "remote_address": ev.get("remote-address", ""),
+                })
         return found
 
-    def _decrypt_events(self, data: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """
-        interactsh şifreli yanıtını çözer.
-        data = {"aes_key": "<b64_rsa_enc_aes_key>", "data": ["<b64_aes_enc_item>", ...]}
-        """
-        events: List[Dict[str, Any]] = []
-        try:
-            aes_key_enc = base64.b64decode(data["aes_key"])
-            aes_key = _rsa_decrypt(self._private_key_pem, aes_key_enc)
+    async def aclose(self) -> None:
+        return None
 
-            for item in (data.get("data") or []):
-                try:
-                    raw_bytes = _aes_gcm_decrypt(aes_key, base64.b64decode(item))
-                    ev = _json.loads(raw_bytes.decode("utf-8", errors="replace"))
-                    events.append(ev)
-                except Exception as e:
-                    _logger.debug(f"[OAST] Event çözme hatası: {e}")
-        except Exception as e:
-            _logger.warning(f"[OAST] AES anahtarı çözme hatası: {e}")
-        return events
 
 def create_osat_client(cfg: OSATConfig) -> IOSATClient:
     p = (cfg.provider or "generic").strip().lower()
@@ -650,11 +402,15 @@ class OASTClient:
         return bool(getattr(client, "_registered", False))
 
     def get_host(self) -> str:
-        """Return the OOB domain root for payload injection.
-        Falls back to a recognisable placeholder when no domain is configured.
-        """
-        root = self.cfg.root_domain or self.cfg.dns_domain or ""
-        return root.strip(".") if root else "oast.example.com"
+        """Yük enjeksiyonu için OOB alan kökü; canlı alan yoksa boş dizgi.
+
+        Eskiden "oast.example.com" yer tutucusu dönüyordu → kanal yokken yükler
+        geri çağrısı asla alınamayacak bir adrese gidiyordu (boşa istek). Çağıran
+        boş dönüşte OOB adımını atlamalıdır. interactsh'te alan yalnız ikili
+        oturumundan gelir; config'deki statik root_domain (ör. oast.me) kayıtsızdır."""
+        if isinstance(self._client, InteractshClient) and not self.cfg.interactsh_output:
+            return ""
+        return (self.cfg.root_domain or self.cfg.dns_domain or "").strip(".")
 
 
     def poll(self, handle) -> dict:
@@ -989,9 +745,6 @@ def start_global_oast_poller(cfg: dict = None) -> Optional[OASTPollerThread]:
         try:
             osat_cfg = OSATConfig.from_dict({
                 "provider": oast_cfg.get("provider", "interactsh"),
-                "interact_base": oast_cfg.get("interact_base", "https://interact.sh"),
-                "interact_register_path": oast_cfg.get("interact_register_path", "/register"),
-                "interact_poll_path": oast_cfg.get("interact_poll_path", "/poll"),
                 "root_domain": oast_cfg.get("root_domain", ""),
                 "dns_domain": oast_cfg.get("dns_domain", ""),
                 "api_key": oast_cfg.get("api_key", ""),
@@ -999,6 +752,7 @@ def start_global_oast_poller(cfg: dict = None) -> Optional[OASTPollerThread]:
                 "enable_http": oast_cfg.get("enable_http", True),
                 "enable_bxss": oast_cfg.get("enable_bxss", False),
                 "payload_prefix": oast_cfg.get("payload_prefix", "ws"),
+                "interactsh": oast_cfg.get("interactsh") or {},
             })
             client = InteractshClient(osat_cfg)
             _GLOBAL_OAST_POLLER = OASTPollerThread(client, poll_interval=poll_interval)

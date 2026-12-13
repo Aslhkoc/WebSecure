@@ -3,7 +3,6 @@
 websecure.core.phases paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
 
-from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
@@ -100,137 +99,103 @@ def run_reporting_and_integration(ctx) -> None:
         _logger.debug(f"[run_reporting] Bildirim hatası: {_notif_exc!r}")
 
 
-def _setup_oast_domain(ctx) -> Optional[str]:
-    """
-    SSRF/XXE taraması başlamadan önce interactsh'e kayıt olur,
-    dönen subdomain'i ctx.oast_domain olarak kaydeder.
-    Döndürülen subdomain SSRF scanner'ın dns_domain alanına geçirilir.
-    """
-    cfg = getattr(ctx, "config", {}) or {}
-    oast_cfg = cfg.get("oast", {}) or {}
+def _interactsh_session(cfg: dict) -> tuple[str, str]:
+    """interactsh-client oturumu: (kayıtlı alan, etkileşim JSONL dosyası).
+
+    Tek kaynak ``startup.ensure_interactsh``'tir (protokolü ikili konuşur). Biri
+    eksikse ("", "") → OOB kanalı yok."""
+    oast_cfg = (cfg or {}).get("oast", {}) or {}
     if not oast_cfg.get("enabled", False):
-        return None
+        return "", ""
+    out = str((oast_cfg.get("interactsh", {}) or {}).get("output_file") or "")
+    domain = str(oast_cfg.get("dns_domain") or oast_cfg.get("root_domain") or "").strip(".")
+    return (domain, out) if (domain and out) else ("", "")
 
-    interactsh_cfg = oast_cfg.get("interactsh", {}) or {}
-    server = (interactsh_cfg.get("server") or "").rstrip("/")
-    token  = interactsh_cfg.get("token", "")
-    if not server or not token:
-        return None
 
+def _setup_oast_domain(ctx) -> Optional[str]:
+    """SSRF/XXE taramasından önce canlı OOB alanını ``ctx.oast_domain``'e yazar ve
+    yük yükleyicisinin ``{{OOB}}`` token'ını ona çözer.
+
+    Eskiden sunucuya kendi başına kayıt deniyordu ama protokol yanlıştı (boş
+    public-key, 9 karakterli correlation-id) → hep None dönüyordu; SSRF/XXE canlı
+    alan almıyordu. Artık interactsh-client oturumunun alanı kullanılır."""
+    domain, _out = _interactsh_session(getattr(ctx, "config", {}) or {})
+    if not domain:
+        return None
+    ctx.oast_domain = domain
     try:
-        import requests as _requests
-        reg_resp = _requests.post(
-            f"{server}/register",
-            json={"public-key": "", "secret-key": token, "correlation-id": "websecure"},
-            timeout=10,
-        )
-        data = reg_resp.json()
-        # interactsh yanıtı: {"correlation-id": "...", "domain": "abc123.oast.pro"}
-        domain = data.get("domain") or data.get("correlation-id", "")
-        if domain:
-            ctx.oast_domain = domain
-            # Payload yükleyiciye canlı OOB domain'ini bildir → wordlist'lerdeki
-            # {{OOB}} token'ı (xss/sqli/graphql/lfi/nosqli/ssti…) bu domain'le
-            # çözülür; statik attacker.com imzası kalkar + OOB callback doğrulanabilir.
-            try:
-                from websecure.core.payloads import set_active_oob_domain
-                set_active_oob_domain(domain)
-            except Exception as _oe:
-                _logger.debug(f"[OAST] set_active_oob_domain atlandı: {_oe!r}")
-            _logger.info(f"[OAST] interactsh subdomain alındı: {domain}")
-            return domain
-    except Exception as exc:
-        _logger.debug(f"[OAST] Subdomain alma hatası: {exc!r}")
-    return None
+        from websecure.core.payloads import set_active_oob_domain
+        set_active_oob_domain(domain)
+    except Exception as _oe:
+        _logger.debug(f"[OAST] set_active_oob_domain atlandı: {_oe!r}")
+    _logger.info(f"[OAST] OOB alanı: {domain}")
+    return domain
+
+
+# DNS çözümlemesi uygulamanın kendisinden değil ara katmandan (WAF, log/analiz
+# hattı, güvenlik tarayıcısı) da gelebilir → tek başına kör SSRF/RCE kanıtı değil.
+_OAST_STRONG_PROTOCOLS = frozenset({"http", "https", "smtp", "ldap", "smb", "ftp"})
+
+
+def _oast_finding(event: dict) -> dict:
+    proto_l = str(event.get("protocol") or event.get("type") or "dns").lower()
+    proto = proto_l.upper()
+    remote = event.get("remote-address") or event.get("remote_address") or "?"
+    uniq = event.get("full-id") or event.get("unique-id") or ""
+    strong = proto_l in _OAST_STRONG_PROTOCOLS
+    msg = (f"Out-of-band {proto} callback alındı (kaynak: {remote}) — kör SSRF/RCE/XXE onayı"
+           if strong else
+           f"Out-of-band {proto} sorgusu alındı (kaynak: {remote}) — çözümleme ara katmandan "
+           "(WAF/log hattı) da gelebilir; uygulamanın isteği olduğunu elle doğrulayın")
+    return {
+        "type": f"OAST/OOB Interaction ({proto})",
+        "severity": "High" if strong else "Medium",
+        "confidence": "high" if strong else "medium",
+        "verified": strong,
+        "location": uniq,   # benzersiz id → farklı etkileşimler dedup'ta korunur
+        "message": msg,
+        "evidence": {"interactsh_event": event},
+        "source": "interactsh",
+        "tags": ["oast", "oob", proto_l],
+    }
 
 
 def run_oast_verification(ctx) -> None:
-    """interactsh'e poll ederek DNS/HTTP callback'lerini toplar ve eşleşen bulguları verified=True yapar."""
+    """Geç gelen geri çağrılar için bekler, sonra interactsh-client oturumunun TÜM
+    etkileşimlerini "oast" kovasına yazar.
+
+    Dosya yalnız bizim oturumumuza (correlation-id) ait etkileşimleri içerir → her
+    kayıt, enjekte ettiğimiz bir yükün tetiklediği OOB etkileşimidir. Eskiden kendi
+    başına bozuk protokolle kayıt deniyordu → hiç callback alınamadı."""
     cfg = getattr(ctx, "config", {}) or {}
     oast_cfg = cfg.get("oast", {}) or {}
     if not oast_cfg.get("enabled", False):
         add_result("meta", {"stage": "oast", "status": "disabled"})
         return
-
-    interactsh_cfg = oast_cfg.get("interactsh", {}) or {}
-    server = (interactsh_cfg.get("server") or "").rstrip("/")
-    token  = interactsh_cfg.get("token", "")
-    poll_interval = float(oast_cfg.get("poll_interval", 5.0))
-    wait_seconds  = float(oast_cfg.get("wait_seconds", 45))
-
-    if not server or not token:
-        add_result("meta", {"stage": "oast", "status": "no_server_or_token"})
-        _logger.warning("[OAST] interactsh server/token yapılandırılmamış. oast.interactsh.server ve .token ayarlayın.")
+    domain, out = _interactsh_session(cfg)
+    if not domain:
+        add_result("meta", {"stage": "oast", "status": "no_interactsh_session"})
+        _logger.warning("[OAST] interactsh-client oturumu yok — OOB geri çağrı doğrulaması atlandı.")
         return
 
     import time as _time
-    import requests as _requests
+    from websecure.core.oast import read_interactsh_events
 
-    # interactsh'e kayıt ol -> benzersiz correlation ID al
-    try:
-        reg_resp = _requests.post(
-            f"{server}/register",
-            json={"public-key": "", "secret-key": token, "correlation-id": "websecure"},
-            timeout=10,
-        )
-        reg_data = reg_resp.json()
-        correlation_id = reg_data.get("correlation-id", "")
-        _logger.info(f"[OAST] interactsh kaydı tamam, correlation-id: {correlation_id}")
-    except Exception as exc:
-        _logger.warning(f"[OAST] interactsh kayıt hatası: {exc!r}")
-        add_result("meta", {"stage": "oast", "status": f"registration_failed: {exc}"})
-        return
+    wait_seconds = float(oast_cfg.get("wait_seconds", 45))
+    _logger.info(f"[OAST] Geç geri çağrılar için {wait_seconds:.0f}s bekleniyor ({domain})...")
+    _time.sleep(max(0.0, wait_seconds))
 
-    # wait_seconds süresince poll et
-    deadline = _time.time() + wait_seconds
-    all_events: List[Any] = []
-    _logger.info(f"[OAST] {wait_seconds}s boyunca callback bekleniyor (her {poll_interval}s)...")
-    while _time.time() < deadline:
-        try:
-            poll_resp = _requests.get(
-                f"{server}/poll",
-                params={"id": correlation_id, "secret": token},
-                timeout=10,
-            )
-            data = poll_resp.json()
-            interactions = data.get("data") or []
-            if interactions:
-                all_events.extend(interactions)
-                _logger.info(f"[OAST] {len(interactions)} callback alındı!")
-        except Exception as exc:
-            _logger.debug(f"[OAST] Poll hatası: {exc!r}")
-        _time.sleep(poll_interval)
+    events = read_interactsh_events(out)
+    seen: set = set()
+    for ev in events:
+        key = (ev.get("unique-id") or ev.get("full-id"), ev.get("protocol"), ev.get("timestamp"))
+        if key in seen:
+            continue
+        seen.add(key)
+        add_result("oast", _oast_finding(ev))
 
-    # OOB callback'leri RAPORLANAN "oast" kovasına yaz. Eskiden orphan "oast_callbacks"
-    # kovasına yazılıyordu; oysa html_dashboard._FINDING_BUCKETS ve reporting (proofs
-    # korelasyonu) HEP "oast" okur → toplanan callback'ler rapora HİÇ düşmüyordu = sessiz
-    # veri kaybı (subdomain/httpx ile aynı kova-adı uyumsuzluğu sınıfı). Poll, token +
-    # correlation-id ile bizim altyapımıza scope'ludur → gelen her benzersiz callback,
-    # enjekte ettiğimiz payload'ın tetiklediği ONAYLI bir OOB etkileşimidir (kör
-    # SSRF/RCE/XXE'nin altın-standart doğrulaması) → High + verified.
-    for ev in all_events:
-        _e = ev or {}
-        proto = str(_e.get("protocol") or _e.get("type") or "dns").upper()
-        remote = _e.get("remote-address") or _e.get("remote_address") or "?"
-        uniq = _e.get("unique-id") or _e.get("full-id") or ""
-        add_result("oast", {
-            "type": f"OAST/OOB Interaction ({proto})",
-            "severity": "High",
-            "confidence": "high",
-            "verified": True,
-            "location": uniq,   # benzersiz id → farklı etkileşimler dedup'ta korunur
-            "message": f"Out-of-band {proto} callback alındı (kaynak: {remote}) — kör SSRF/RCE/XXE onayı",
-            "evidence": {"interactsh_event": _e},
-            "source": "interactsh",
-            "tags": ["oast", "oob", proto.lower()],
-        })
-
-    add_result("meta", {
-        "stage": "oast",
-        "status": "ok",
-        "callbacks_received": len(all_events),
-    })
-    _logger.info(f"[OAST] Tamamlandı. Toplam {len(all_events)} callback.")
+    add_result("meta", {"stage": "oast", "status": "ok", "callbacks_received": len(seen)})
+    _logger.info(f"[OAST] Tamamlandı. Toplam {len(seen)} geri çağrı.")
 
 
 def run_fuzz_and_param_discovery(ctx) -> None:
