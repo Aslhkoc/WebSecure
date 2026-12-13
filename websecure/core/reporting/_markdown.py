@@ -182,23 +182,42 @@ def render_markdown_report(results: Dict) -> str:
 
 # -------- Auth-Gap yardımcıları --------
 
-def _summarize_auth_gap(results: Dict[str, Any]) -> Dict[str, Any]:
-    items: List[Dict[str, Any]] = list(results.get("auth_gap") or [])
-    by_class = {"waf": 0, "auth": 0, "rate-limit": 0, "unknown": 0}
-    for it in items:
-        c = str(it.get("class") or "unknown")
-        by_class[c] = by_class.get(c, 0) + 1
-    top_urls: Dict[str, int] = {}
-    for it in items:
-        u = it.get("url")
-        if not u: continue
-        top_urls[u] = top_urls.get(u, 0) + 1
-    top = sorted(top_urls.items(), key=lambda kv: kv[1], reverse=True)[:10]
-    return {"total": len(items), "by_class": by_class, "top_urls": top}
+# Durum kodu → engel sınıfı. 403 tek başına WAF mı yetki mi ayırt edilemez.
+_BLOCK_CLASSES = (("401", "auth"), ("403", "forbidden"), ("429", "rate-limit"))
+
+
+def _summarize_auth_gap() -> Dict[str, Any]:
+    """401/403/429 yanıtlarının sınıf ve path dağılımı.
+
+    Kaynak, tüm HTTP sürücülerinin (SmartSession dahil) beslediği path-bazlı
+    canlı sayaçlardır (``HTTP_STATUS_LOCATIONS``, ilk 400 path). Eskiden hiçbir
+    kodun yazmadığı 'auth_gap' kovası okunuyordu → bölüm her taramada 0'dı."""
+    from websecure.core.http import get_http_metrics  # noqa: PLC0415 — döngüsel import
+    locs = (get_http_metrics() or {}).get("status_locations") or {}
+    by_class = {name: 0 for _code, name in _BLOCK_CLASSES}
+    per_path: Dict[str, int] = {}
+    for path, slot in locs.items():
+        n = 0
+        for code, name in _BLOCK_CLASSES:
+            v = int((slot or {}).get(code, 0) or 0)
+            by_class[name] += v
+            n += v
+        if n:
+            per_path[path] = n
+    top = sorted(per_path.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+    return {"total": sum(by_class.values()), "by_class": by_class, "top_urls": top}
+
+
+def _endpoint_key(ep: Any) -> Any:
+    if isinstance(ep, dict):
+        return (str(ep.get("method") or "GET").upper(), str(ep.get("url") or ""))
+    return ("GET", str(ep))
 
 
 def _summarize_public_surface(results: Dict[str, Any]) -> Dict[str, Any]:
-    eps = list(set(results.get("endpoints") or []))
+    # endpoints kovası {url, method, …} sözlükleri tutar (düz URL de olabilir);
+    # set(sözlük) 'unhashable dict' ile tüm eki düşürüyordu.
+    eps = {_endpoint_key(e) for e in (results.get("endpoints") or [])}
     js_hints = list((results.get("artifacts") or {}).get("js_hints") or []) if isinstance(results.get("artifacts"), dict) else []
     js_candidates = list((results.get("artifacts") or {}).get("js_candidates") or []) if isinstance(results.get("artifacts"), dict) else []
     return {"endpoints": len(eps), "js_hints": len(js_hints), "js_candidates": len(js_candidates)}
@@ -207,7 +226,7 @@ def _summarize_public_surface(results: Dict[str, Any]) -> Dict[str, Any]:
 def finalize_addendum(results: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = ((cfg.get("reporting") or {}).get("output_dir") or "output")
     sections = {
-        "auth_coverage_delta": _summarize_auth_gap(results),
+        "auth_coverage_delta": _summarize_auth_gap(),
         "public_surface": _summarize_public_surface(results),
     }
     sections['egress_health'] = (results.get('egress_health') or {})
