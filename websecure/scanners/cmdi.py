@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, urlparse, urlencode, urlunparse
 
 import requests as _requests
 
-from websecure.scanners.base import BaseScanner
+from websecure.scanners.base import BaseScanner, response_seconds
 from websecure.scanners.lfi import FILE_CONTENT_RX, param_reads_files
 from websecure.core.payloads import load_external_payloads, substitute_oob
 from websecure.core.utils.helpers import strip_reflections
@@ -81,25 +81,7 @@ REQUEST_TIMEOUT = 12
 
 # Engel/kısıtlama yanıtları: gecikme KANITI değildir. WAF 'sleep'li isteği 403'ler,
 # oturum IP döndürüp yeniden dener; o süre komutun değil engelin süresidir.
-_TIMING_BLOCK_STATUSES = frozenset({403, 406, 409, 419, 429, 503, 509})
-
-
-def _response_seconds(resp, wall: float) -> Optional[float]:
-    """Yanıtın kendi ağ süresi; engel yanıtında None.
-
-    requests `elapsed` yalnız SON denemenin istek→başlık süresidir: oturumun
-    ban→rotasyon→yeniden deneme döngüsü, hız sınırı uykusu ve eşzamanlılık
-    kuyruğu ölçüme girmez (duvar saati bunları da sayıp sahte gecikme üretiyordu).
-    """
-    if int(getattr(resp, "status_code", 0) or 0) in _TIMING_BLOCK_STATUSES:
-        return None
-    try:
-        secs = resp.elapsed.total_seconds()
-        if isinstance(secs, (int, float)) and secs >= 0:
-            return float(secs)
-    except (AttributeError, TypeError) as _fix_e:
-        logger.debug(f"[scanners.cmdi] {type(_fix_e).__name__}: {_fix_e!r}")
-    return wall
+_response_seconds = response_seconds   # tek kaynak: scanners.base
 
 
 def _timed_get(session, url: str, timeout: float) -> Optional[float]:

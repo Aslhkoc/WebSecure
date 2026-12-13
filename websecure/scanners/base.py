@@ -48,6 +48,29 @@ _SEVERITY_NORMALIZE_MAP: Dict[str, str] = {
 }
 
 
+# Zaman kanıtı ölçümü — TEK KAYNAK (sqli/cmdi/nosqli). Engel statüleri zaman
+# kanıtı olamaz: WAF yanıtı gecikmeyi yükten değil kendi kuyruğundan alır.
+TIMING_BLOCK_STATUSES = frozenset({403, 406, 409, 419, 429, 503, 509})
+
+
+def response_seconds(resp: Any, wall: float) -> Optional[float]:
+    """Yanıtın kendi ağ süresi; engel yanıtında None.
+
+    requests ``elapsed`` yalnız SON denemenin istek→başlık süresidir: oturumun
+    ban→rotasyon→yeniden deneme döngüsü, hız sınırı uykusu ve eşzamanlılık
+    kuyruğu ölçüme girmez. Duvar saati (``time.time() - t0``) bunları da sayıp
+    Tor/WAF altında sahte gecikme → sahte zaman-tabanlı Critical üretiyordu."""
+    if int(getattr(resp, "status_code", 0) or 0) in TIMING_BLOCK_STATUSES:
+        return None
+    try:
+        secs = resp.elapsed.total_seconds()
+        if isinstance(secs, (int, float)) and secs >= 0:
+            return float(secs)
+    except (AttributeError, TypeError):
+        pass
+    return wall
+
+
 class BaseScanner:
     """
     Standard base class for all WebSecure scanners.

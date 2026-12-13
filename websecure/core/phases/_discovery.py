@@ -401,7 +401,12 @@ def _run_http_crawler_orchestrator(ctx) -> None:
     if result.sitemap:
         ctx_results["sitemap"] = result.sitemap
     if result.api_endpoints:
-        ctx_results.setdefault("api_endpoints", [])
+        # Eski crawler (websecure/crawler.py) bu kovayı set olarak yazar; set'e
+        # .append → AttributeError tüm fazı çökertip API uç noktalarını
+        # kaybettiriyordu (circlecoffee 2026-12-13 phase_error). Listeye normalize.
+        _prev = ctx_results.get("api_endpoints")
+        if not isinstance(_prev, list):
+            ctx_results["api_endpoints"] = [_ep_url(e) for e in (_prev or ()) if _ep_url(e)]
         _api_seen = {_ep_url(e) for e in ctx_results["api_endpoints"]}
         for _e in result.api_endpoints:
             _u = _ep_url(_e)

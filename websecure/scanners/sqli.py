@@ -10,7 +10,7 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 
 import requests as _requests
 
-from websecure.scanners.base import BaseScanner
+from websecure.scanners.base import BaseScanner, response_seconds
 from websecure.core.mutator import Mutator
 from websecure.core.response_analyzer import ResponseBehaviorAnalyzer, SQLErrorDetector
 from websecure.core.timing_analyzer import TimingAnalyzer
@@ -512,8 +512,10 @@ class SQLInjectionScanner(BaseScanner):
         for _ in range(n):
             t0 = time.time()
             try:
-                self.session.get(url, timeout=15)
-                times.append(time.time() - t0)
+                _r = self.session.get(url, timeout=15)
+                _el = response_seconds(_r, time.time() - t0)
+                if _el is not None:
+                    times.append(_el)
             except _requests.exceptions.RequestException as _fix_e:
                 logger.debug(f"[scanners.sqli] {type(_fix_e).__name__}: {_fix_e!r}")
         if len(times) < 2:
@@ -604,8 +606,8 @@ class SQLInjectionScanner(BaseScanner):
             t0 = time.time()
             try:
                 resp = send(payload, dynamic_threshold + 8)
-                elapsed = time.time() - t0
-                if resp.status_code in _BLOCK_STATUS:
+                elapsed = response_seconds(resp, time.time() - t0)
+                if elapsed is None or resp.status_code in _BLOCK_STATUS:
                     # WAF interference, not a SQL-induced delay → never a hit.
                     blocked += 1
                     continue
@@ -633,10 +635,11 @@ class SQLInjectionScanner(BaseScanner):
             if ctrl is not None:
                 t0 = time.time()
                 try:
-                    send(ctrl, dynamic_threshold + 8)
+                    _cr = send(ctrl, dynamic_threshold + 8)
                 except _requests.exceptions.RequestException:
                     return False  # kontrol bile yanıtlanmıyor → kanal güvenilmez
-                if time.time() - t0 >= dynamic_threshold:
+                _ce = response_seconds(_cr, time.time() - t0)
+                if _ce is None or _ce >= dynamic_threshold:
                     return False  # gecikme payload'a bağlı değil (hedef genel yavaş)
         return True
 
@@ -778,32 +781,43 @@ class SQLInjectionScanner(BaseScanner):
 
         SLOW_THRESHOLD = 3.0  # seconds
 
-        for param, _ in params:
-            # Establish baseline timing
+        def _secs(target: str) -> Optional[float]:
+            # Sunucu süresi (resp.elapsed); duvar saati Tor/ban-rotasyon
+            # beklemesini sayıp sahte ReDoS üretiyordu (circlecoffee 404'ü 8 sn).
+            t0 = time.monotonic()
             try:
-                t0 = time.monotonic()
-                self.session.get(url, timeout=10)
-                baseline_ms = (time.monotonic() - t0) * 1000
+                r = self.session.get(target, timeout=15)
             except Exception:
+                return None
+            return response_seconds(r, time.monotonic() - t0)
+
+        for param, _ in params:
+            base = _secs(url)
+            if base is None:
                 continue
 
             for payload in redos_payloads:
                 injected = self.inject_param(url, param, payload)
-                try:
-                    t0 = time.monotonic()
-                    self.session.get(injected, timeout=10)
-                    elapsed = time.monotonic() - t0
-                except Exception:
+                first = _secs(injected)
+                if first is None or first <= base + SLOW_THRESHOLD:
                     continue
-                if elapsed > baseline_ms / 1000 + SLOW_THRESHOLD:
-                    self.report_finding(
-                        vuln_type="ReDoS (Regular Expression Denial of Service)",
-                        url=url, param=param, payload=payload,
-                        severity="Medium",
-                        evidence=f"Response time {elapsed:.2f}s (baseline {baseline_ms:.0f}ms) — catastrophic backtracking",
-                        detection_method="time_based",
-                    )
-                    break  # one confirmation per param is enough
+                # Kanıt: yavaşlık tekrar eder VE aynı uzunlukta geri-izleme
+                # tetiklemeyen girdi ("a"*n) hızlıdır → gecikme desene özgü.
+                again = _secs(injected)
+                ctrl = _secs(self.inject_param(url, param, "a" * len(payload)))
+                if again is None or again <= base + SLOW_THRESHOLD:
+                    continue
+                if ctrl is None or ctrl > base + SLOW_THRESHOLD / 2:
+                    continue
+                self.report_finding(
+                    vuln_type="ReDoS (Regular Expression Denial of Service)",
+                    url=url, param=param, payload=payload,
+                    severity="Medium",
+                    evidence=(f"Sunucu süresi {first:.2f}s/{again:.2f}s, taban {base:.2f}s, "
+                              f"aynı uzunlukta kontrol {ctrl:.2f}s — catastrophic backtracking"),
+                    detection_method="time_based",
+                )
+                break  # one confirmation per param is enough
 
     def scan_url(self, url: str):
         parsed = urlparse(url)
@@ -1045,7 +1059,7 @@ class SQLInjectionScanner(BaseScanner):
             t0 = time.time()
             try:
                 res = self.session.get(injected, timeout=12)
-                elapsed = time.time() - t0
+                elapsed = response_seconds(res, time.time() - t0) or 0.0
             except _requests.exceptions.Timeout as exc:
                 logger.debug(f"[SQLi] Probe timed out for {injected}: {exc!r}")
                 return None
@@ -1260,7 +1274,7 @@ class SQLInjectionScanner(BaseScanner):
                         headers={"Content-Type": "application/json"},
                         timeout=12,
                     )
-                    elapsed = time.time() - t0
+                    elapsed = response_seconds(res, time.time() - t0) or 0.0
                 except _requests.exceptions.RequestException as exc:
                     logger.debug(f"[SQLi/JSON] probe error {url}: {exc!r}")
                     continue
@@ -1345,7 +1359,7 @@ class SQLInjectionScanner(BaseScanner):
                         headers={header: payload},
                         timeout=12,
                     )
-                    elapsed = time.time() - t0
+                    elapsed = response_seconds(res, time.time() - t0) or 0.0
                 except _requests.exceptions.RequestException as exc:
                     logger.debug(f"[SQLi/Header] probe error {url} header={header}: {exc!r}")
                     continue
@@ -1732,18 +1746,38 @@ class OOBSQLiProber:
 
 class StackedQueryProber:
     """
-    Detects stacked query (multi-statement) SQLi via time-based confirmation.
-    Uses non-destructive SLEEP / WAITFOR / pg_sleep payloads only.
-    Multi-shot confirmation eliminates single-spike false positives.
+    Stacked query (çoklu ifade) SQLi — doz-yanıt zaman kanıtı.
+
+    Kanıt zinciri (hepsi gerekli): hızlı taban (< eşik) → SLEEP(3) ≥ taban+2.5 sn
+    → SLEEP(6) ≥ taban+5 sn → kontrol yeniden hızlı. Süre ``resp.elapsed``
+    (son denemenin sunucu süresi), duvar saati DEĞİL; engel statüsü (403/429/503)
+    ve zaman aşımı kanıt sayılmaz. circlecoffee 2026-12-13: duvar saati + "timeout
+    = vuruş" ile Tor gecikmesi, Next.js 404 sayfasında 2 sahte Critical üretti
+    (yük isteği tabandan bile hızlıydı).
     """
 
     _PAYLOADS: List[Tuple[str, str]] = [
-        ("'; SELECT SLEEP(3)-- -",       "mysql"),
-        ("'; WAITFOR DELAY '0:0:3'-- -", "mssql"),
-        ("'; SELECT pg_sleep(3)-- -",    "postgresql"),
-        ("||(SELECT SLEEP(3))||",        "mysql_concat"),
-        ("'; SELECT 1-- -",              "generic"),
+        ("'; SELECT SLEEP({d})-- -",        "mysql"),
+        ("'; WAITFOR DELAY '0:0:{d}'-- -",  "mssql"),
+        ("'; SELECT pg_sleep({d})-- -",     "postgresql"),
+        ("||(SELECT SLEEP({d}))||",         "mysql_concat"),
     ]
+    _BLOCK_STATUSES = frozenset({403, 429, 503})
+
+    @classmethod
+    def _timed(cls, session: Any, url: str, timeout: float) -> Optional[float]:
+        """Sunucu yanıt süresi (sn); hata/zaman aşımı/engel → None (kanıt değil)."""
+        try:
+            r = session.get(url, timeout=timeout)
+        except Exception as exc:
+            logger.debug(f"[scanners.sqli] stacked timed: {type(exc).__name__}")
+            return None
+        if getattr(r, "status_code", 0) in cls._BLOCK_STATUSES:
+            return None
+        try:
+            return float(r.elapsed.total_seconds())
+        except Exception:
+            return None
 
     def probe(
         self,
@@ -1752,28 +1786,26 @@ class StackedQueryProber:
         session: Any,
         inject_fn: Callable,
         time_threshold: float = 2.5,
-        confirm_n: int = 2,
     ) -> Optional[Tuple[str, str, str]]:
         """Returns (payload, db_hint, evidence) or None."""
-        for payload, db_hint in self._PAYLOADS:
-            injected = inject_fn(url, param, payload)
-            hits = 0
-            for _ in range(confirm_n):
-                t0 = time.time()
-                try:
-                    session.get(injected, timeout=time_threshold + 5)
-                    if time.time() - t0 >= time_threshold:
-                        hits += 1
-                except _requests.exceptions.Timeout:
-                    hits += 1
-                except Exception as _fix_e:
-                    logger.debug(f"[scanners.sqli] {type(_fix_e).__name__}: {_fix_e!r}")
-            if hits >= confirm_n:
-                evidence = (
-                    f"Stacked query confirmed ({hits}/{confirm_n} shots >= {time_threshold}s) "
-                    f"— db_hint: {db_hint}"
-                )
-                return payload, db_hint, evidence
+        base = self._timed(session, url, 15)
+        if base is None or base >= time_threshold:
+            return None   # yavaş/engelli taban: zaman farkı ölçülemez
+        for tmpl, db_hint in self._PAYLOADS:
+            short = self._timed(session, inject_fn(url, param, tmpl.format(d=3)), 15)
+            if short is None or short < max(time_threshold, base + 2.5):
+                continue
+            long_ = self._timed(session, inject_fn(url, param, tmpl.format(d=6)), 20)
+            if long_ is None or long_ < max(5.5, base + 5.0):
+                continue
+            ctrl = self._timed(session, url, 15)
+            if ctrl is None or ctrl >= time_threshold:
+                continue
+            evidence = (
+                f"Doz-yanıt doğrulandı: taban {base:.2f}s, SLEEP(3) {short:.2f}s, "
+                f"SLEEP(6) {long_:.2f}s, kontrol {ctrl:.2f}s (resp.elapsed) — db_hint: {db_hint}"
+            )
+            return tmpl.format(d=3), db_hint, evidence
         return None
 
 
@@ -1831,26 +1863,43 @@ class SchemaExtractor:
         ),
     }
 
+    # Ayraçla birleşik EN AZ iki ad (GROUP_CONCAT/STRING_AGG çıktısı): "a|b|c".
+    _LIST_RX = re.compile(r"(?<![\w|])([a-z_][a-z0-9_]{1,64}(?:\|[a-z_][a-z0-9_]{1,64})+)(?![\w|])", re.I)
+
+    @classmethod
+    def _names(cls, text: str) -> List[str]:
+        out: List[str] = []
+        for run in cls._LIST_RX.findall(text or ""):
+            out.extend(run.split("|"))
+        return list(dict.fromkeys(out))
+
+    def _union_names(self, url: str, param: str, session: Any, inject_fn: Callable,
+                     query: str) -> List[str]:
+        """UNION yanıtında olup TABAN yanıtta olmayan adlar. Yalnız yükün
+        ürettiği liste kanıttır: sayfanın kendi metni ("Home|About", Next.js
+        ``__next_f|``) eskiden tablo adı sanılıyordu (circlecoffee 404 sayfası)."""
+        try:
+            base = session.get(url, timeout=12)
+            r = session.get(inject_fn(url, param, query), timeout=12)
+        except Exception:
+            return []
+        if getattr(r, "status_code", 0) in (403, 404, 429, 503):
+            return []
+        seen = set(self._names(getattr(base, "text", "") or ""))
+        return [n for n in self._names(getattr(r, "text", "") or "") if n not in seen]
+
     def extract_tables(
         self, url: str, param: str, session: Any, inject_fn: Callable, db_hint: str = "mysql"
     ) -> List[str]:
         query = self._TABLE_QUERIES.get(db_hint, self._TABLE_QUERIES["mysql"])
-        try:
-            r = session.get(inject_fn(url, param, query), timeout=12)
-            return list(dict.fromkeys(re.findall(r'([a-z_][a-z0-9_]{1,64})\|', r.text, re.I)))
-        except Exception:
-            return []
+        return self._union_names(url, param, session, inject_fn, query)
 
     def extract_columns(
         self, url: str, param: str, session: Any, inject_fn: Callable,
         table: str, db_hint: str = "mysql",
     ) -> List[str]:
         tmpl = self._COLUMN_QUERIES.get(db_hint, self._COLUMN_QUERIES["mysql"])
-        try:
-            r = session.get(inject_fn(url, param, tmpl.format(t=table)), timeout=12)
-            return list(dict.fromkeys(re.findall(r'([a-z_][a-z0-9_]{1,64})\|', r.text, re.I)))
-        except Exception:
-            return []
+        return self._union_names(url, param, session, inject_fn, tmpl.format(t=table))
 
     def run_schema_extraction(
         self, url: str, param: str, session: Any, inject_fn: Callable, db_hint: str = "mysql"

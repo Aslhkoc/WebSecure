@@ -11,7 +11,7 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 
 import requests as _requests
 
-from .base import BaseScanner
+from .base import BaseScanner, response_seconds
 from websecure.core.payloads import load_external_payloads
 from websecure.core.concurrency import ContextThreadPoolExecutor
 
@@ -701,7 +701,7 @@ class NoSQLiJSInjectionProber:
             try:
                 t0 = time.time()
                 resp = session.post(url, json=body, timeout=timeout)
-                elapsed = time.time() - t0
+                elapsed = response_seconds(resp, time.time() - t0) or 0.0
                 text = resp.text or ""
 
                 is_bypass = base_status in (401, 403) and resp.status_code == 200
