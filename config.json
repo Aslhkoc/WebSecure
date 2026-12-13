@@ -63,7 +63,11 @@
       45
     ],
     "wordlists": {
-      "root": "./websecure/wordlists"
+      "root": "./websecure/wordlists",
+      "_seclists_comment": "SecLists elle kurulduysa kökü buraya yaz (ör. C:/tools/SecLists); boşsa standart yollar + WS_SECLISTS env taranır. extra_roots: ek wordlist dizinleri.",
+      "seclists_root": "",
+      "patt_root": "",
+      "extra_roots": []
     },
     "proxy_pool": [],
     "profiles": {
@@ -225,27 +229,7 @@
   },
   "payloads": {
     "dedup": true,
-    "max_per_category": 3000,
-    "xss": [
-      "<svg/onload=alert(1)>",
-      "\"><svg onload=confirm(1)>",
-      "<img src=x onerror=prompt(1)>",
-      "javascript:alert(1)",
-      "<script>alert(1)</script>"
-    ],
-    "path_traversal": [
-      "../../../../../../etc/passwd",
-      "..\\..\\..\\..\\windows\\win.ini"
-    ],
-    "lfi": [
-      "/etc/passwd",
-      "/proc/self/environ"
-    ],
-    "rce": [
-      ";id",
-      "&& id",
-      "| id"
-    ]
+    "max_per_category": 3000
   },
   "waf": {
     "enabled": true,

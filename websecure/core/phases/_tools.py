@@ -633,6 +633,12 @@ def run_ffuf_scan(ctx) -> None:
     seclists_root = wl_data.get("seclists_root", "")
 
     _logger.info(f"[Wordlists] {count} wordlist bulundu | SecLists: {'VAR' if seclists_root else 'YOK'} | ~{est_lines} satır")
+    if not seclists_root:
+        _logger.info(
+            "[Wordlists] SecLists bulunamadı → yalnız paketli listeler kullanılıyor "
+            "(dizin/dosya/subdomain keşfi sığ kalır). Kurup kökünü config "
+            "settings.wordlists.seclists_root ya da WS_SECLISTS env ile verin."
+        )
 
     if count == 0:
         add_result("ffuf", {"status": "skipped", "reason": "No wordlists found in dynamic search"})

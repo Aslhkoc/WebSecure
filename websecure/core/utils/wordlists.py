@@ -18,10 +18,16 @@ _SECLISTS_ROOTS = [
     r"C:\tools\SecLists",
     r"C:\SecLists",
     r"C:\ProgramData\SecLists",
+    # Windows extra common locations
+    r"C:\Program Files\SecLists",
     # User home-relative fallbacks (expanded at runtime)
     os.path.join(os.path.expanduser("~"), "tools", "SecLists"),
     os.path.join(os.path.expanduser("~"), "SecLists"),
     os.path.join(os.path.expanduser("~"), "Desktop", "SecLists"),
+    os.path.join(os.path.expanduser("~"), "Downloads", "SecLists"),
+    os.path.join(os.path.expanduser("~"), "Documents", "SecLists"),
+    # Project-bundled (if the user drops SecLists into tools/)
+    os.path.join(os.path.expanduser("~"), ".websecure", "SecLists"),
 ]
 
 _PATT_ROOTS = [
@@ -51,9 +57,63 @@ _GENERIC_ROOTS = [
 def _find_root(candidates: List[str]) -> str:
     """Return first existing path from candidates, or empty string."""
     for c in candidates:
-        if os.path.isdir(c):
+        if c and os.path.isdir(c):
             return c
     return ""
+
+
+def _load_wordlists_cfg() -> Dict[str, Any]:
+    """config.json'daki ``wordlists`` bölümünü hafifçe okur (bağımlılıksız).
+    WS_CONFIG ya da ./config.json. Hata/eksiklikte boş döner."""
+    import json
+    path = os.getenv("WS_CONFIG") or "config.json"
+    try:
+        if not os.path.isfile(path):
+            return {}
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return {}
+        merged: Dict[str, Any] = {}
+        # settings.wordlists (mevcut konum) + top-level wordlists (ikisi de desteklenir)
+        settings = data.get("settings")
+        if isinstance(settings, dict) and isinstance(settings.get("wordlists"), dict):
+            merged.update(settings["wordlists"])
+        if isinstance(data.get("wordlists"), dict):
+            merged.update(data["wordlists"])
+        return merged
+    except Exception:
+        return {}
+
+
+def _configured_seclists_roots() -> List[str]:
+    """Kullanıcının elle kurduğu SecLists kökü: env WS_SECLISTS ve
+    config ``wordlists.seclists_root`` / ``wordlists.extra_roots`` EN ÖNCE
+    denenir; böylece SecLists herhangi bir dizine kurulsa da bulunur."""
+    out: List[str] = []
+    env = os.getenv("WS_SECLISTS")
+    if env:
+        out.append(env)
+    cfg = _load_wordlists_cfg()
+    root = cfg.get("seclists_root")
+    if isinstance(root, str) and root.strip():
+        out.append(root.strip())
+    extra = cfg.get("extra_roots")
+    if isinstance(extra, list):
+        out.extend([e for e in extra if isinstance(e, str) and e.strip()])
+    return out
+
+
+def _configured_patt_roots() -> List[str]:
+    out: List[str] = []
+    env = os.getenv("WS_PATT")
+    if env:
+        out.append(env)
+    cfg = _load_wordlists_cfg()
+    root = cfg.get("patt_root")
+    if isinstance(root, str) and root.strip():
+        out.append(root.strip())
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -136,8 +196,10 @@ def collect_all_wordlists(base_dirs: Optional[List[str]] = None) -> Dict[str, An
         ]
 
     # --- Discover external suites ---
-    seclists_root = _find_root(_SECLISTS_ROOTS)
-    patt_root = _find_root(_PATT_ROOTS)
+    # Config/env ile verilen kök EN ÖNCE denenir (kullanıcı SecLists'i herhangi
+    # bir dizine kurmuş olabilir); ardından standart OS yolları.
+    seclists_root = _find_root(_configured_seclists_roots() + _SECLISTS_ROOTS)
+    patt_root = _find_root(_configured_patt_roots() + _PATT_ROOTS)
     dirbuster_root = _find_root(_DIRBUSTER_ROOTS)
     dirb_root = _find_root(_DIRB_ROOTS)
     generic_root = _find_root(_GENERIC_ROOTS)

