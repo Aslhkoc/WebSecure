@@ -124,7 +124,9 @@ class CVE:
     summary: str = ""
     source: str = ""                       # osv | nvd  (CVE DB that matched)
     references: List[str] = field(default_factory=list)
-    exploit_known: bool = False
+    exploit_known: bool = False           # CISA KEV — gerçekten sömürüldüğü doğrulanmış
+    kev_ransomware: bool = False          # KEV: fidye yazılımı kampanyalarında kullanılıyor
+    epss: Optional[float] = None          # EPSS 0..1 — 30 gün içinde sömürülme olasılığı
     cpe: Optional[str] = None
     # -- detection provenance (Faz 4): WHERE the vulnerable version came from.
     #    Distinct from ``source`` (the CVE DB). Carried through from the
@@ -150,6 +152,8 @@ class CVE:
             "source": self.source,
             "references": self.references[:5],
             "exploit_known": self.exploit_known,
+            "kev_ransomware": self.kev_ransomware,
+            "epss": self.epss,
             "cpe": self.cpe,
             "det_source": self.det_source,
             "det_port": self.det_port,
@@ -438,6 +442,222 @@ class NVDProvider(CVESource):
 
 
 # ---------------------------------------------------------------------------
+# Exploit-intelligence enrichment (CISA KEV + EPSS) — API-KEY-FREE public feeds
+# ---------------------------------------------------------------------------
+# Neden: CVSS "ne kadar kötü" der; "GERÇEKTEN sömürülüyor mu / ne olasılıkla"
+# demez. CISA KEV = vahşi-doğada sömürüldüğü DOĞRULANMIŞ CVE kataloğu (otorite).
+# EPSS = 30 gün içinde sömürülme OLASILIĞI (0..1). İkisi de anahtarsız kamu
+# beslemesi; disk-önbellekli; çevrimdışıyken/erişilemezken sessizce NO-OP
+# (asla korelasyonu çökertmez, asla sahte "sömürülüyor" demez).
+
+KEV_FEED_URL = ("https://www.cisa.gov/sites/default/files/feeds/"
+                "known_exploited_vulnerabilities.json")
+EPSS_QUERY_URL = "https://api.first.org/data/v1/epss"
+
+_CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)
+
+
+class KEVCatalog:
+    """CISA Known Exploited Vulnerabilities — anahtarsız kamu kataloğu.
+
+    Üç kaynak, sırayla: (1) kullanıcının verdiği YEREL dosya (``kev_file`` —
+    CISA'nın ``known_exploited_vulnerabilities.json``'unu bir kez indirip yol
+    verin; ağ/bot-filtresi gerekmez, en güvenilir yol), (2) disk önbelleği (TTL),
+    (3) çevrimiçi besleme (CISA bazı istemcileri 403'le reddedebilir → sessizce
+    atlanır). Hiçbiri yoksa küme boştur → ``is_known_exploited`` False (NO-OP).
+    """
+
+    def __init__(self, http: HttpClient, cache_dir: Optional[str] = None,
+                 ttl_days: float = 1.0, online: bool = True,
+                 kev_file: Optional[str] = None) -> None:
+        self.http = http
+        self.ttl = max(0.0, ttl_days) * 86400.0
+        self.online = online
+        self.kev_file = kev_file or ""
+        self._path = (os.path.join(cache_dir, "cisa_kev.json")
+                      if cache_dir else None)
+        self._ids: Optional[Dict[str, Dict[str, Any]]] = None  # id -> {ransomware}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _parse_feed(data: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+        """CISA KEV JSON gövdesini {id: {ransomware}} eşlemesine çevirir."""
+        if not isinstance(data, dict) or "vulnerabilities" not in data:
+            return None
+        ids: Dict[str, Dict[str, Any]] = {}
+        for v in data.get("vulnerabilities") or []:
+            if not isinstance(v, dict):
+                continue
+            cid = str(v.get("cveID") or "").upper().strip()
+            if _CVE_ID_RE.match(cid):
+                rw = str(v.get("knownRansomwareCampaignUse") or "").strip().lower()
+                ids[cid] = {"ransomware": rw == "known"}
+        return ids
+
+    def _load_file(self) -> Optional[Dict[str, Any]]:
+        """Kullanıcının verdiği ham CISA KEV dosyasını okur (TTL uygulanmaz)."""
+        if not self.kev_file or not os.path.isfile(self.kev_file):
+            return None
+        try:
+            with open(self.kev_file, "r", encoding="utf-8") as fh:
+                ids = self._parse_feed(json.load(fh))
+            if ids is None:
+                _logger.warning("[KEV] kev_file beklenen biçimde değil: %s", self.kev_file)
+                return None
+            return {"ts": time.time(), "ids": ids}
+        except Exception as exc:
+            _logger.warning("[KEV] kev_file okunamadı (%s): %r", self.kev_file, exc)
+            return None
+
+    def _load_cached(self) -> Optional[Dict[str, Any]]:
+        if not self._path or not os.path.isfile(self._path):
+            return None
+        try:
+            with open(self._path, "r", encoding="utf-8") as fh:
+                blob = json.load(fh)
+            if self.ttl and (time.time() - float(blob.get("ts", 0))) > self.ttl:
+                return None
+            return blob
+        except Exception:
+            return None
+
+    def _fetch_and_cache(self) -> Optional[Dict[str, Any]]:
+        if not self.online:
+            return None
+        ids = self._parse_feed(self.http.get_json(KEV_FEED_URL))
+        if ids is None:
+            return None
+        blob = {"ts": time.time(), "ids": ids}
+        if self._path:
+            try:
+                with open(self._path, "w", encoding="utf-8") as fh:
+                    json.dump(blob, fh)
+            except Exception as exc:
+                _logger.debug("[KEV] cache write failed: %r", exc)
+        return blob
+
+    def _ensure(self) -> Dict[str, Dict[str, Any]]:
+        if self._ids is not None:
+            return self._ids
+        with self._lock:
+            if self._ids is not None:
+                return self._ids
+            blob = self._load_file() or self._load_cached()
+            if blob is None:
+                blob = self._fetch_and_cache()
+            self._ids = (blob or {}).get("ids") or {}
+            if self._ids:
+                _logger.info("[KEV] %d known-exploited CVE yüklendi", len(self._ids))
+            else:
+                _logger.debug("[KEV] katalog boş (çevrimdışı/erişilemez) — NO-OP")
+            return self._ids
+
+    def is_known_exploited(self, cve_id: str) -> bool:
+        return str(cve_id or "").upper() in self._ensure()
+
+    def is_ransomware(self, cve_id: str) -> bool:
+        meta = self._ensure().get(str(cve_id or "").upper())
+        return bool(meta and meta.get("ransomware"))
+
+
+class EPSSProvider:
+    """FIRST.org EPSS skorları — anahtarsız. Verilen CVE id'leri için 0..1
+    olasılık döndürür (toplu sorgu, disk-önbellekli, çevrimdışı-güvenli)."""
+
+    _BATCH = 100
+
+    def __init__(self, http: HttpClient, cache_dir: Optional[str] = None,
+                 ttl_days: float = 1.0, online: bool = True) -> None:
+        self.http = http
+        self.ttl = max(0.0, ttl_days) * 86400.0
+        self.online = online
+        self._path = (os.path.join(cache_dir, "epss_scores.json")
+                      if cache_dir else None)
+        self._cache: Optional[Dict[str, float]] = None
+        self._lock = threading.Lock()
+
+    def _load(self) -> Dict[str, float]:
+        if self._cache is not None:
+            return self._cache
+        with self._lock:
+            if self._cache is not None:
+                return self._cache
+            self._cache = {}
+            if self._path and os.path.isfile(self._path):
+                try:
+                    with open(self._path, "r", encoding="utf-8") as fh:
+                        blob = json.load(fh)
+                    if not (self.ttl and (time.time() - float(blob.get("ts", 0))) > self.ttl):
+                        self._cache = {str(k).upper(): float(v)
+                                       for k, v in (blob.get("scores") or {}).items()}
+                except Exception:
+                    self._cache = {}
+            return self._cache
+
+    def _save(self) -> None:
+        if not self._path or self._cache is None:
+            return
+        try:
+            with open(self._path, "w", encoding="utf-8") as fh:
+                json.dump({"ts": time.time(), "scores": self._cache}, fh)
+        except Exception as exc:
+            _logger.debug("[EPSS] cache write failed: %r", exc)
+
+    def scores(self, cve_ids: List[str]) -> Dict[str, float]:
+        want = [c.upper() for c in cve_ids if _CVE_ID_RE.match(str(c or ""))]
+        if not want:
+            return {}
+        cache = self._load()
+        missing = [c for c in want if c not in cache]
+        if missing and self.online:
+            for i in range(0, len(missing), self._BATCH):
+                chunk = missing[i:i + self._BATCH]
+                data = self.http.get_json(EPSS_QUERY_URL, params={"cve": ",".join(chunk)})
+                if not isinstance(data, dict):
+                    continue
+                for row in data.get("data") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    cid = str(row.get("cve") or "").upper()
+                    try:
+                        cache[cid] = float(row.get("epss"))
+                    except (TypeError, ValueError):
+                        continue
+            self._save()
+        return {c: cache[c] for c in want if c in cache}
+
+
+def enrich_with_exploit_intel(matches: Dict[str, List["CVE"]],
+                              kev: Optional[KEVCatalog],
+                              epss: Optional[EPSSProvider]) -> Dict[str, List["CVE"]]:
+    """Eşleşen tüm CVE'leri KEV (exploit_known/ransomware) ve EPSS (olasılık) ile
+    zenginleştirir. kev/epss None ise ya da beslemeler boşsa hiçbir şeyi bozmaz."""
+    all_ids = sorted({c.id for cves in matches.values() for c in cves
+                      if _CVE_ID_RE.match(str(c.id or ""))})
+    if not all_ids:
+        return matches
+    epss_map: Dict[str, float] = {}
+    if epss is not None:
+        try:
+            epss_map = epss.scores(all_ids)
+        except Exception as exc:
+            _logger.debug("[EPSS] enrich failed: %r", exc)
+    for cves in matches.values():
+        for c in cves:
+            cid = str(c.id or "").upper()
+            if kev is not None:
+                try:
+                    if kev.is_known_exploited(cid):
+                        c.exploit_known = True
+                        c.kev_ransomware = kev.is_ransomware(cid)
+                except Exception as exc:
+                    _logger.debug("[KEV] enrich failed for %s: %r", cid, exc)
+            if cid in epss_map:
+                c.epss = epss_map[cid]
+    return matches
+
+
+# ---------------------------------------------------------------------------
 # Matcher
 # ---------------------------------------------------------------------------
 
@@ -450,11 +670,15 @@ class CVEMatcher:
     def __init__(self, sources: List[CVESource],
                  cache: Optional[CVECache] = None,
                  budget_seconds: float = 60.0,
-                 max_products: int = 50) -> None:
+                 max_products: int = 50,
+                 kev: Optional[KEVCatalog] = None,
+                 epss: Optional[EPSSProvider] = None) -> None:
         self.sources = sources
         self.cache = cache
         self.budget = max(1.0, budget_seconds)
         self.max_products = max(1, max_products)
+        self.kev = kev
+        self.epss = epss
 
     @staticmethod
     def _key(product: DetectedProduct) -> str:
@@ -481,6 +705,12 @@ class CVEMatcher:
                 results[key] = cves
         _logger.info("[CVE] %d product(s) → %d with known CVEs",
                      len(seen), len(results))
+        # Exploit-istihbaratı zenginleştirme (KEV/EPSS) — anahtarsız, NO-OP güvenli.
+        if (self.kev is not None or self.epss is not None) and results:
+            try:
+                enrich_with_exploit_intel(results, self.kev, self.epss)
+            except Exception as exc:
+                _logger.debug("[CVE] exploit-intel enrich skipped: %r", exc)
         return results
 
     def _lookup_one(self, key: str, product: DetectedProduct) -> List[CVE]:
@@ -542,18 +772,31 @@ def build_matcher(config: Optional[Dict[str, Any]] = None,
     budget = float(cve_cfg.get("budget_seconds", 60.0) or 60.0)
     max_products = int(cve_cfg.get("max_products", 50) or 50)
     ttl_days = float(cve_cfg.get("cache_ttl_days", 7.0) or 7.0)
+    online = bool(cve_cfg.get("online", True))
+    # KEV/EPSS besleme önbellek tazeliği (gün) — hızlı değişir, kısa TTL.
+    intel_ttl = float(cve_cfg.get("exploit_intel_ttl_days", 1.0) or 1.0)
+    want_kev = bool(cve_cfg.get("use_kev", True))
+    want_epss = bool(cve_cfg.get("use_epss", True))
+    kev_file = str(cve_cfg.get("kev_file") or os.environ.get("WS_KEV_FILE", "") or "")
 
     http = HttpClient(timeout=timeout, api_key=api_key)
     sources: List[CVESource] = [OSVProvider(http), NVDProvider(http)]
     cache = CVECache(cache_dir, ttl_days=ttl_days) if cache_dir else None
+    # KEV/EPSS: anahtarsız kamu beslemeleri; çevrimdışıyken/erişilemezken NO-OP.
+    kev = (KEVCatalog(http, cache_dir=cache_dir, ttl_days=intel_ttl, online=online,
+                      kev_file=kev_file)
+           if want_kev else None)
+    epss = (EPSSProvider(http, cache_dir=cache_dir, ttl_days=intel_ttl, online=online)
+            if want_epss else None)
     return CVEMatcher(sources, cache=cache, budget_seconds=budget,
-                      max_products=max_products)
+                      max_products=max_products, kev=kev, epss=epss)
 
 
 __all__ = [
     "CVE", "severity_from_cvss",
     "HttpClient", "CVECache",
     "CVESource", "CVESourceError", "OSVProvider", "NVDProvider",
+    "KEVCatalog", "EPSSProvider", "enrich_with_exploit_intel",
     "CVEMatcher", "build_matcher",
-    "OSV_QUERY_URL", "NVD_CVE_URL",
+    "OSV_QUERY_URL", "NVD_CVE_URL", "KEV_FEED_URL", "EPSS_QUERY_URL",
 ]

@@ -1271,20 +1271,31 @@ _CVE_CONF_RANK = {"confirmed": 3, "firm": 2, "tentative": 1, "potential": 0}
 
 
 def _cve_priority_key(finding):
-    """Sıralama anahtarı (büyük = önce): severity > yenilik(yıl) > CVSS > güven.
+    """Sıralama anahtarı (büyük = önce): KEV > severity > yenilik(yıl) > CVSS >
+    EPSS > güven.
 
-    Eşleşme güveni (firm > tentative > potential) en küçük tiebreaker: aynı
-    severity/yıl/CVSS'te, kesin eşleşmiş CVE zayıf-tahmin olanın üstünde listelenir.
+    KEV (CISA Known Exploited) EN ÜSTTE: vahşi-doğada sömürüldüğü DOĞRULANMIŞ bir
+    CVE, teorik bir High/Critical'dan daha aciledir — "gerçekten sömürülüyor mu"
+    önceliklendirmesinin tüm amacı budur. EPSS (sömürülme olasılığı) CVSS'ten
+    sonraki ayırıcı; eşleşme güveni (firm>tentative>potential) en küçük tiebreaker.
     """
     ev = finding.get("evidence") or {}
     try:
         cvss = float(ev.get("cvss")) if ev.get("cvss") is not None else 0.0
     except (TypeError, ValueError):
         cvss = 0.0
+    try:
+        epss = float(ev.get("epss")) if ev.get("epss") is not None else 0.0
+    except (TypeError, ValueError):
+        epss = 0.0
     conf = _CVE_CONF_RANK.get(
         str(finding.get("confidence") or ev.get("match_confidence") or "").strip().lower(), 1)
-    return (_cve_severity_rank(finding.get("severity")),
-            _cve_year(ev.get("cve_id")), cvss, conf)
+    kev = 2 if ev.get("exploit_known") else 0
+    if ev.get("kev_ransomware"):
+        kev = 3                         # fidye-yazılımı kampanyası → en tepe
+    return (kev,
+            _cve_severity_rank(finding.get("severity")),
+            _cve_year(ev.get("cve_id")), cvss, epss, conf)
 
 
 def _correlate_cve(url, results, session, config):
@@ -1355,19 +1366,34 @@ def _correlate_cve(url, results, session, config):
             det_src = getattr(c, "det_source", "") or ""
             det_port = getattr(c, "det_port", None)
             src_label = det_src + (f":{det_port}" if det_port else "")
+            kev = bool(getattr(c, "exploit_known", False))
+            kev_rw = bool(getattr(c, "kev_ransomware", False))
+            epss_val = getattr(c, "epss", None)
+            # KEV = vahşi-doğada sömürüldüğü DOĞRULANMIŞ → en yüksek aciliyet.
+            # Etiketi detayın başına koy ki rapor/okuyucu anında görsün.
+            kev_tag = ""
+            if kev:
+                kev_tag = "[AKTİF SÖMÜRÜLÜYOR — CISA KEV] "
+                if kev_rw:
+                    kev_tag = "[AKTİF SÖMÜRÜLÜYOR — CISA KEV / FİDYE YAZILIMI] "
+            epss_tag = ""
+            if isinstance(epss_val, (int, float)):
+                epss_tag = f" [EPSS {epss_val * 100:.1f}%]"
             finding = {
                 "type": "Known Vulnerability (CVE)",
                 "severity": c.severity,
                 "url": url,
                 "parameter": f"{c.product} {c.version}".strip(),
-                "detail": (f"{c.id}: {c.product} {c.version} — {c.summary[:160]}"
-                           + (f" [kaynak: {src_label}]" if src_label else "")).strip(),
+                "detail": (kev_tag + f"{c.id}: {c.product} {c.version} — {c.summary[:160]}"
+                           + (f" [kaynak: {src_label}]" if src_label else "")
+                           + epss_tag).strip(),
                 "confidence": mconf,
                 "detection_method": "version-cpe-correlation",
                 "evidence": {
                     "cve_id": c.id, "product": c.product, "version": c.version,
                     "cvss": c.cvss, "severity": c.severity, "source": c.source,
                     "cpe": c.cpe, "references": c.references[:5],
+                    "exploit_known": kev, "kev_ransomware": kev_rw, "epss": epss_val,
                     # Tespit menşei — versiyonun NEREDEN geldiği (CVE DB'si değil).
                     "detected_from": det_src, "detected_port": det_port,
                     "detection_confidence": getattr(c, "det_confidence", None),

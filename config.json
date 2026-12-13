@@ -280,7 +280,12 @@
       "max_verify_ids": 30,
       "max_per_product_display": 15,
       "hard_cap": false,
-      "feed_payloads": true
+      "feed_payloads": true,
+      "use_kev": true,
+      "use_epss": true,
+      "exploit_intel_ttl_days": 1,
+      "_kev_file_comment": "CISA bot-filtresi çevrimiçi beslemeyi 403'leyebilir; known_exploited_vulnerabilities.json'u elle indirip yolunu buraya (veya WS_KEV_FILE env) verin — en güvenilir yol. Boşsa çevrimiçi denenir, olmazsa KEV atlanır (EPSS yine çalışır).",
+      "kev_file": ""
     },
     "ffuf": {
       "enabled": true
