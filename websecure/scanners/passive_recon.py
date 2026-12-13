@@ -897,6 +897,16 @@ class CloudBucketScanner(BaseScanner):
                 evidence=evidence)
         if (self._private_signal(provider, status, body)
                 and provider not in getattr(self, "_indistinct", set())):
+            # Taban çizgisi taramanın BAŞINDA bir kez alınıyor; Tor çıkışı sonradan
+            # değişince Google/AWS o çıkışa her ada 403 AccessDenied verebiliyor
+            # (circlecoffee 2026-12-13: var olmayan 51 GCS kovası "Private" raporlandı,
+            # aynı adlar doğrudan ve Tor'da 404 NoSuchBucket). Her olumlu yanıtı AYNI
+            # anda rastgele bir adla yeniden sına; o da "kısıtlı" diyorsa ayırt edici değil.
+            if self._random_name_looks_private(provider):
+                if not hasattr(self, "_indistinct"):
+                    self._indistinct = set()
+                self._indistinct.add(provider)
+                return None
             return self.create_finding(
                 type=f"{p.label}: Tespit Edildi (Private)", url=url, severity="Info",
                 details=f"{p.label} '{name}' mevcut, erişim kısıtlı ({origin}).",
