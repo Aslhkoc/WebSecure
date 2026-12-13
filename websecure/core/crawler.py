@@ -343,10 +343,13 @@ class OpenAPIImporter:
     ]
     _HTTP_METHODS: Set[str] = {"get", "post", "put", "patch", "delete", "options", "head"}
 
-    def discover(self, base_url: str, session: Any) -> Optional[Dict[str, Any]]:
+    def discover(self, base_url: str, session: Any,
+                 deadline: Optional[float] = None) -> Optional[Dict[str, Any]]:
         """Probe common paths to find an OpenAPI / Swagger spec. Returns parsed dict or None."""
         base = base_url.rstrip("/")
         for path in self._PATHS:
+            if _deadline_passed(deadline):
+                break
             try:
                 r = session.get(base + path, timeout=8)
                 if r.status_code != 200:
@@ -404,8 +407,9 @@ class OpenAPIImporter:
         _logger.info(f"[OpenAPIImporter] {len(out)} endpoints extracted from spec")
         return out
 
-    def run(self, base_url: str, session: Any) -> List[EndpointMeta]:
-        spec = self.discover(base_url, session)
+    def run(self, base_url: str, session: Any,
+            deadline: Optional[float] = None) -> List[EndpointMeta]:
+        spec = self.discover(base_url, session, deadline=deadline)
         return self.extract_endpoints(spec, base_url) if spec else []
 
     def _resolve_server(self, spec: Dict[str, Any], base_url: str) -> str:
@@ -443,8 +447,11 @@ class GraphQLSchemaImporter:
     }
     _PATHS: List[str] = ["/graphql", "/api/graphql", "/gql", "/v1/graphql", "/graph"]
 
-    def run(self, base_url: str, session: Any) -> List[EndpointMeta]:
+    def run(self, base_url: str, session: Any,
+            deadline: Optional[float] = None) -> List[EndpointMeta]:
         for path in self._PATHS:
+            if _deadline_passed(deadline):
+                break
             url = base_url.rstrip("/") + path
             try:
                 r = session.post(
@@ -569,7 +576,8 @@ class APIVersionScanner:
         "/info", "/version", "/docs", "/metrics", "/debug",
     ]
 
-    def scan(self, base_url: str, session: Any, timeout: int = 5) -> List[EndpointMeta]:
+    def scan(self, base_url: str, session: Any, timeout: int = 5,
+             deadline: Optional[float] = None) -> List[EndpointMeta]:
         base = base_url.rstrip("/")
         found: List[EndpointMeta] = []
         # Varlık = "yok" sayfasından farklı yanıt (zorunlu kalıp). Eskiden ham
@@ -585,6 +593,11 @@ class APIVersionScanner:
 
         for prefix in self._PREFIXES:
             for ep in self._ENDPOINTS:
+                # 15×30 = 450 tahmin; Tor ban beklemesinde (~30 sn) aşamalar
+                # arası kontrol yetmiyordu → faz watchdog'u aşıyordu (circlecoffee).
+                if _deadline_passed(deadline):
+                    _logger.info(f"[APIVersionScanner] son an doldu — {len(found)} uçla kısmi dönüş")
+                    return found
                 url = base + prefix + ep
                 try:
                     r = session.get(url, timeout=timeout, allow_redirects=False)
@@ -673,18 +686,20 @@ class ParameterMiner:
         session: Any,
         wordlist: Optional[List[str]] = None,
         methods: Optional[List[str]] = None,
+        deadline: Optional[float] = None,
     ) -> Dict[str, List[str]]:
         """Returns {url: [active_param_names]} for GET and POST."""
         wl = wordlist or self._resolve_wordlist()
         active: List[str] = []
         for method in (methods or ["GET", "POST"]):
-            for param in self._mine_method(url, session, method, wl):
+            for param in self._mine_method(url, session, method, wl, deadline):
                 if param not in active:
                     active.append(param)
         return {url: active}
 
     def _mine_method(
-        self, url: str, session: Any, method: str, wordlist: List[str]
+        self, url: str, session: Any, method: str, wordlist: List[str],
+        deadline: Optional[float] = None,
     ) -> List[str]:
         baseline = self._request(session, method, url, {})
         if baseline is None:
@@ -693,6 +708,8 @@ class ParameterMiner:
         found: List[str] = []
 
         for chunk in _chunks(wordlist, self.chunk_size):
+            if _deadline_passed(deadline):
+                break
             probe = {p: f"ws{i:04d}" for i, p in enumerate(chunk)}
             result = self._request(session, method, url, probe)
             if result is None:
@@ -849,24 +866,27 @@ class CrawlerOrchestrator:
             return True
 
         if self._openapi and _go():
-            result.api_endpoints.extend(self._openapi.run(target, session))
+            result.api_endpoints.extend(self._openapi.run(target, session, deadline=deadline))
 
         if self._graphql and _go():
-            result.api_endpoints.extend(self._graphql.run(target, session))
+            result.api_endpoints.extend(self._graphql.run(target, session, deadline=deadline))
 
         if self._grpc and _go():
             host = urlparse(target).hostname or target
             result.grpc_services.extend(self._grpc.probe(host))
 
         if self._version and _go():
-            result.api_endpoints.extend(self._version.scan(target, session))
+            result.api_endpoints.extend(self._version.scan(target, session, deadline=deadline))
 
         if self._param:
             for url in result.endpoints[: self._param_mine_limit]:
                 if not _go():
                     break
-                result.discovered_params.update(self._param.mine(url, session))
+                result.discovered_params.update(self._param.mine(url, session, deadline=deadline))
 
+        # Aşama İÇİNDE son an dolduysa da sonuç kısmidir (rapor "partial:deadline").
+        if _deadline_passed(deadline):
+            result.stopped_early = True
         result.sitemap = json.loads(self._sitemap.generate(result, target, "json"))
         _logger.info(
             f"[CrawlerOrchestrator] Complete: {len(result.endpoints)} pages, "
