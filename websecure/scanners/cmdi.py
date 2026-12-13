@@ -425,7 +425,7 @@ class CmdiScanner(BaseScanner):
                         if str(i.get("type", "text")).lower() not in skipped and i.get("name")]
             if not fuzzable:
                 continue
-            base_data = {i["name"]: (i.get("value") or "test") for i in inputs if i.get("name")}
+            base_data = self.form_base_data(inputs)
             _captured = form if form.get("source") == "spa_submit_capture" else None
             # Benign baseline across both content types (form + JSON).
             base_text = ""

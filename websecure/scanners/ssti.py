@@ -778,7 +778,7 @@ class SSTIScanner(BaseScanner):
         başlıklar) kabul eder; form-encoded tur boşa istek olur, atlanır."""
         skipped_types = {"submit", "button", "image", "reset", "file"}
         fuzzable = [i for i in inputs if i.get("type", "text") not in skipped_types]
-        base_data = {i["name"]: i.get("value", "") for i in inputs if i.get("name")}
+        base_data = self.form_base_data(inputs)
         if form is not None:
             self._scan_json_body(action, fuzzable, base_data, form=form)
             return

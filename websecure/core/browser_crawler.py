@@ -113,6 +113,8 @@ except Exception:  # pragma: no cover - import güvenliği
 
 from websecure.core.utils.net import host_matches as _host_matches
 from websecure.core.utils.net import is_tenant_backend_host as _is_tenant_backend_host
+from websecure.core.form_parser import BENIGN_BY_CONTEXT as _BENIGN_BY_CONTEXT
+from websecure.core.form_parser import classify_input_context as _classify_input_context
 
 try:
     from websecure.core.utils.net import is_junk_url as _is_junk_url
@@ -691,13 +693,17 @@ class BrowserCrawler:
                         if link not in self._result.endpoints:
                             self._result.endpoints.append(link)
 
-                # Extract forms
+                # Extract forms — React/Vue denetimli alanlarında çoğu zaman
+                # ``name`` YOKTUR (değer state'ten fetch'e gider, alan id ile
+                # bağlanır). Yalnız ``i.name`` okununca bu alanlar adsız kalıyor,
+                # tarayıcılar "adsız" deyip e-posta/şifre/kart alanını HİÇ
+                # denemiyordu → id (ve model bağı) yedek ad.
                 forms_data = await page.evaluate("""
                         () => Array.from(document.querySelectorAll('form')).map(f => ({
                             action: f.action || window.location.href,
                             method: f.method || 'GET',
                             inputs: Array.from(f.querySelectorAll('input,textarea,select')).map(i => ({
-                                name: i.name,
+                                name: i.name || i.getAttribute('ng-model') || i.getAttribute('v-model') || i.id || '',
                                 type: i.type || 'text',
                                 value: i.value || ''
                             }))
@@ -779,8 +785,25 @@ class BrowserCrawler:
     # Gönderim yakalama listesinin üst sınırı (bellek; uzun SPA'larda beacon seli).
     _MAX_SUBMISSION_RECORDS = 400
     _SUBMIT_SETTLE_MS = 1500
-    # Ödeme alanı içeren formlar gönderilmez (keşif aşamasında yan etki istemeyiz).
-    _NO_SUBMIT_CONTEXTS = frozenset({"card", "cvv", "iban", "expiry"})
+    # Ödeme alanı içeren formlar "kuru" gönderilir: tarayıcı API isteğini oluşturur,
+    # biçimi (uç + JSON anahtarları) kaydedilir ama istek SUNUCUYA ULAŞMADAN kesilir
+    # → keşif aşamasında ödeme/sipariş yan etkisi yok. Eskiden bu formlar hiç
+    # gönderilmiyordu; ödeme API'si yakalanmadığından kart/CVV/IBAN alanlarına
+    # hiçbir tarayıcı yük atamıyordu.
+    _DRY_SUBMIT_CONTEXTS = frozenset({"card", "cvv", "iban", "expiry"})
+
+    @staticmethod
+    async def _abort_writes(route, request) -> None:
+        """Kuru gönderim: XHR/fetch yazma isteğini kes, gerisini sıradaki
+        yöneticiye (kapsam bekçisi) bırak. ``request`` olayı kesilmeden ÖNCE
+        tetiklendiğinden gönderim kaydı yine alınır."""
+        try:
+            if request.resource_type in ("xhr", "fetch") and request.method in ("POST", "PUT", "PATCH"):
+                await route.abort("blockedbyclient")
+                return
+            await route.fallback()
+        except Exception as exc:
+            _logger.debug("[BrowserCrawler] kuru gönderim: %r", exc)
 
     async def _capture_spa_submissions(self, page, page_url: str,
                                        forms_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -790,7 +813,8 @@ class BrowserCrawler:
         SPA formunun DOM ``action``'ı sayfanın kendisidir (``/#/login``); veri
         JS ile ``POST /rest/user/login {"email","password"}`` olarak gider. Eskiden
         tarayıcılar formu sayfa URL'sine gönderiyordu → login SQLi hiç denenmedi (O7b).
-        Yalnız action'ı sayfanın kendisi olan formlar; ödeme alanlı formlar hariç."""
+        Yalnız action'ı sayfanın kendisi olan formlar; ödeme alanlı formlar kuru
+        gönderilir (istek kaydedilir, sunucuya gitmez)."""
         out: List[Dict[str, Any]] = []
         page_base = page_url.split("#", 1)[0].rstrip("/")
         spa_idx = [i for i, f in enumerate(forms_data or [])
@@ -814,8 +838,9 @@ class BrowserCrawler:
                         " aria: e.getAttribute('aria-label') || '', visible: !!e.offsetParent,"
                         " required: !!e.required})")
                     fields.append((el, meta, _classify_input_context(meta)))
-                if not fields or any(c in self._NO_SUBMIT_CONTEXTS for _, _, c in fields):
+                if not fields:
                     continue
+                dry = any(c in self._DRY_SUBMIT_CONTEXTS for _, _, c in fields)
                 for el, meta, ctx in fields:
                     # Zorunlu onay kutusu (kayıt formundaki "koşulları kabul
                     # ediyorum") işaretlenmezse form istemci tarafında reddedilir
@@ -834,12 +859,23 @@ class BrowserCrawler:
                     except Exception as exc:
                         _logger.debug("[BrowserCrawler] fill %s: %s", meta.get("name"), exc)
                 before = len(self._submission_requests)
-                await self._submit_form_handle(form)
-                await page.wait_for_timeout(self._SUBMIT_SETTLE_MS)
+                if dry:
+                    await page.route("**/*", self._abort_writes)
+                try:
+                    await self._submit_form_handle(form)
+                    await page.wait_for_timeout(self._SUBMIT_SETTLE_MS)
+                finally:
+                    if dry:
+                        try:
+                            await page.unroute("**/*", self._abort_writes)
+                        except Exception as exc:
+                            _logger.debug("[BrowserCrawler] unroute: %r", exc)
                 rec = _first_json_submission(self._submission_requests[before:])
                 if rec is None:
                     continue
                 rec["captured_from"] = page_url
+                if dry:
+                    rec["dry_captured"] = True
                 scope = _submission_scope(rec["action"], page_url,
                                           self.config.extra_scope_hosts,
                                           self.config.auto_tenant_backends)
@@ -1084,142 +1120,6 @@ def _looks_like_spa_shell(html: str) -> bool:
     return any(m in head for m in _SPA_SHELL_MARKERS)
 
 
-# SPA form-gönderim yakalama (_capture_spa_submissions) için alan sınıflandırma +
-# zararsız varsayılan değerler (headless; form API isteğini bir kez tetikler).
-# Alan bağlamına göre benign (zararsız) varsayılan değerler — hedef-DIŞI alanlar
-# formun geçerli kalması için bunlarla doldurulur, böylece submit gerçekten gider.
-_BENIGN_BY_CONTEXT: Dict[str, str] = {
-    "email":     "tester@example.com",
-    "username":  "tester",
-    "password":  "Passw0rd!23",
-    "card":      "4111111111111111",
-    "cvv":       "123",
-    "iban":      "DE89370400440532013000",
-    "expiry":    "12/29",
-    "phone":     "5551234567",
-    "name":      "Test User",
-    "address":   "Test Mah. 1 Sok. No:1",
-    "numeric":   "12",
-    "birthdate": "01/01/1990",
-    "url":       "https://example.com",
-    "raffle":    "TEST123",
-    "search":    "test",
-    "comment":   "test mesaji",
-    "generic":   "test",
-}
-
-def _classify_input_context(meta: Dict[str, Any]) -> str:
-    """Bir input alanını içeriğine göre sınıflandır — site yapımcılarının kullandığı
-    GENİŞ id/name/placeholder/autocomplete/aria kalıp kümesiyle (Türkçe + İngilizce).
-
-    Amaç: sitedeki HER input alanını (ad, soyad, e-posta, telefon, kart no, CVV,
-    adres, posta kodu, doğum tarihi, çekiliş/kupon kodu, miktar, yorum...) doğru
-    sınıfa oturtup uygun payload'ı vermek. Önce HTML `autocomplete` standardı
-    token'larına bakar (en güvenilir), sonra serbest name/id/placeholder sezgisi.
-    """
-    t = str(meta.get("type") or "text").lower()
-    ac = str(meta.get("autocomplete") or "").lower().strip()
-    blob = " ".join(str(meta.get(k) or "") for k in
-                    ("name", "id", "placeholder", "autocomplete", "aria")).lower()
-
-    def has(*ks: str) -> bool:
-        return any(k in blob for k in ks)
-
-    # --- 1) HTML autocomplete standardı (en yüksek güven) ---
-    _AC = {
-        "cc-number": "card", "cc-csc": "cvv", "cc-exp": "expiry",
-        "cc-exp-month": "expiry", "cc-exp-year": "expiry",
-        "email": "email", "username": "username",
-        "tel": "phone", "tel-national": "phone",
-        "given-name": "name", "family-name": "name", "additional-name": "name",
-        "street-address": "address", "address-line1": "address",
-        "address-line2": "address", "address-level1": "address",
-        "address-level2": "address", "country": "address", "country-name": "address",
-        "postal-code": "numeric", "bday": "birthdate", "organization": "address",
-    }
-    if ac in _AC:
-        return _AC[ac]
-    if ac in ("new-password", "current-password"):
-        return "password"
-
-    # --- 2) Ödeme / gizli alanlar (en spesifik sezgi önce) ---
-    if t == "password" or has("password", "passwd", "pwd", "şifre", "sifre", "parola"):
-        return "password"
-    if has("cardnumber", "card_number", "card-number", "cc-number", "ccnumber", "cardno",
-           "card_no", "card-no", "creditcard", "credit-card", "cc_num", "kredikart",
-           "kartnumar", "kart_no", "kart-no", "kartno", "card number"):
-        return "card"
-    if has("cvv", "cvc", "cvv2", "cvc2", "csc ", "securitycode", "security-code",
-           "security code", "güvenlik kod", "guvenlik kod", "güvenlikkod", "guvenlikkod"):
-        return "cvv"
-    if "iban" in blob:
-        return "iban"
-    if has("expir", "exp-date", "exp_date", "expdate", "exp_month", "exp_year",
-           "exp-month", "exp-year", "son kullan", "sonkullan", "mm/yy", "aa/yy", "valid thru"):
-        return "expiry"
-
-    # --- 3) Kimlik / iletişim ---
-    if t == "email" or has("email", "e-mail", "e_mail", "e-posta", "eposta", "mailadr"):
-        return "email"
-    if t == "tel" or has("phone", "telephone", "mobile", "gsm", "telefon", "phonenumber",
-           "phone_number", "phone-number", "msisdn", "contactnumber", "cellphone",
-           "cep telefon", "ceptelefon"):
-        return "phone"
-    if has("username", "user_name", "user-name", "userid", "user_id", "uname", "nickname",
-           "kullanıcıad", "kullaniciad", "kullanıcı ad", "kullanici ad", "loginname",
-           "login_name"):
-        return "username"
-
-    # --- 4) Ad / soyad / unvan (serbest metin) ---
-    if has("surname", "lastname", "last_name", "last-name", "familyname", "family_name",
-           "family-name", "soyad", "soyisim", "firstname", "first_name", "first-name",
-           "givenname", "given_name", "fname", "lname", "fullname", "full_name",
-           "full-name", "namesurname", "ad soyad", "adsoyad", "adınız", "adiniz",
-           "isim", "isminiz", "your name", "yourname"):
-        return "name"
-
-    # --- 5) Adres / lokasyon / kurum ---
-    if has("address", "adres", "street", "sokak", "mahalle", "cadde", "billing",
-           "shipping", "apartment", "building", "city", "şehir", "sehir", "town",
-           "ilçe", "ilce", "district", "province", "country", "ülke", "ulke",
-           "company", "organization", "organisation", "firma", "şirket", "sirket",
-           "kurum"):
-        return "address"
-
-    # --- 6) Sayısal alanlar (telefon dışı): posta/yaş/miktar/kimlik no ---
-    if has("zip", "postal", "postcode", "posta kod", "postakod", "posta_kod", "zipcode",
-           "plz", "age", "yaş", "quantity", "qty", "adet", "miktar", "amount", "tutar",
-           "price", "fiyat", "stok", "stock", "tckn", "kimlik no", "kimlikno",
-           "national id", "nationalid", "ssn", "vergi no", "vergino"):
-        return "numeric"
-
-    # --- 7) Doğum tarihi ---
-    if has("birth", "dob", "doğum", "dogum", "bday", "birthday", "dateofbirth",
-           "date_of_birth"):
-        return "birthdate"
-
-    # --- 8) Çekiliş / kupon / promosyon / davet kodu ---
-    if has("raffle", "çekiliş", "cekilis", "draw", "lottery", "kupon", "coupon", "promo",
-           "promocode", "promo_code", "indirim kod", "discount", "giftcard", "gift_card",
-           "voucher", "referral", "davet kod", "invite", "referans"):
-        return "raffle"
-
-    # --- 9) URL / link alanları ---
-    if t == "url" or has("website", "homepage", "weburl", "web site", " url", "url ",
-           "redirect", "return ", "callback", "goto", "site adres"):
-        return "url"
-
-    # --- 10) Arama / mesaj-yorum (textarea dahil) ---
-    if str(meta.get("name") or "").lower() == "q" or has("search", "query", "arama",
-           "filter", "keyword"):
-        return "search"
-    if meta.get("tag") == "textarea" or has("comment", "message", "mesaj", "review",
-           "feedback", "bio", "about", "description", "açıklama", "aciklama", "content",
-           "body", "post", "yorum", "note", "subject", "konu", "başlık", "baslik",
-           "detay", "title"):
-        return "comment"
-
-    return "generic"
 
 
 __all__ = [

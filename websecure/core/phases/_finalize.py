@@ -3,6 +3,7 @@
 websecure.core.phases paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
 
+import re
 from typing import Dict
 from typing import List
 from typing import Optional
@@ -137,12 +138,32 @@ def _setup_oast_domain(ctx) -> Optional[str]:
 _OAST_STRONG_PROTOCOLS = frozenset({"http", "https", "smtp", "ldap", "smb", "ftp"})
 
 
+# crlf_injection.MAIL_INJECTION_LOCALPART ile aynı önek: "<önek>-<alan>@<oast>".
+_MAIL_HDR_RX = re.compile(r"ws-mailhdr(?:-([a-z0-9]+))?@", re.I)
+
+
 def _oast_finding(event: dict) -> dict:
     proto_l = str(event.get("protocol") or event.get("type") or "dns").lower()
     proto = proto_l.upper()
     remote = event.get("remote-address") or event.get("remote_address") or "?"
     uniq = event.get("full-id") or event.get("unique-id") or ""
     strong = proto_l in _OAST_STRONG_PROTOCOLS
+    mail_hdr = _MAIL_HDR_RX.search(str(event.get("raw-request") or event.get("raw") or ""))
+    if proto_l == "smtp" and mail_hdr:
+        field = mail_hdr.group(1) or "?"
+        return {
+            "type": "Email Header Injection (SMTP OOB)",
+            "severity": "High", "confidence": "high", "verified": True,
+            "location": uniq,
+            "param": field,
+            "message": (f"'{field}' form alanına enjekte edilen 'Bcc:' satırı ayrı e-posta "
+                        f"başlığı oldu: sunucu iletiyi bizim OAST adresimize de gönderdi "
+                        f"(kaynak MTA: {remote}). Saldırgan siteden istediği alıcıya "
+                        "e-posta yollatabilir (spam/oltalama aktarımı)."),
+            "evidence": {"interactsh_event": event},
+            "source": "interactsh",
+            "tags": ["oast", "oob", "smtp", "email_header_injection"],
+        }
     msg = (f"Out-of-band {proto} callback alındı (kaynak: {remote}) — kör SSRF/RCE/XXE onayı"
            if strong else
            f"Out-of-band {proto} sorgusu alındı (kaynak: {remote}) — çözümleme ara katmandan "

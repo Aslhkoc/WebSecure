@@ -248,7 +248,7 @@ class NoSQLiScanner(BaseScanner):
         if not fuzzable:
             return
 
-        base_data = {i["name"]: i.get("value", "test") for i in inputs if i.get("name")}
+        base_data = self.form_base_data(inputs)
 
         _hdrs, _, base_json = self.captured_form_shape(form, base_data)
 

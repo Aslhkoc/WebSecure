@@ -22,6 +22,7 @@ import requests
 # WebSecure Imports
 from websecure.core.utils import canonicalize_url, same_origin
 from websecure.core.http import verify_for_phase
+from websecure.core.analysis import html_input_name as _html_input_name
 from websecure.core.reporting import (
     counters_inc, counters_add_bytes, add_result
 )
@@ -666,9 +667,10 @@ class WebCrawler:
                         for f in forms:
                             inputs = []
                             for tag in f.find_all(["input", "textarea", "select"]):
-                                if tag.get("name"):
+                                _fname = _html_input_name(tag)
+                                if _fname:
                                     inputs.append({
-                                        "name": tag.get("name"),
+                                        "name": _fname,
                                         "type": tag.get("type", "text"),
                                         "value": tag.get("value", "")
                                     })
@@ -717,7 +719,7 @@ class WebCrawler:
                             # katlıyordu (SSTI/SQLi watchdog aşımı).
                             if i.find_parent("form") is not None:
                                 continue
-                            name = i.get("name") or i.get("id")
+                            name = _html_input_name(i)
                             if name:
                                 loose_inputs.append({
                                     "name": name,

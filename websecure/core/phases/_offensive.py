@@ -860,6 +860,15 @@ def _role_sessions_of(ctx) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+def _object_ref_endpoints(results, url: str) -> list:
+    """IDOR/yetki matrisi uçları: keşfedilen uçlar, çerçeve görüntü proxy'si
+    (/_next/image?w=96&q=75) hariç — boyut parametresini artırmak nesne erişimi
+    değildir, yalnız boşa istek (circlecoffee 2026-12-13: 16 istek)."""
+    from websecure.core.utils.net import is_framework_media_proxy
+    eps = (results.get("endpoints") if results else None) or [url]
+    return [e for e in eps if not (isinstance(e, str) and is_framework_media_proxy(e))] or [url]
+
+
 def _runner_idor(ctx) -> None:
     mod = _opt_import("websecure.scanners.idor")
     if not mod:
@@ -868,7 +877,7 @@ def _runner_idor(ctx) -> None:
     url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
     sess = getattr(ctx, "session", None)
     results = _ensure_results_bucket(ctx)
-    endpoints = results.get("endpoints", [url]) if results else [url]
+    endpoints = _object_ref_endpoints(results, url)
     role_sessions = _role_sessions_of(ctx)
     try:
         scanner_cls = getattr(mod, "IDORScanner", None)
@@ -896,7 +905,7 @@ def _runner_auth_matrix(ctx) -> None:
     url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
     sess = getattr(ctx, "session", None)
     results = _ensure_results_bucket(ctx)
-    endpoints = results.get("endpoints", [url]) if results else [url]
+    endpoints = _object_ref_endpoints(results, url)
     role_sessions = _role_sessions_of(ctx)
 
     try:
@@ -1185,7 +1194,9 @@ def _runner_crlf_injection(ctx) -> None:
     try:
         run_fn = getattr(mod, "run", None)
         if callable(run_fn):
-            run_fn(url, session=sess, debug=False, auth_ctx=auth_ctx)
+            # Formlar: e-posta gönderen formların alanlarına SMTP başlık enjeksiyonu.
+            run_fn(url, session=sess, debug=False, auth_ctx=auth_ctx,
+                   forms=_ctx_forms(getattr(ctx, "results", {}) or {}))
     except Exception as e:
         _logger.warning(f"[phases] CRLF Injection runner error: {e}")
         _report_phase_error("crlf_injection", "phases._runner_crlf_injection", e)

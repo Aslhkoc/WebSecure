@@ -1213,7 +1213,11 @@ def run_polyglot_probe(ctx) -> None:
         from urllib.parse import urlparse, parse_qsl, urlencode
 
         results = getattr(ctx, "results", {}) or {}
-        endpoints = list(results.get("endpoints", []) or [])
+        # Çerçeve görüntü proxy'si (/_next/image?url=&w=&q=) enjeksiyon yüzeyi
+        # değil: parametreleri yalnız görüntü boyutlandırır (yalnız SSRF anlamlı).
+        from websecure.core.utils.net import is_framework_media_proxy
+        endpoints = [e for e in (results.get("endpoints", []) or [])
+                     if not (isinstance(e, str) and is_framework_media_proxy(e))]
         if url not in endpoints:
             endpoints.insert(0, url)
 

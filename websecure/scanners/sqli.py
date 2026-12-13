@@ -1112,7 +1112,7 @@ class SQLInjectionScanner(BaseScanner):
             fuzzable = [i for i in inputs if i.get("type", "text") not in skipped]
 
             # Form baseline
-            base_data = {i.get("name"): i.get("value", "") for i in inputs if i.get("name")}
+            base_data = self.form_base_data(inputs)
             baseline_resp = self.fetch_baseline(action, method=method, data=base_data, timeout=10,
                                                 form=form if form.get("source") == "spa_submit_capture" else None)
             baseline_errors: set = set()
@@ -1155,7 +1155,7 @@ class SQLInjectionScanner(BaseScanner):
         time_threshold: float,
         form: Optional[Dict] = None,
     ) -> bool:
-        base_data = {i.get("name"): i.get("value", "") for i in inputs if i.get("name")}
+        base_data = self.form_base_data(inputs)
         _captured = form if (form or {}).get("source") == "spa_submit_capture" else None
 
         def probe(payload: str) -> Optional[Dict]:

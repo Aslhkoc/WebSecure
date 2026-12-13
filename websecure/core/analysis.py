@@ -50,6 +50,19 @@ _SENSITIVE_INPUT_NAMES = (
 )
 
 
+def html_input_name(tag: Any) -> str:
+    """Form alanının gönderimdeki adı: ``name``, yoksa ``id``.
+
+    SSR'li React/Next formlarında denetimli alanların çoğunda ``name`` yoktur;
+    değer JS ile ``{email, password}`` olarak gönderilir ve alan id ile bağlanır.
+    Yalnız ``name`` okunursa bu alanlar listeden düşer → e-posta/şifre/kart
+    alanlarına hiç yük gitmez."""
+    try:
+        return str(tag.get("name") or tag.get("id") or "").strip()
+    except Exception:
+        return ""
+
+
 def infer_form_method(action: str, inputs, declared_method: str = "GET") -> str:
     """
     Resolve the REAL submission method of a form.
@@ -93,7 +106,7 @@ def extract_forms(html: str, base_url: str) -> List[Dict[str, Any]]:
     for idx, form in enumerate(soup.find_all("form")):
         inputs_meta = []
         for inp in form.find_all(["input", "textarea", "select"]):
-            name = inp.get("name")
+            name = html_input_name(inp)
             if not name:
                 continue
             inputs_meta.append({
@@ -984,7 +997,14 @@ _CONTEXT_PATTERNS: Dict[InputContext, List[str]] = {
     InputContext.SEARCH: [r'^(q|query|search|s|keyword|term)$'],
     InputContext.URL_REDIRECT: [r'^(redirect|next|return|url|goto|dest)$'],
     InputContext.FILE_PATH: [r'^(file|path|doc|template|include|src)$'],
-    InputContext.CSRF_TOKEN: [r'^(csrf|xsrf|token)$', r'[-_]?(csrf|xsrf)[-_]?'],
+    # Çıplak ``token`` burada YOK: aynı ad OTP/doğrulama kodu (Supabase
+    # ``/auth/v1/verify {email, token}``), şifre-sıfırlama kodu ve davet kodu
+    # alanıdır — kullanıcı girdisi, saldırı yüzeyi. CSRF sayılıp atlanınca bu
+    # alanlara HİÇ yük gitmiyordu. Değere bakan karar: _is_server_issued_token.
+    InputContext.CSRF_TOKEN: [
+        r'^(csrf|xsrf|_token|authenticity_token|__requestverificationtoken|csrfmiddlewaretoken)$',
+        r'[-_]?(csrf|xsrf)[-_]?',
+    ],
     InputContext.SESSION: [r'^(session|sess|jsessionid|phpsessid)$'],
 }
 
@@ -992,7 +1012,9 @@ _CONTEXT_ATTACKS: Dict[InputContext, List[str]] = {
     InputContext.NUMERIC_ID: ["sqli", "nosqli", "idor"],
     InputContext.USERNAME: ["sqli", "nosqli", "xss"],
     InputContext.PASSWORD: ["sqli", "nosqli", "auth_bypass"], # User explicitly requested testing keys
-    InputContext.EMAIL: ["sqli", "nosqli", "header_injection", "xss"],
+    # rce: e-posta adresi sendmail/mail() komut satırına argüman olarak gider
+    # (``a@b.c -X/var/www/x.php``) — komut enjeksiyonunun klasik giriş noktası.
+    InputContext.EMAIL: ["sqli", "nosqli", "header_injection", "xss", "rce"],
 
     InputContext.SEARCH: ["xss", "sqli", "ssti"],
     InputContext.TEXT_CONTENT: ["xss", "ssti", "sqli"],
@@ -1038,6 +1060,18 @@ def _is_json(s: str) -> bool:
 def _is_xml(s: str) -> bool:
     s = s.strip()
     return s.startswith('<') and s.endswith('>') and ('<?xml' in s[:20] or '<root' in s or '<data' in s)
+
+_SERVER_TOKEN_RX = re.compile(r'^[A-Za-z0-9+/=_\-.:]{16,}$')
+
+
+def _is_server_issued_token(name_lower: str, value: str) -> bool:
+    """Adı çıplak ``token`` olan alan sunucunun koyduğu CSRF/nonce değeri mi?
+
+    Sunucu belirteci sayfayla birlikte DOLU gelir ve uzun rastgele dizedir. Boş
+    ya da kısa (6 haneli OTP) değer kullanıcının yazacağı koddur → enjeksiyon
+    hedefidir, atlanmaz."""
+    return name_lower == "token" and bool(_SERVER_TOKEN_RX.match(value or ""))
+
 
 def _is_jwt(s: str) -> bool:
     # eyJ... . eyJ... . ...
@@ -1091,6 +1125,9 @@ def analyze_input_context(
          return ContextAnalysisResult(InputContext.JSON_BODY, 0.9, _CONTEXT_ATTACKS[InputContext.JSON_BODY])
          
     # 3. Name Pattern Matching
+    if _is_server_issued_token(name_lower, value_str):
+        return ContextAnalysisResult(InputContext.CSRF_TOKEN, 0.9, [],
+                                     skip_reason=_SKIP_CONTEXTS[InputContext.CSRF_TOKEN])
     for ctx, patterns in _CONTEXT_PATTERNS.items():
         for pattern in patterns:
             if re.search(pattern, name_lower, re.IGNORECASE):

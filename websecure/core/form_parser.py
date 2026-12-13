@@ -144,6 +144,175 @@ def _classify_input(inp: Dict[str, Any]) -> Dict[str, Any]:
     return inp
 
 
+# Alan sınıflandırma + zararsız varsayılan değerler — tek kaynak. Tüketiciler:
+# browser_crawler (SPA formunu bir kez gönderip API isteğini yakalar) ve
+# benign_form_data (enjeksiyon tarayıcılarının kardeş alan değerleri).
+# Alan bağlamına göre benign (zararsız) varsayılan değerler — hedef-DIŞI alanlar
+# formun geçerli kalması için bunlarla doldurulur, böylece submit gerçekten gider.
+BENIGN_BY_CONTEXT: Dict[str, str] = {
+    "email":     "tester@example.com",
+    "username":  "tester",
+    "password":  "Passw0rd!23",
+    "card":      "4111111111111111",
+    "cvv":       "123",
+    "iban":      "DE89370400440532013000",
+    "expiry":    "12/29",
+    "phone":     "5551234567",
+    "name":      "Test User",
+    "address":   "Test Mah. 1 Sok. No:1",
+    "numeric":   "12",
+    "birthdate": "01/01/1990",
+    "url":       "https://example.com",
+    "raffle":    "TEST123",
+    "search":    "test",
+    "comment":   "test mesaji",
+    "generic":   "test",
+}
+
+def classify_input_context(meta: Dict[str, Any]) -> str:
+    """Bir input alanını içeriğine göre sınıflandır — site yapımcılarının kullandığı
+    GENİŞ id/name/placeholder/autocomplete/aria kalıp kümesiyle (Türkçe + İngilizce).
+
+    Amaç: sitedeki HER input alanını (ad, soyad, e-posta, telefon, kart no, CVV,
+    adres, posta kodu, doğum tarihi, çekiliş/kupon kodu, miktar, yorum...) doğru
+    sınıfa oturtup uygun payload'ı vermek. Önce HTML `autocomplete` standardı
+    token'larına bakar (en güvenilir), sonra serbest name/id/placeholder sezgisi.
+    """
+    t = str(meta.get("type") or "text").lower()
+    ac = str(meta.get("autocomplete") or "").lower().strip()
+    blob = " ".join(str(meta.get(k) or "") for k in
+                    ("name", "id", "placeholder", "autocomplete", "aria")).lower()
+
+    def has(*ks: str) -> bool:
+        return any(k in blob for k in ks)
+
+    # --- 1) HTML autocomplete standardı (en yüksek güven) ---
+    _AC = {
+        "cc-number": "card", "cc-csc": "cvv", "cc-exp": "expiry",
+        "cc-exp-month": "expiry", "cc-exp-year": "expiry",
+        "email": "email", "username": "username",
+        "tel": "phone", "tel-national": "phone",
+        "given-name": "name", "family-name": "name", "additional-name": "name",
+        "street-address": "address", "address-line1": "address",
+        "address-line2": "address", "address-level1": "address",
+        "address-level2": "address", "country": "address", "country-name": "address",
+        "postal-code": "numeric", "bday": "birthdate", "organization": "address",
+    }
+    if ac in _AC:
+        return _AC[ac]
+    if ac in ("new-password", "current-password"):
+        return "password"
+
+    # --- 2) Ödeme / gizli alanlar (en spesifik sezgi önce) ---
+    if t == "password" or has("password", "passwd", "pwd", "şifre", "sifre", "parola"):
+        return "password"
+    if has("cardnumber", "card_number", "card-number", "cc-number", "ccnumber", "cardno",
+           "card_no", "card-no", "creditcard", "credit-card", "cc_num", "kredikart",
+           "kartnumar", "kart_no", "kart-no", "kartno", "card number"):
+        return "card"
+    if has("cvv", "cvc", "cvv2", "cvc2", "csc ", "securitycode", "security-code",
+           "security code", "güvenlik kod", "guvenlik kod", "güvenlikkod", "guvenlikkod"):
+        return "cvv"
+    if "iban" in blob:
+        return "iban"
+    if has("expir", "exp-date", "exp_date", "expdate", "exp_month", "exp_year",
+           "exp-month", "exp-year", "son kullan", "sonkullan", "mm/yy", "aa/yy", "valid thru"):
+        return "expiry"
+
+    # --- 3) Kimlik / iletişim ---
+    if t == "email" or has("email", "e-mail", "e_mail", "e-posta", "eposta", "mailadr"):
+        return "email"
+    if t == "tel" or has("phone", "telephone", "mobile", "gsm", "telefon", "phonenumber",
+           "phone_number", "phone-number", "msisdn", "contactnumber", "cellphone",
+           "cep telefon", "ceptelefon"):
+        return "phone"
+    if has("username", "user_name", "user-name", "userid", "user_id", "uname", "nickname",
+           "kullanıcıad", "kullaniciad", "kullanıcı ad", "kullanici ad", "loginname",
+           "login_name"):
+        return "username"
+
+    # --- 4) Ad / soyad / unvan (serbest metin) ---
+    if has("surname", "lastname", "last_name", "last-name", "familyname", "family_name",
+           "family-name", "soyad", "soyisim", "firstname", "first_name", "first-name",
+           "givenname", "given_name", "fname", "lname", "fullname", "full_name",
+           "full-name", "namesurname", "ad soyad", "adsoyad", "adınız", "adiniz",
+           "isim", "isminiz", "your name", "yourname"):
+        return "name"
+
+    # --- 5) Adres / lokasyon / kurum ---
+    if has("address", "adres", "street", "sokak", "mahalle", "cadde", "billing",
+           "shipping", "apartment", "building", "city", "şehir", "sehir", "town",
+           "ilçe", "ilce", "district", "province", "country", "ülke", "ulke",
+           "company", "organization", "organisation", "firma", "şirket", "sirket",
+           "kurum"):
+        return "address"
+
+    # --- 6) Sayısal alanlar (telefon dışı): posta/yaş/miktar/kimlik no ---
+    # "age" yalnız tam sözcük: alt dize olarak message/page/language/image içinde
+    # geçer → mesaj alanı "12" ile doldurulup sayısal sanılıyordu.
+    if re.search(r"(?<![a-z])age(?![a-z])", blob) or has(
+           "zip", "postal", "postcode", "posta kod", "postakod", "posta_kod", "zipcode",
+           "plz", "yaş", "quantity", "qty", "adet", "miktar", "amount", "tutar",
+           "price", "fiyat", "stok", "stock", "tckn", "kimlik no", "kimlikno",
+           "national id", "nationalid", "ssn", "vergi no", "vergino"):
+        return "numeric"
+
+    # --- 7) Doğum tarihi ---
+    if has("birth", "dob", "doğum", "dogum", "bday", "birthday", "dateofbirth",
+           "date_of_birth"):
+        return "birthdate"
+
+    # --- 8) Çekiliş / kupon / promosyon / davet kodu ---
+    if has("raffle", "çekiliş", "cekilis", "draw", "lottery", "kupon", "coupon", "promo",
+           "promocode", "promo_code", "indirim kod", "discount", "giftcard", "gift_card",
+           "voucher", "referral", "davet kod", "invite", "referans"):
+        return "raffle"
+
+    # --- 9) URL / link alanları ---
+    if t == "url" or has("website", "homepage", "weburl", "web site", " url", "url ",
+           "redirect", "return ", "callback", "goto", "site adres"):
+        return "url"
+
+    # --- 10) Arama / mesaj-yorum (textarea dahil) ---
+    if str(meta.get("name") or "").lower() == "q" or has("search", "query", "arama",
+           "filter", "keyword"):
+        return "search"
+    if meta.get("tag") == "textarea" or has("comment", "message", "mesaj", "review",
+           "feedback", "bio", "about", "description", "açıklama", "aciklama", "content",
+           "body", "post", "yorum", "note", "subject", "konu", "başlık", "baslik",
+           "detay", "title"):
+        return "comment"
+
+    return "generic"
+
+
+_NO_FILL_TYPES = frozenset({"hidden", "submit", "button", "image", "reset", "file"})
+
+
+def benign_form_data(inputs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Form gövdesi taban değerleri: ``{ad: değer}``; BOŞ kullanıcı alanları
+    bağlamına uygun geçerli değerle doldurulur.
+
+    Tek alana yük atılırken kardeşler boş giderse sunucu doğrulaması ("e-posta
+    zorunlu", "geçersiz kart") isteği yükün ulaşacağı sorgudan/komuttan ÖNCE
+    reddeder → şifre/kart/mesaj alanındaki açık hiç görülmez. Sayfadan dolu gelen
+    değerler (CSRF, yakalanmış SPA isteği) aynen korunur."""
+    out: Dict[str, Any] = {}
+    for inp in inputs or []:
+        if not isinstance(inp, dict):
+            continue
+        name = inp.get("name")
+        if not name:
+            continue
+        val = inp.get("value")
+        itype = str(inp.get("type") or "text").lower()
+        if val in (None, "") and itype not in _NO_FILL_TYPES:
+            val = ("on" if itype in ("checkbox", "radio")
+                   else BENIGN_BY_CONTEXT.get(classify_input_context(inp), "test"))
+        out[name] = "" if val is None else val
+    return out
+
+
 # ---------------------------------------------------------------------------
 # URL parameter extraction
 # ---------------------------------------------------------------------------

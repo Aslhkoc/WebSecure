@@ -965,7 +965,7 @@ class XSSScanner(BaseScanner):
             fuzzable = [i for i in inputs if i.get("type", "text") not in skipped]
 
             # Form baseline — uses fetch_baseline() with proper logging
-            base_data = {i.get("name"): i.get("value", "") for i in inputs if i.get("name")}
+            base_data = self.form_base_data(inputs)
             _captured = form if form.get("source") == "spa_submit_capture" else None
             baseline_resp = self.fetch_baseline(action, method=method, data=base_data, timeout=8,
                                                 form=_captured)
@@ -992,7 +992,7 @@ class XSSScanner(BaseScanner):
         if not payloads:
             payloads = ["<script>alert(1)</script>", "\"><script>alert(1)</script>"]
         payloads = payloads[:self.MAX_FORM_PAYLOADS]
-        base_data = {i.get("name"): i.get("value", "") for i in inputs if i.get("name")}
+        base_data = self.form_base_data(inputs)
 
         def probe(payload: str) -> Optional[Dict]:
             form_data = dict(base_data)

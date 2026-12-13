@@ -15,6 +15,7 @@ import requests as _requests
 from ..core.http import hardened_session
 from ..core.reporting import add_result, redact_sensitive
 from ..core.payloads import get_payloads
+from ..core.form_parser import benign_form_data as _benign_form_data
 from ..core import evidence_policy as _evidence_policy
 from websecure.core.concurrency import ContextThreadPoolExecutor
 from websecure.core.utils.net import injection_point
@@ -860,6 +861,14 @@ class BaseScanner:
     # ------------------------------------------------------------------
     # Form submission across content types (form-encoded + JSON)
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def form_base_data(inputs: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Form gövdesinin taban değerleri; boş kullanıcı alanları bağlama uygun
+        geçerli değerle dolar (bkz. :func:`core.form_parser.benign_form_data`) →
+        bir alana yük atılırken kardeşler sunucu doğrulamasını geçer ve yük
+        gerçekten sorguya/komuta ulaşır."""
+        return _benign_form_data(inputs)
 
     @staticmethod
     def captured_form_shape(form: Optional[Dict[str, Any]],
