@@ -7,6 +7,7 @@ import os
 import time as _t
 from typing import Optional
 from urllib.parse import parse_qsl
+from urllib.parse import urljoin
 from urllib.parse import urlparse
 from websecure.core.http import hardened_session
 from websecure.core.reporting import add_result
@@ -953,30 +954,79 @@ def run_ffuf_scan(ctx) -> None:
         _logger.debug("FFUF temp wordlists deleted.")
 
 
-_UNIFORM_MIN_HITS = 20        # bu kadar AYNI yanıt + çoğunluk → gerçek yol değil
-_UNIFORM_MIN_SHARE = 0.6
+_UNIFORM_MIN_HITS = 20        # ≥ bu kadar farklı yol bayt-bayt AYNI yanıt → şablon
+_NOT_FOUND_STATUSES = frozenset({404, 410})
+
+
+def _is_directory_redirect(f: dict) -> bool:
+    """3xx yanıtı istenen yolun SONUNA '/' ekleyen adrese mi gidiyor?
+
+    Apache/nginx gerçek dizinde böyle davranır (/admin → /admin/): varlık kanıtı.
+    Tersi (Next.js /x/ → /x, var olmayan yolda da olur) ya da sabit bir yere (giriş
+    sayfası) gitmek kanıt değildir."""
+    status = f.get("status")
+    if not isinstance(status, int) or not 300 <= status < 400:
+        return False
+    loc = str(f.get("redirect_location") or "").strip()
+    if not loc:
+        return False
+    url = str(f.get("url") or "")
+    req_path = urlparse(url).path or "/"
+    loc_path = urlparse(urljoin(url, loc)).path or "/"
+    return not req_path.endswith("/") and loc_path == req_path + "/"
 
 
 def _drop_uniform_responses(findings: list, tool: str) -> list:
-    """Sonuçların çoğunluğunu oluşturan tek tip (durum + boyut) yanıtı ele.
+    """İçerik keşfi isabetlerinden şablon yanıtları ele (ağ gerektirmez).
 
-    Gerçek içerik keşfinde onlarca yolun bayt-bayt aynı yanıtı dönmesi catch-all ya
-    da WAF ban sayfasıdır. Taban çizgisi (SoftNotFoundBaseline) tarama BAŞINDA
-    ölçülür; ban ffuf koşarken başlarsa ya da taban isteği başarısız olursa yakalanmaz
-    (circlecoffee: 1968 × 403/25213 "keşfedilen yol"). Ağ gerektirmez."""
+    1) 404/410 tanımı gereği isabet değildir (feroxbuster 2.14 varsayılanı yazar).
+    2) ≥_UNIFORM_MIN_HITS farklı yol bayt-bayt aynı yanıtı (durum + boyut) dönüyorsa
+       o yanıt bir şablondur: WAF ban sayfası, catch-all kabuk, boş 403, yol
+       normalleştiren yönlendirme. HER böyle grup elenir. Eskiden yalnız EN BÜYÜK grup,
+       o da sonuçların %60'ını geçerse eleniyordu: circlecoffee'de (2026-12-13) dört
+       şablon yan yana (404×217, 403×149, 403×74, 308×33) olduğundan en büyüğü %46'da
+       kaldı, hiçbiri elenmedi → 440 sahte uç (saldırı yüzeyinin %81'i) enjeksiyon
+       fazlarına gitti. Taban çizgisi (SoftNotFoundBaseline) tarama başında ölçülür;
+       ban sonradan başlarsa onu yalnız bu süzgeç yakalar.
+    Gerçek dizin yönlendirmeleri (nginx'te hepsi aynı boyutta 301 /x → /x/) gruptan
+    muaftır: varlık kanıtıdırlar."""
+    kept = [f for f in findings
+            if not (isinstance(f, dict) and f.get("status") in _NOT_FOUND_STATUSES)]
+    if len(kept) != len(findings):
+        _logger.info("[%s] %d isabet 404/410 ('yok') — elendi", tool, len(findings) - len(kept))
     groups: dict = {}
-    for f in findings:
-        if isinstance(f, dict) and f.get("status") is not None and f.get("length") is not None:
+    for f in kept:
+        if (isinstance(f, dict) and f.get("status") is not None
+                and f.get("length") is not None and not _is_directory_redirect(f)):
             groups.setdefault((f.get("status"), f.get("length")), []).append(f)
-    if not groups:
-        return findings
-    key, hits = max(groups.items(), key=lambda kv: len(kv[1]))
-    if len(hits) < _UNIFORM_MIN_HITS or len(hits) < _UNIFORM_MIN_SHARE * len(findings):
-        return findings
-    _logger.info("[%s] %d/%d isabet aynı yanıt (HTTP %s, %s bayt) — catch-all/WAF sayfası, elendi",
-                 tool, len(hits), len(findings), key[0], key[1])
-    drop = {id(f) for f in hits}
-    return [f for f in findings if id(f) not in drop]
+    drop: set = set()
+    for (status, length), hits in groups.items():
+        if len(hits) >= _UNIFORM_MIN_HITS:
+            _logger.info("[%s] %d/%d isabet aynı yanıt (HTTP %s, %s bayt) — şablon "
+                         "(catch-all/WAF/normalleştirme), elendi",
+                         tool, len(hits), len(findings), status, length)
+            drop.update(id(f) for f in hits)
+    return [f for f in kept if id(f) not in drop]
+
+
+def _offensive_targets(findings: list) -> list:
+    """Keşif isabetlerinden enjeksiyon fazlarına gidecek URL'ler.
+
+    Yalnız uygulamaya ulaşan yanıtlar hedeftir (2xx, 401, 405, 5xx). 403'te yük
+    uygulamaya varmadan reddedilir; yönlendirme saplaması içerik değildir — ikisi de
+    raporda keşif olarak kalır (403 atlatmayı bypass_403 kendi keşfiyle yapar).
+    Gerçek dizin yönlendirmesi kanonik adrese (/x/) çevrilir."""
+    out: list = []
+    for f in findings:
+        if not isinstance(f, dict) or not f.get("url"):
+            continue
+        status = f.get("status")
+        if _is_directory_redirect(f):
+            out.append(urljoin(str(f["url"]), str(f.get("redirect_location")).strip()))
+        elif isinstance(status, int) and (200 <= status < 300 or status in (401, 405)
+                                          or 500 <= status < 600):
+            out.append(str(f["url"]))
+    return out
 
 
 def _drop_soft_not_found(ctx, url: str, findings: list, tool: str) -> list:
@@ -1075,15 +1125,13 @@ def run_feroxbuster_scan(ctx) -> None:
     findings = wrapper.scan(url, wordlist=wordlist or None, threads=threads, depth=depth,
                             extra_args=extra_args)
     findings = _drop_soft_not_found(ctx, url, findings, "Feroxbuster")
-    
-    new_eps = []
+
     for f in findings:
-        f_url = f.get("url")
-        if f_url:
-             new_eps.append(f_url)
         add_result("discovery", {"tool": "feroxbuster", **f})
 
-    # [WS3] FEEDBACK LOOP: Add to endpoints for offensive tools
+    # [WS3] FEEDBACK LOOP: yalnız uygulamaya ulaşan isabetler saldırı listesine girer
+    # (403/yönlendirme saplaması enjeksiyon hedefi değil — bkz. _offensive_targets).
+    new_eps = _offensive_targets(findings)
     if new_eps:
         _n_added = _merge_endpoints(_results_dict(ctx), new_eps)
         if _n_added:

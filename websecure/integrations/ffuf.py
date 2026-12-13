@@ -721,6 +721,12 @@ class FeroxbusterWrapper(ToolIntegration):
                 _ferox_to = int(_ferox_budget * 0.9)
                 cmd.extend(["--time-limit", f"{max(60, _ferox_to)}s"])
 
+            # feroxbuster 2.14 varsayılan durum listesi 404'ü de içerir (filter_status
+            # boş) → "yok" yanıtları isabet diye yazılıyordu (circlecoffee: 217 × 404).
+            # Kullanıcı kendi durum süzgecini verdiyse ona dokunma.
+            if not any(str(a) in ("--filter-status", "-C") for a in (extra_args or [])):
+                cmd.extend(["--filter-status", "404"])
+
             if extra_args:
                 cmd.extend(extra_args)
 
@@ -757,7 +763,11 @@ class FeroxbusterWrapper(ToolIntegration):
                                     "length": data.get("content_length"),
                                     "words": data.get("word_count"),
                                     "lines": data.get("line_count"),
-                                    "title": data.get("title", "")
+                                    "title": data.get("title", ""),
+                                    # ffuf ile aynı anahtar: gerçek dizin (/x → /x/) ile
+                                    # yol normalleştirmesini (/x/ → /x) ayırmak için.
+                                    "redirect_location": str(
+                                        (data.get("headers") or {}).get("location") or ""),
                                 })
                         except json.JSONDecodeError as _fix_e:
                             logger.debug(f"[integrations.ffuf] {type(_fix_e).__name__}: {_fix_e!r}")
