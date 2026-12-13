@@ -318,6 +318,274 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
             "case_sensitivity_bypass",
         ],
     },
+    # -- Madde 4 (2026-12-13): tespit kapsamı 17 → ~45. Yalnız KAYITLI
+    #    bypass_strategies kullanılır (core/waf_bypass/_strategies.py). İmzalar
+    #    dar tutuldu (çıplak jenerik terim yok) → yanlış-vendor tespiti önlenir.
+    "fastly": {
+        "headers": [("via", r"\bfastly\b"), ("x-served-by", r"cache-"),
+                    ("x-fastly-request-id", r".+")],
+        "body": [r"Fastly error: unknown domain", r"Request blocked\. We can't connect"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "content_type_mismatch", "random_path_suffix",
+            "double_url_encoding", "path_mutator",
+        ],
+    },
+    "stackpath": {
+        "headers": [("server", r"StackPath")],
+        "body": [r"stackpath\.com", r"You are unable to access"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "xff_internal_cidr", "unicode_normalization",
+            "random_path_suffix", "double_url_encoding",
+        ],
+    },
+    "ddos_guard": {
+        "headers": [("server", r"ddos-guard")],
+        "body": [r"DDoS-Guard", r"ddos-guard\.net"],
+        "cookies": ["__ddg", "__ddgid", "__ddgmark"],
+        "status": [403],
+        "bypass_strategies": [
+            "captcha_bypass", "accept_header_rotation",
+            "random_path_suffix", "referrer_spoofing",
+        ],
+    },
+    "qrator": {
+        "headers": [("server", r"QRATOR"), ("qrator-mark", r".+")],
+        "body": [r"qrator\.net", r"Qrator"],
+        "cookies": ["qrator_jsid"],
+        "status": [403],
+        "bypass_strategies": [
+            "captcha_bypass", "xff_internal_cidr", "accept_header_rotation",
+        ],
+    },
+    "citrix_netscaler": {
+        "headers": [("via", r"NS-CACHE"), ("cneonction", r".+"),
+                    ("nncoection", r".+")],
+        "body": [r"NetScaler", r"Citrix\|NetScaler"],
+        "cookies": ["ns_af", "citrix_ns_id", "NSC_", "NSC_mc"],
+        "status": [403],
+        "bypass_strategies": [
+            "case_sensitivity_bypass", "double_url_encoding",
+            "hpp_duplicate_params", "newline_injection",
+        ],
+    },
+    "perimeterx": {
+        "headers": [("x-px", r".+")],
+        "body": [r"PerimeterX", r"px-captcha", r"captcha\.px-cloud\.net",
+                 r"/px/captcha"],
+        "cookies": ["_px", "_pxvid", "_pxCaptcha", "_px3", "_pxhd"],
+        "status": [403],
+        "bypass_strategies": [
+            "captcha_bypass", "header_injection_variants",
+            "random_path_suffix", "accept_header_rotation",
+        ],
+    },
+    "datadome": {
+        "headers": [("x-datadome", r".+"), ("x-dd-b", r".+")],
+        "body": [r"geo\.captcha-delivery\.com", r"DataDome"],
+        "cookies": ["datadome"],
+        "status": [403],
+        "bypass_strategies": [
+            "captcha_bypass", "accept_header_rotation",
+            "referrer_spoofing", "random_path_suffix",
+        ],
+    },
+    "distil": {
+        "headers": [("x-distil-cs", r".+")],
+        "body": [r"distilnetworks", r"distil\.us"],
+        "cookies": ["D_UID"],
+        "status": [403, 429],
+        "bypass_strategies": [
+            "captcha_bypass", "accept_header_rotation", "referrer_spoofing",
+        ],
+    },
+    "zenedge": {
+        "headers": [("server", r"ZENEDGE")],
+        "body": [r"zenedge"],
+        "cookies": ["ZNEDGE"],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "xff_internal_cidr",
+        ],
+    },
+    "aliyun": {
+        "headers": [],
+        "body": [r"errors\.aliyun\.com", r"Sorry, your request has been blocked"],
+        "cookies": ["aliyungf_tc"],
+        "status": [405, 403],
+        "bypass_strategies": [
+            "unicode_normalization", "overlong_utf8", "double_url_encoding",
+            "param_fragmentation",
+        ],
+    },
+    "tencent_cloud": {
+        "headers": [("server", r"NWS_")],
+        "body": [r"waf\.tencent", r"拦截"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "param_fragmentation",
+        ],
+    },
+    "baidu_yunjiasu": {
+        "headers": [("server", r"Yunjiasu")],
+        "body": [r"yunjiasu", r"百度云加速"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "xff_internal_cidr",
+        ],
+    },
+    "naxsi": {
+        "headers": [("x-data-origin", r"naxsi")],
+        "body": [r"blocked by naxsi", r"NAXSI"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "overlong_utf8", "double_url_encoding",
+            "encoding_chain",
+        ],
+    },
+    "webknight": {
+        "headers": [("server", r"WebKnight")],
+        "body": [r"AQTRONIX WebKnight", r"WebKnight Application Firewall"],
+        "cookies": [],
+        "status": [999, 403],
+        "bypass_strategies": [
+            "case_sensitivity_bypass", "double_url_encoding",
+            "chunked_encoding", "unicode_normalization",
+        ],
+    },
+    "qihoo_360": {
+        "headers": [("x-powered-by-360wzb", r".+"), ("server", r"360wzws")],
+        "body": [r"wangzhan\.360\.cn", r"qh360_session_id"],
+        "cookies": ["qh360_session"],
+        "status": [493, 403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "param_fragmentation",
+        ],
+    },
+    "safedog": {
+        "headers": [("server", r"Safedog"), ("x-powered-by", r"WAF/\d")],
+        "body": [r"safedog", r"防火墙"],
+        "cookies": ["safedog-flow-item"],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "overlong_utf8", "double_url_encoding",
+            "case_sensitivity_bypass",
+        ],
+    },
+    "jiasule": {
+        "headers": [("server", r"jiasule-WAF")],
+        "body": [r"notice-jiasule", r"\bjiasule\b"],
+        "cookies": ["jsluid"],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "xff_internal_cidr",
+        ],
+    },
+    "yunsuo": {
+        "headers": [("server", r"\byunsuo\b")],
+        "body": [r"\byunsuo\b"],
+        "cookies": ["yunsuo_session"],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "param_fragmentation",
+        ],
+    },
+    "nsfocus": {
+        "headers": [("server", r"NSFocus")],
+        "body": [r"NSFocus"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "chunked_encoding",
+        ],
+    },
+    "sophos_utm": {
+        "headers": [],
+        "body": [r"Powered by UTM", r"Sophos"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "chunked_encoding", "unicode_normalization", "double_url_encoding",
+        ],
+    },
+    "comodo": {
+        "headers": [("server", r"Protected by COMODO")],
+        "body": [r"COMODO WAF", r"Protected by COMODO WAF"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "case_sensitivity_bypass",
+        ],
+    },
+    "airlock": {
+        "headers": [],
+        "body": [r"The server detected a syntactically incorrect request"],
+        "cookies": ["al_sess", "al_lb"],
+        "status": [403],
+        "bypass_strategies": [
+            "chunked_encoding", "unicode_normalization", "newline_injection",
+        ],
+    },
+    "greywizard": {
+        "headers": [("server", r"greywizard")],
+        "body": [r"Grey Wizard", r"greywizard"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "random_path_suffix",
+        ],
+    },
+    "edgecast": {
+        "headers": [("server", r"\b(ECS|ECAcc|ECD)\b")],
+        "body": [r"edgecast", r"Edgecast"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "content_type_mismatch", "double_url_encoding", "random_path_suffix",
+        ],
+    },
+    "anquanbao": {
+        "headers": [("x-powered-by-anquanbao", r".+")],
+        "body": [r"aqb_cc", r"anquanbao"],
+        "cookies": [],
+        "status": [405, 403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "param_fragmentation",
+        ],
+    },
+    "bekchy": {
+        "headers": [],
+        "body": [r"Bekchy - Access Denied", r"\bBekchy\b"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "case_sensitivity_bypass",
+        ],
+    },
+    "bluedon": {
+        "headers": [("server", r"BDWAF")],
+        "body": [r"BDWAF", r"Bluedon"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "double_url_encoding", "chunked_encoding",
+        ],
+    },
+    "openresty_lua_waf": {
+        "headers": [],
+        "body": [r"lua-resty-waf", r"Sorry, you have been blocked"],
+        "cookies": [],
+        "status": [403],
+        "bypass_strategies": [
+            "unicode_normalization", "overlong_utf8", "encoding_chain",
+        ],
+    },
 }
 
 # Malicious probe payload — triggers most WAFs
