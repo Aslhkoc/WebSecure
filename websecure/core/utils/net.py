@@ -460,3 +460,62 @@ def validate_url(url: str) -> Tuple[bool, Optional[str], Optional[str]]:
         return False, None, None
     except Exception:
         return False, None, None
+
+
+# ---------------------------------------------------------------------------
+# DNS-over-HTTPS (tek kaynak) + Tor'da sızdırmayan DNS
+# ---------------------------------------------------------------------------
+# Taramanın kendi oturumu (ya da süreç-geneli Tor yamasının altındaki requests)
+# kullanılır → Tor modunda DNS de Tor'dan geçer. dig/nslookup alt süreci, dnspython
+# ve socket.gethostbyname Tor yamasını atlayıp adı internet sağlayıcısına
+# sızdırırdı. Platformdan/dil ayarından bağımsızdır ve NXDOMAIN'i "sorgu
+# başarısız"dan ayırabilir.
+_DOH_RESOLVERS = ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query")
+_DNS_NOERROR, _DNS_NXDOMAIN = 0, 3
+_DNS_TYPES = {"A": 1, "NS": 2, "CNAME": 5, "TXT": 16, "AAAA": 28}
+_TXT_CHUNK_RX = _re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def doh_records(session: Any, name: str, rtype: str) -> Optional[List[str]]:
+    """``name`` için ``rtype`` (A / AAAA / NS / CNAME / TXT) kayıt verileri.
+
+    ``[]``  → kesin "kayıt yok" (NOERROR boş yanıt / NXDOMAIN).
+    ``None`` → belirsiz (ağ/çözücü hatası); çağıran bu durumda bulgu ÜRETMEMELİ —
+    aksi halde ağ kesintisi "Missing SPF" gibi sahte bulguya dönüşür.
+    ``session`` None ise ``requests`` modülü (Tor yaması altında yine Tor'dan).
+    """
+    type_code = _DNS_TYPES[rtype]
+    if session is None:
+        try:
+            import requests as session  # type: ignore[no-redef]
+        except ImportError:
+            return None
+    for resolver in _DOH_RESOLVERS:
+        try:
+            r = session.get(resolver, params={"name": name, "type": rtype},
+                            headers={"Accept": "application/dns-json"}, timeout=8)
+            data = json.loads(r.text) if r.status_code == 200 else None
+        except Exception as exc:
+            _logger.debug(f"[DoH] {resolver} ({rtype} {name}): {type(exc).__name__}")
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("Status") == _DNS_NXDOMAIN:
+            return []
+        if data.get("Status") != _DNS_NOERROR:
+            continue
+        values = [str(a.get("data", "")) for a in (data.get("Answer") or [])
+                  if isinstance(a, dict) and a.get("type") == type_code]
+        if rtype == "TXT":   # uzun TXT birden çok tırnaklı parçaya bölünür: "v=spf1 ..." " -all"
+            return ["".join(_TXT_CHUNK_RX.findall(v)) or v for v in values]
+        return [v.rstrip(".") for v in values]
+    return None
+
+
+def tor_dns_active() -> bool:
+    """Süreç-geneli Tor yönlendirmesi açık mı (açıksa yerel DNS/alt süreç DNS'i YASAK)."""
+    try:
+        from websecure.core.egress import is_global_tor_socket_active
+        return is_global_tor_socket_active()
+    except Exception:
+        return False

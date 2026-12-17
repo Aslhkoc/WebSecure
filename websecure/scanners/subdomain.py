@@ -29,7 +29,7 @@ except ImportError:
 
 from websecure.scanners.base import BaseScanner
 from websecure.core.concurrency import ContextThreadPoolExecutor
-from websecure.core.utils.net import is_public_dns_name
+from websecure.core.utils.net import doh_records, is_public_dns_name, tor_dns_active
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +96,10 @@ def _extract_domain(target: str) -> str:
 
 
 def _resolve(fqdn: str, timeout: float = 1.5) -> Optional[str]:
-    """DNS A kaydı çözer. Başarısızsa None döner."""
+    """DNS A kaydı çözer. Başarısızsa None döner.
+
+    Tor açıkken ``socket.gethostbyname`` egress yamasıyla Tor'un RESOLVE komutuna
+    gider (ad internet sağlayıcısına sızmaz; Tor çözemezse yerel DNS'e düşmez)."""
     try:
         return socket.gethostbyname(fqdn)
     except (socket.gaierror, OSError):
@@ -516,11 +519,19 @@ class DNSZoneTransfer:
     def _get_nameservers(self, domain: str) -> List[str]:
         """Domain NS IP adreslerini toplar."""
         ns_ips: List[str] = []
-        # Yöntem 1: nslookup / dig ile NS kayıtlarını al
-        for cmd in [
+        # Yöntem 0: DoH (Tor açıkken Tor'dan geçer; platform/dil bağımsız).
+        ns_names = doh_records(None, domain, "NS")
+        for ns in ns_names or []:
+            ip = _resolve(ns)
+            if ip and ip not in ns_ips:
+                ns_ips.append(ip)
+        # Yöntem 1: nslookup / dig — YALNIZ Tor kapalıyken ve DoH sonuç vermediyse
+        # (alt süreç Tor yamasını bilmez → hedef adı internet sağlayıcısına sızardı).
+        _subprocess_cmds = [] if (ns_ips or tor_dns_active()) else [
             ["nslookup", "-type=NS", domain],
             ["dig", "NS", domain, "+short"],
-        ]:
+        ]
+        for cmd in _subprocess_cmds:
             try:
                 result = subprocess.run(
                     cmd, capture_output=True, text=True, timeout=8, errors="replace",

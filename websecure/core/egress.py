@@ -29,8 +29,83 @@ import ipaddress as _ipaddress
 
 _TOR_SOCKET_STATE: Dict[str, Any] = {
     "patched": False, "orig_socket": None, "orig_getaddrinfo": None,
+    "orig_gethostbyname": None, "orig_gethostbyname_ex": None,
     "host": None, "port": None,
 }
+_TOR_RESOLVE_TIMEOUT = 20.0
+
+
+class TorDNSBlocked(OSError):
+    """Tor açıkken Tor dışından DNS (düz UDP/TCP 53) engellendi — gizlilik."""
+
+
+def _recv_exact(sock, n: int) -> bytes:
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise OSError("SOCKS bağlantısı erken kapandı")
+        buf += chunk
+    return buf
+
+
+def tor_resolve(name: str, proxy_host: str, proxy_port: int,
+                timeout: float = _TOR_RESOLVE_TIMEOUT, socket_cls: Any = None) -> str:
+    """Adı Tor'un SOCKS5 RESOLVE uzantısıyla (komut 0xF0) Tor ağı ÜZERİNDEN çözer.
+
+    Üçüncü taraf DoH sunucusu gerekmez; çözümleme Tor çıkış düğümünde yapılır →
+    internet sağlayıcısı hedefin adını görmez. Başarısızlıkta ``socket.gaierror``
+    (yerel DNS'e asla düşülmez: fail-closed). ``socket_cls`` yamasız socket sınıfı
+    (Tor'un kendi portuna doğrudan bağlanmak için)."""
+    import socket as _socket
+    cls = socket_cls or _socket.socket
+    try:
+        raw = name.encode("idna")
+    except UnicodeError as exc:
+        raise _socket.gaierror(_socket.EAI_NONAME, f"geçersiz ad: {name!r}") from exc
+    if not raw or len(raw) > 255:
+        raise _socket.gaierror(_socket.EAI_NONAME, f"geçersiz ad: {name!r}")
+    s = cls(_socket.AF_INET, _socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        s.connect((proxy_host, int(proxy_port)))
+        s.sendall(b"\x05\x01\x00")                           # SOCKS5, kimliksiz
+        if _recv_exact(s, 2) != b"\x05\x00":
+            raise _socket.gaierror(_socket.EAI_FAIL, "SOCKS el sıkışması reddedildi")
+        s.sendall(b"\x05\xf0\x00\x03" + bytes([len(raw)]) + raw + b"\x00\x00")
+        ver, rep, _rsv, atyp = _recv_exact(s, 4)
+        if ver != 5 or rep != 0:
+            raise _socket.gaierror(_socket.EAI_NONAME, f"Tor çözemedi: {name} (kod {rep})")
+        if atyp == 1:
+            ip = _socket.inet_ntoa(_recv_exact(s, 4))
+        elif atyp == 4:
+            ip = _socket.inet_ntop(_socket.AF_INET6, _recv_exact(s, 16))
+        elif atyp == 3:
+            ip = _recv_exact(s, _recv_exact(s, 1)[0]).decode("ascii", "replace")
+        else:
+            raise _socket.gaierror(_socket.EAI_FAIL, f"bilinmeyen adres türü {atyp}")
+        _recv_exact(s, 2)                                        # port (kullanılmaz)
+        return ip
+    except _socket.gaierror:
+        raise
+    except OSError as exc:
+        raise _socket.gaierror(_socket.EAI_AGAIN, f"Tor çözümleme hatası: {exc}") from exc
+    finally:
+        s.close()
+
+
+def _is_plain_dns(address: Any, sock_type: int) -> bool:
+    """Tor dışına çıkacak düz DNS mi? UDP/53 her zaman (Tor UDP taşımaz → ya doğrudan
+    gider ya da düşer); TCP/53 yalnız yerel/özel hedefe (o da doğrudan gider)."""
+    import socket as _socket
+    try:
+        if not isinstance(address, tuple) or len(address) < 2 or int(address[1]) != 53:
+            return False
+    except (TypeError, ValueError):
+        return False
+    if sock_type == _socket.SOCK_DGRAM:
+        return True
+    return _ws_is_local_host(address[0])
 
 
 def _ws_is_local_host(host) -> bool:
@@ -74,14 +149,40 @@ def enable_global_tor_socket(host: str = "127.0.0.1", port: int = 9050) -> bool:
     orig_socket = _socket.socket
     orig_gai = _socket.getaddrinfo
 
+    orig_ghbn = _socket.gethostbyname
+    orig_ghbn_ex = _socket.gethostbyname_ex
+
     class _WSTorSocket(socks.socksocket):  # type: ignore[misc]
         def connect(self, address):
+            # Düz DNS (yerel çözücü / modem UDP 53) Tor'u atlar → hedef adı internet
+            # sağlayıcısına sızar (dnspython vb.). Engelle; çağıran DoH/Tor'a döner.
+            if _is_plain_dns(address, self.type):
+                raise TorDNSBlocked(f"Tor açık: düz DNS engellendi ({address[0]}:53)")
             try:
                 if address and _ws_is_local_host(address[0]):
                     self.set_proxy(None)  # localhost/private → direct (no Tor)
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.debug("[egress] yerel bypass ayarlanamadı: %r", exc)
             return super().connect(address)
+
+        def sendto(self, data, *args):
+            address = args[-1] if args else None
+            if _is_plain_dns(address, self.type):
+                raise TorDNSBlocked("Tor açık: düz DNS (UDP 53) engellendi")
+            return super().sendto(data, *args)
+
+    def _ws_gethostbyname(name):
+        # socket.gethostbyname getaddrinfo yamasını KULLANMAZ (doğrudan işletim
+        # sistemi çözücüsü) → Tor açıkken bile ad internet sağlayıcısına sızıyordu
+        # (subdomain çözümleme, DNS brute-force, takeover NXDOMAIN kontrolü).
+        if name is None or _ws_is_local_host(name):
+            return orig_ghbn(name)
+        return tor_resolve(str(name), host, int(port), socket_cls=orig_socket)
+
+    def _ws_gethostbyname_ex(name):
+        if name is None or _ws_is_local_host(name):
+            return orig_ghbn_ex(name)
+        return (str(name), [], [_ws_gethostbyname(name)])
 
     def _ws_getaddrinfo(host_, *a, **kw):
         # Remote host → defer resolution to the SOCKS proxy (rdns) by returning the
@@ -98,7 +199,10 @@ def enable_global_tor_socket(host: str = "127.0.0.1", port: int = 9050) -> bool:
         socks.set_default_proxy(socks.SOCKS5, host, int(port), rdns=True)
         _socket.socket = _WSTorSocket
         _socket.getaddrinfo = _ws_getaddrinfo
+        _socket.gethostbyname = _ws_gethostbyname
+        _socket.gethostbyname_ex = _ws_gethostbyname_ex
         _TOR_SOCKET_STATE.update(patched=True, orig_socket=orig_socket, orig_getaddrinfo=orig_gai,
+                                 orig_gethostbyname=orig_ghbn, orig_gethostbyname_ex=orig_ghbn_ex,
                                  host=host, port=int(port))
         _logger.info(
             "[egress] Global Tor socket yönlendirmesi AKTİF — ham socket + DNS Tor'dan "
@@ -175,8 +279,13 @@ def disable_global_tor_socket() -> None:
             _socket.socket = _TOR_SOCKET_STATE["orig_socket"]
         if _TOR_SOCKET_STATE["orig_getaddrinfo"] is not None:
             _socket.getaddrinfo = _TOR_SOCKET_STATE["orig_getaddrinfo"]
+        if _TOR_SOCKET_STATE["orig_gethostbyname"] is not None:
+            _socket.gethostbyname = _TOR_SOCKET_STATE["orig_gethostbyname"]
+        if _TOR_SOCKET_STATE["orig_gethostbyname_ex"] is not None:
+            _socket.gethostbyname_ex = _TOR_SOCKET_STATE["orig_gethostbyname_ex"]
     finally:
         _TOR_SOCKET_STATE.update(patched=False, orig_socket=None, orig_getaddrinfo=None,
+                                 orig_gethostbyname=None, orig_gethostbyname_ex=None,
                                  host=None, port=None)
 
 

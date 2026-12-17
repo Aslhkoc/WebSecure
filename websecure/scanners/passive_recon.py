@@ -11,6 +11,8 @@ from .base import BaseScanner
 from websecure.core.reporting import add_result as _add_result
 from websecure.core.tech_inventory import DetectedProduct, CAT_CMS_PLUGIN
 from websecure.core.utils.net import is_junk_url, is_public_dns_name, is_static_asset, registrable_domain
+# DoH tek kaynak core.utils.net'te (takeover/zone-transfer de kullanır); eski ad korunur.
+from websecure.core.utils.net import doh_records as _doh_records
 from websecure.core.concurrency import ContextThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
@@ -666,51 +668,11 @@ class APISchemaDiscovery(BaseScanner):
 # Hedef-adı türevli pasif keşif için ortak yardımcılar (kapsam + DNS-over-HTTPS)
 # ---------------------------------------------------------------------------
 
-# DNS-over-HTTPS JSON API'leri. Taramanın kendi oturumu kullanılır → Tor modunda
-# DNS de Tor'dan geçer (dig/nslookup alt süreci veya socket.gethostbyname socket
-# yamasını atlayıp sızdırırdı), platformdan/dil ayarından bağımsızdır ve NXDOMAIN'i
-# "sorgu başarısız"dan ayırabilir.
-_DOH_RESOLVERS = ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query")
-_DNS_NOERROR, _DNS_NXDOMAIN = 0, 3
-_DNS_TYPES = {"A": 1, "CNAME": 5, "TXT": 16}
-_TXT_CHUNK_RX = re.compile(r'"((?:[^"\\]|\\.)*)"')
-
-
 def _is_global_ip(value: str) -> bool:
     try:
         return ipaddress.ip_address(value).is_global
     except ValueError:
         return False
-
-
-def _doh_records(session, name: str, rtype: str) -> Optional[List[str]]:
-    """``name`` için ``rtype`` (A / CNAME / TXT) kayıt verileri.
-
-    ``[]``  → kesin "kayıt yok" (NOERROR boş yanıt / NXDOMAIN).
-    ``None`` → belirsiz (ağ/çözücü hatası); çağıran bu durumda bulgu ÜRETMEMELİ —
-    aksi halde ağ kesintisi "Missing SPF" gibi sahte bulguya dönüşür.
-    """
-    type_code = _DNS_TYPES[rtype]
-    for resolver in _DOH_RESOLVERS:
-        try:
-            r = session.get(resolver, params={"name": name, "type": rtype},
-                            headers={"Accept": "application/dns-json"}, timeout=8)
-            data = json.loads(r.text) if r.status_code == 200 else None
-        except Exception as exc:
-            logger.debug(f"[DoH] {resolver} ({rtype} {name}): {type(exc).__name__}")
-            continue
-        if not isinstance(data, dict):
-            continue
-        if data.get("Status") == _DNS_NXDOMAIN:
-            return []
-        if data.get("Status") != _DNS_NOERROR:
-            continue
-        values = [str(a.get("data", "")) for a in (data.get("Answer") or [])
-                  if isinstance(a, dict) and a.get("type") == type_code]
-        if rtype == "TXT":   # uzun TXT birden çok tırnaklı parçaya bölünür: "v=spf1 ..." " -all"
-            return ["".join(_TXT_CHUNK_RX.findall(v)) or v for v in values]
-        return [v.rstrip(".") for v in values]
-    return None
 
 
 # ---------------------------------------------------------------------------

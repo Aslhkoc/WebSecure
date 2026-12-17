@@ -448,29 +448,6 @@ def _startup_phase(cfg: dict) -> None:
     _ensure_curl_cffi()
     _ensure_nuclei(cfg)
 
-    # OAST / interactsh
-    print("\n" + "=" * 60)
-    print("  [*] OAST / interactsh kurulumu kontrol ediliyor...")
-    _ensure_interactsh(cfg)
-    _oast_cfg2 = cfg.get("oast", {}) or {}
-    _ic2 = _oast_cfg2.get("interactsh", {}) or {}
-    if (_oast_cfg2.get("enabled") and _ic2.get("enabled")
-            and _ic2.get("token") and "BURAYA" not in _ic2.get("token", "")):
-        print("  [+] OAST / interactsh aktif.")
-        try:
-            from websecure.core.oast import start_global_oast_poller, stop_global_oast_poller
-            import atexit as _atexit_oast
-            start_global_oast_poller(cfg)
-            print("  [+] OAST global poller baslatildi (arka plan dogrulama aktif).")
-            _atexit_oast.register(stop_global_oast_poller)
-        except Exception as _oast_ex:
-            print(f"  [!] OAST poller baslanamadi: {_oast_ex}")
-    else:
-        print("  [i] OAST kullanilamiyor — SSRF/XXE/blind bulgular DOGRULANMADAN raporlanir.")
-        print("      Etkinlestirmek icin: config'de oast.interactsh.server + .token doldurun")
-        print("      ya da agdan oast.pro/interact.sh erisimini acin.")
-    print("=" * 60 + "\n")
-
     # Interactive tool manager (skipped in --dry-run / --batch / --help)
     is_dry_run_pre = "--dry-run" in sys.argv
     is_wizard = "--wizard" in sys.argv
@@ -504,6 +481,35 @@ def _startup_phase(cfg: dict) -> None:
         atexit.register(tm.stop_all)
 
     silence_insecure_request_warnings()
+
+
+def _start_oast(cfg: dict) -> None:
+    """OAST / interactsh oturumunu başlat — Tor/proxy kurulduktan SONRA çağrılır.
+
+    Eskiden açılış aşamasında (Tor seçilmeden önce) başlıyordu → Tor seçilse bile
+    interactsh-client ortak OAST sunucusuna GERÇEK IP ile kayıt oluyordu. Artık Tor
+    açıksa ikili HTTP(S)_PROXY ile Tor'dan geçer (startup.ensure_interactsh)."""
+    print("\n" + "=" * 60)
+    print("  [*] OAST / interactsh kurulumu kontrol ediliyor...")
+    _ensure_interactsh(cfg)
+    _oast_cfg2 = cfg.get("oast", {}) or {}
+    _ic2 = _oast_cfg2.get("interactsh", {}) or {}
+    if (_oast_cfg2.get("enabled") and _ic2.get("enabled")
+            and _ic2.get("token") and "BURAYA" not in _ic2.get("token", "")):
+        print("  [+] OAST / interactsh aktif.")
+        try:
+            from websecure.core.oast import start_global_oast_poller, stop_global_oast_poller
+            import atexit as _atexit_oast
+            start_global_oast_poller(cfg)
+            print("  [+] OAST global poller baslatildi (arka plan dogrulama aktif).")
+            _atexit_oast.register(stop_global_oast_poller)
+        except Exception as _oast_ex:
+            print(f"  [!] OAST poller baslanamadi: {_oast_ex}")
+    else:
+        print("  [i] OAST kullanilamiyor — SSRF/XXE/blind bulgular DOGRULANMADAN raporlanir.")
+        print("      Etkinlestirmek icin: config'de oast.interactsh.server + .token doldurun")
+        print("      ya da agdan oast.pro/interact.sh erisimini acin.")
+    print("=" * 60 + "\n")
 
 
 def _setup_tor_control(cfg: dict) -> None:
@@ -717,6 +723,9 @@ def main() -> None:
 
     # Phase 5b — Tor kontrol portu (çıkış kararı artık belli)
     _setup_tor_control(cfg)
+
+    # Phase 5c — OAST/interactsh (Tor/proxy kararı belli → gerçek IP sızmaz)
+    _start_oast(cfg)
 
     # Gizlilik: kullanıcının GERÇEK config sırlarını (auth.password, token,
     # cookie, api_key …) kaydet ki canlı izleme (panel + log + masaüstü pencere)

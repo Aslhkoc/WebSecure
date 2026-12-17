@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
+from websecure.core.egress import tor_socks_url
 from websecure.core.utils.net import is_public_dns_name
 from websecure.integrations.base import (
     ToolFinding,
@@ -178,6 +179,16 @@ class AmassWrapper(ToolIntegration):
             logger.info(f"[Amass] {domain} bir IP/yerel ad — alt alan adı keşfi atlanıyor")
             return ToolResult(tool=self.tool_name, target=target, status=ToolStatus.SKIPPED,
                               stderr="hedef IP/yerel ad: subdomain keşfi uygulanmaz")
+
+        # GİZLİLİK: amass'ın proxy desteği yok; doğrudan DNS sorguları (yerel çözücü)
+        # + kaynak bağlantıları GERÇEK IP ile gider. Tor açıkken çalıştırılmaz —
+        # anahtarsız pasif kaynaklar (crt.sh/CertSpotter/urlscan/RapidDNS) ve
+        # subfinder (-proxy) Tor'dan aynı işi görür.
+        if tor_socks_url():
+            logger.warning("[Amass] Tor açık — amass proxy desteklemediği için atlandı "
+                           "(gerçek IP/DNS sızdırırdı)")
+            return ToolResult(tool=self.tool_name, target=target, status=ToolStatus.SKIPPED,
+                              stderr="Tor açık: amass proxy desteklemez (IP/DNS sızıntısı)")
 
         if not self.is_available():
             logger.warning("[Amass] Binary bulunamadı, atlanıyor.")
@@ -515,6 +526,11 @@ class SubfinderIntegration(ToolIntegration):
             cmd = [self.binary, "-d", domain, "-o", out_file, "-silent"]
             if kwargs.get("all_sources", self.all_sources):
                 cmd.append("-all")
+            # GİZLİLİK: Tor açıkken tüm kaynak istekleri Tor'dan (-proxy socks5;
+            # kapalı proxy ile 0 sonuç vererek doğrulandı) + güncelleme kontrolü kapalı.
+            _tor = tor_socks_url()
+            if _tor:
+                cmd += ["-proxy", _tor, "-duc"]
 
             logger.info(f"[subfinder] Pasif enum başlıyor: {domain}")
             proc = subprocess.Popen(

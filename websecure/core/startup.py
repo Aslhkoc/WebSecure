@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import os
 import queue
 import random
 import re
@@ -399,6 +400,25 @@ def _interactsh_command(exe_path: Path, out_path: Path, ic_cfg: dict,
     return cmd
 
 
+def _interactsh_env() -> Optional[dict]:
+    """Tor açıksa interactsh-client'ın ortamına Tor SOCKS proxy'si.
+
+    İkilinin -proxy bayrağı yok ama Go HTTP istemcisi HTTP(S)_PROXY'ye uyar. YALNIZ
+    HTTPS_PROXY verilince https başarısızlığında düz http'ye proxy'siz düşüyordu →
+    ikisi birlikte verilir (kapalı proxy ile kaydın tamamen başarısız olduğu
+    doğrulandı = sızıntı yok, fail-closed). Tor kapalıysa None (ortam aynen)."""
+    from websecure.core.egress import tor_socks_url
+    tor = tor_socks_url()
+    if not tor:
+        return None
+    env = dict(os.environ)
+    for key in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY"):
+        env[key] = tor
+    for key in ("NO_PROXY", "no_proxy"):
+        env.pop(key, None)
+    return env
+
+
 def _interactsh_candidates(ic_cfg: dict) -> list:
     """Denenecek sunucular. Kendi sunucusu varsa YALNIZ o (None = komut zaten -s/-t
     içerir; ortak sunucuya düşmek token'ı yanlış yere gönderirdi). Yoksa önce ikilinin
@@ -519,6 +539,7 @@ def ensure_interactsh(cfg: dict) -> bool:
                 _interactsh_command(exe_path, out_path, _ic, server=server),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
+                env=_interactsh_env(),
             )
             host, tail = _await_interactsh_domain(proc, wait_s, own or server)
         except Exception as exc:

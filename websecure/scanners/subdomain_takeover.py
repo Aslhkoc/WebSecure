@@ -18,7 +18,7 @@ import urllib.parse
 from typing import Dict, List, Optional, Set, Tuple
 
 from websecure.scanners.base import BaseScanner
-from websecure.core.utils.net import is_public_dns_name
+from websecure.core.utils.net import doh_records, is_public_dns_name, tor_dns_active
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +143,11 @@ def _registrable_base(domain: str) -> str:
 
 
 def _resolve_cname(domain: str) -> Optional[str]:
+    """CNAME hedefi. Tor açıkken YALNIZ DoH (Tor'dan geçer): dnspython yerel
+    çözücüye UDP atar, nslookup alt süreci Tor'u hiç bilmez → ad sızardı."""
+    if tor_dns_active():
+        recs = doh_records(None, domain, "CNAME")
+        return recs[0] if recs else None
     try:
         import dns.resolver
         answers = dns.resolver.resolve(domain, "CNAME")
@@ -161,6 +166,12 @@ def _resolve_cname(domain: str) -> Optional[str]:
 
 
 def _nxdomain(domain: str) -> bool:
+    """CNAME hedefi çözülmüyor mu (dangling)? Tor açıkken DoH: belirsiz yanıt
+    (ağ hatası) "çözülmüyor" SAYILMAZ — aksi halde Tor kesintisi sahte Critical
+    takeover üretirdi."""
+    if tor_dns_active():
+        recs = doh_records(None, domain, "A")
+        return recs == []
     try:
         socket.gethostbyname(domain)
         return False
