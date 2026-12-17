@@ -11,6 +11,7 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 import requests as _requests
 
 from websecure.scanners.base import BaseScanner
+from websecure.core.egress import browser_launch_options
 from websecure.core.mutator import Mutator
 
 if TYPE_CHECKING:  # forward-ref only; no runtime import (avoids cycle)
@@ -831,7 +832,7 @@ class XSSScanner(BaseScanner):
 
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(headless=True)
+                browser = pw.chromium.launch(**browser_launch_options(session=self.session))
                 page = browser.new_page()
                 page.goto(test_url, timeout=10000, wait_until="domcontentloaded")
                 page.wait_for_timeout(1500)
@@ -1736,7 +1737,8 @@ class XSSToATOChain:
         try:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+                browser = p.chromium.launch(**browser_launch_options(
+                    extra_args=["--no-sandbox"]))
                 ctx = browser.new_context(ignore_https_errors=True)
                 page = ctx.new_page()
                 try:

@@ -88,6 +88,7 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     "cors":                90,
     "crlf_injection":      90,
     "server_injection":   240,   # iç bütçe 200s (offensive.server_injection.budget_seconds)
+    "plugins":            600,   # iç toplam bütçe 540s; plugin başına offensive.plugins.budget_seconds
     "open_redirect":       90,
     "subdomain_takeover":  90,
     "active_verification": 240,

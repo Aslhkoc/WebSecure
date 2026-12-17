@@ -7,7 +7,7 @@ main.py'den taşındı (FAZ-EK).
 from __future__ import annotations
 
 import logging
-from typing import Dict, Any
+from typing import Any, Dict, List, Optional
 
 _logger = logging.getLogger(__name__)
 
@@ -29,6 +29,7 @@ import ipaddress as _ipaddress
 
 _TOR_SOCKET_STATE: Dict[str, Any] = {
     "patched": False, "orig_socket": None, "orig_getaddrinfo": None,
+    "host": None, "port": None,
 }
 
 
@@ -97,7 +98,8 @@ def enable_global_tor_socket(host: str = "127.0.0.1", port: int = 9050) -> bool:
         socks.set_default_proxy(socks.SOCKS5, host, int(port), rdns=True)
         _socket.socket = _WSTorSocket
         _socket.getaddrinfo = _ws_getaddrinfo
-        _TOR_SOCKET_STATE.update(patched=True, orig_socket=orig_socket, orig_getaddrinfo=orig_gai)
+        _TOR_SOCKET_STATE.update(patched=True, orig_socket=orig_socket, orig_getaddrinfo=orig_gai,
+                                 host=host, port=int(port))
         _logger.info(
             "[egress] Global Tor socket yönlendirmesi AKTİF — ham socket + DNS Tor'dan "
             "geçer (localhost bypass)."
@@ -118,6 +120,51 @@ def is_global_tor_socket_active() -> bool:
     return bool(_TOR_SOCKET_STATE.get("patched"))
 
 
+def tor_socks_url() -> Optional[str]:
+    """Global Tor socket yönlendirmesi aktifse onun SOCKS adresi, değilse None."""
+    if not _TOR_SOCKET_STATE.get("patched") or not _TOR_SOCKET_STATE.get("port"):
+        return None
+    return f"socks5://{_TOR_SOCKET_STATE.get('host') or '127.0.0.1'}:{_TOR_SOCKET_STATE['port']}"
+
+
+# Chromium, WebRTC ile proxy dışından gerçek IP'yi sızdırmasın; loopback de proxy'den geçsin.
+_BROWSER_PROXY_ARGS: List[str] = [
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--disable-features=WebRtcHideLocalIpsWithMdns",
+    "--proxy-bypass-list=<-loopback>",
+]
+
+
+def _session_proxy(session: Any) -> Optional[str]:
+    px = getattr(session, "proxies", None)
+    if isinstance(px, dict):
+        return px.get("https") or px.get("http") or None
+    return None
+
+
+def browser_launch_options(proxy_url: Optional[str] = None, session: Any = None,
+                           extra_args: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Playwright ``chromium.launch`` seçenekleri — TEK KAYNAK (daima headless).
+
+    Chromium AYRI bir süreçtir: Python'daki socket düzeyi Tor zorlaması ona
+    uygulanmaz. Proxy verilmezse çağıran tarayıcı (DOM XSS, aktif doğrulama,
+    giriş, ekran görüntüsü) Tor/stealth taramasında hedefe GERÇEK IP'den gider.
+    Proxy sırası: ``proxy_url`` → tarama oturumunun ``proxies`` ayarı → global Tor
+    yönlendirmesinin adresi.
+    Chrome ``socks5h://`` anlamaz → ``socks5://`` (SOCKS5'te DNS zaten uzakta çözülür).
+    """
+    opts: Dict[str, Any] = {"headless": True}
+    args: List[str] = list(extra_args or [])
+    px = str(proxy_url or _session_proxy(session) or tor_socks_url() or "").strip()
+    if px:
+        px = px.replace("socks5h://", "socks5://").replace("socks4a://", "socks4://")
+        opts["proxy"] = {"server": px}
+        args.extend(_BROWSER_PROXY_ARGS)
+    if args:
+        opts["args"] = args
+    return opts
+
+
 def disable_global_tor_socket() -> None:
     """Restore the original socket / getaddrinfo (e.g. at scan end)."""
     if not _TOR_SOCKET_STATE["patched"]:
@@ -129,7 +176,8 @@ def disable_global_tor_socket() -> None:
         if _TOR_SOCKET_STATE["orig_getaddrinfo"] is not None:
             _socket.getaddrinfo = _TOR_SOCKET_STATE["orig_getaddrinfo"]
     finally:
-        _TOR_SOCKET_STATE.update(patched=False, orig_socket=None, orig_getaddrinfo=None)
+        _TOR_SOCKET_STATE.update(patched=False, orig_socket=None, orig_getaddrinfo=None,
+                                 host=None, port=None)
 
 
 

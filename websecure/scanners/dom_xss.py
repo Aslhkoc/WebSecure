@@ -22,6 +22,7 @@ from urllib.parse import urlparse, urlunparse, urlencode, parse_qsl
 
 from websecure.core.payloads import get_payloads
 from websecure.scanners.base import BaseScanner
+from websecure.core.egress import browser_launch_options
 
 _logger = logging.getLogger(__name__)
 
@@ -198,7 +199,7 @@ class DOMXSSScanner(BaseScanner):
 
     async def _async_scan_all(self, endpoints: List[str]):
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True)
+            browser = await pw.chromium.launch(**browser_launch_options(session=self.session))
             context = await browser.new_context()
             page = await context.new_page()
             for url in endpoints[:20]:  # Limit to 20 endpoints
@@ -880,7 +881,7 @@ class DOMXSSMonkeyPatchProber(BaseScanner):
 
     async def _async_run(self, endpoints: List[str]) -> None:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True)
+            browser = await pw.chromium.launch(**browser_launch_options(session=self.session))
             context = await browser.new_context()
             # Inject the monkey-patch on every page before any scripts run
             await context.add_init_script(script=_MONKEY_PATCH_JS)
@@ -1053,7 +1054,7 @@ class PostMessageInterceptionProber(BaseScanner):
 
     async def _async_run(self, endpoints: List[str]) -> None:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True)
+            browser = await pw.chromium.launch(**browser_launch_options(session=self.session))
             context = await browser.new_context()
             # Both scripts: monkey-patch sinks + postMessage interception
             await context.add_init_script(script=_MONKEY_PATCH_JS)
@@ -1287,7 +1288,7 @@ class StoredXSSCorrelator:
         findings: List[Dict[str, Any]] = []
 
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=True)
+            browser = await pw.chromium.launch(**browser_launch_options(session=session))
             context = await browser.new_context()
             page = await context.new_page()
 

@@ -52,6 +52,7 @@ _MODULE_FLAGS: Dict[str, Tuple[str, ...]] = {
     "csrf": ("csrf",),
     "crlf_injection": ("crlf_injection",),
     "server_injection": ("server_injection",),
+    "plugins": ("plugins",),
     "open_redirect": ("open_redirect",),
     "idor": ("idor",),
     "race_condition": ("race_condition", "races"),

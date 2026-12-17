@@ -465,19 +465,11 @@ class BrowserCrawler:
 
     def _build_launch_options(self):
         """Chromium baslatma secenekleri: daima headless, proxy (socks5h->socks5) + WebRTC sizinti kapatma."""
-        launch_opts: Dict[str, Any] = {"headless": True}
-        if self.config.proxy_url:
-            # Chrome `socks5h://` anlamaz → `socks5://` (SOCKS5'te DNS uzaktan çözülür).
-            _p = (self.config.proxy_url.replace("socks5h://", "socks5://")
-                                       .replace("socks4a://", "socks4://"))
-            launch_opts["proxy"] = {"server": _p}
-            # WebRTC gerçek-IP sızıntısını kapat — tarayıcı Tor üzerindeyken IP gizli kalsın
-            launch_opts.setdefault("args", []).extend([
-                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-                "--disable-features=WebRtcHideLocalIpsWithMdns",
-                "--proxy-bypass-list=<-loopback>",
-            ])
-            _logger.info(f"[BrowserCrawler] Proxy/Tor üzerinden (IP gizli): {_p}")
+        from websecure.core.egress import browser_launch_options
+        launch_opts: Dict[str, Any] = browser_launch_options(self.config.proxy_url)
+        if "proxy" in launch_opts:
+            _logger.info(f"[BrowserCrawler] Proxy/Tor üzerinden (IP gizli): "
+                         f"{launch_opts['proxy']['server']}")
         return launch_opts
 
     def _finalize_result(self):

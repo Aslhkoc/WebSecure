@@ -961,7 +961,8 @@ class SecurityHeaderVerifier(_ResourceVerifier):
 # ---------------------------------------------------------------------------
 
 class _BrowserProbe:
-    def __init__(self) -> None:
+    def __init__(self, session: Any = None) -> None:
+        self._session = session          # çıkış proxy'si (Tor/stealth) buradan okunur
         self._pw: Any = None
         self._browser: Any = None
         self._failed = False
@@ -976,7 +977,9 @@ class _BrowserProbe:
             try:
                 from playwright.sync_api import sync_playwright
                 self._pw = sync_playwright().start()
-                self._browser = self._pw.chromium.launch(headless=True)
+                from websecure.core.egress import browser_launch_options
+                self._browser = self._pw.chromium.launch(
+                    **browser_launch_options(session=self._session))
             except Exception as exc:  # noqa: BLE001 — tarayıcı yoksa başlık/yansıma kanıtına düş
                 _logger.debug("[ActiveVerify] browser probe unavailable: %r", exc)
                 self._failed = True
@@ -1026,6 +1029,16 @@ class _BrowserProbe:
             return (urlparse(child).hostname or "").lower() == host
         return self._with_page(url, req, act)
 
+    def screenshot(self, url: str, req: Requester, path: str) -> bool:
+        """Doğrulanmış PoC URL'sinin tam sayfa görüntüsünü ``path``'e yazar (rapor kanıtı)."""
+        def act(page: Any) -> bool:
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.goto(url, timeout=15000, wait_until="load")
+            page.wait_for_timeout(800)
+            page.screenshot(path=path, full_page=False, timeout=10000)
+            return True
+        return bool(self._with_page(url, req, act))
+
     def close(self) -> None:
         for obj, meth in ((self._browser, "close"), (self._pw, "stop")):
             try:
@@ -1039,6 +1052,23 @@ class _BrowserProbe:
 # Motor
 # ---------------------------------------------------------------------------
 
+# Ekran görüntüsü yalnız görsel kanıt taşıyan, GET ile yeniden üretilen DOĞRULANMIŞ
+# bulgularda alınır. open_redirect hariç (tarayıcı kapsam dışı hedefe gider),
+# sensitive_file hariç (görüntü sır değerini maskesiz taşır; rapor sırları maskeler).
+_SCREENSHOT_VERIFIERS = frozenset({"xss", "sqli", "cmdi", "ssti", "lfi"})
+
+
+def _poc_get_url(poc: str) -> Optional[str]:
+    """``curl -sk 'URL'`` biçimli (gövdesiz GET) PoC'den URL; aksi halde None."""
+    try:
+        parts = shlex.split(poc or "")
+    except ValueError:
+        return None
+    if len(parts) == 3 and parts[:2] == ["curl", "-sk"] and parts[2].startswith(("http://", "https://")):
+        return parts[2]
+    return None
+
+
 def _vtype(f: Dict[str, Any]) -> str:
     return " ".join(str(f.get(k) or "") for k in ("type", "vuln_type", "issue", "title")).lower()
 
@@ -1047,7 +1077,8 @@ class ActiveVerificationEngine:
     def __init__(self, session: Any, target: str, forms: Iterable[Dict[str, Any]],
                  budget_seconds: float = 180.0, max_findings: int = 40,
                  per_finding_requests: int = 40, use_browser: bool = True,
-                 deadline: Optional[float] = None):
+                 deadline: Optional[float] = None, screenshot_dir: Optional[str] = None,
+                 max_screenshots: int = 10, screenshot_budget: float = 90.0):
         now = time.monotonic()
         dl = now + max(5.0, budget_seconds)
         self.deadline = min(dl, deadline) if deadline else dl
@@ -1057,7 +1088,12 @@ class ActiveVerificationEngine:
         self.resolver = InjectionPointResolver(forms)
         self.max_findings = max_findings
         self.per_finding_requests = per_finding_requests
-        self._browser = _BrowserProbe() if use_browser else None
+        self._browser = _BrowserProbe(session) if use_browser else None
+        # Kanıt ekran görüntüleri: rapor dizini altına (``<out>/evidence/screenshots``);
+        # None → kapalı. Görüntü yolu rapora göreli yazılır (report.html aynı dizinde).
+        self.screenshot_dir = screenshot_dir
+        self.max_screenshots = max(0, int(max_screenshots))
+        self.screenshot_budget = max(5.0, float(screenshot_budget))
         # Sıra önemli: özel olan genelden önce (NoSQL ⊄ SQL, clickjacking ⊄ başlık).
         self.verifiers: List[Verifier] = [
             NoSQLiVerifier(), SQLiVerifier(), XSSVerifier(self._browser),
@@ -1072,6 +1108,7 @@ class ActiveVerificationEngine:
     def run(self, findings: List[Dict[str, Any]]) -> Dict[str, int]:
         stats = {"confirmed": 0, "refuted": 0, "inconclusive": 0, "skipped": 0}
         cache: Dict[Tuple[str, Tuple[Any, ...], bool], Dict[str, Any]] = {}
+        members: Dict[Tuple[str, Tuple[Any, ...], bool], List[Dict[str, Any]]] = {}
         done = 0
         # Bütçe önce ağır bulgulara: başlık bulguları kritik enjeksiyonların yerini yemesin.
         ordered = sorted((f for f in findings if isinstance(f, dict)),
@@ -1092,6 +1129,10 @@ class ActiveVerificationEngine:
                     cache[ckey] = self._verify_one(verifier, point, f)
                     done += 1
                 self._apply(f, cache[ckey])
+                members.setdefault(ckey, []).append(f)
+            shots = self._capture_evidence(cache, members)
+            if shots:
+                stats["screenshots"] = shots
         finally:
             if self._browser is not None:
                 self._browser.close()
@@ -1099,6 +1140,54 @@ class ActiveVerificationEngine:
         for av in cache.values():
             stats[av["verdict"]] += 1
         return stats
+
+    def _capture_evidence(self, cache: Dict[Any, Dict[str, Any]],
+                          members: Dict[Any, List[Dict[str, Any]]]) -> int:
+        """Doğrulanmış (CONFIRMED) görsel bulguların PoC sayfasını headless tarayıcıyla
+        görüntüler; yol bulgunun ``screenshot_path`` / ``evidence.screenshot_path`` /
+        ``evidence_files`` alanlarına yazılır → HTML raporu görüntüyü gösterir.
+        Kendi bütçesi vardır (doğrulama bütçesini tüketmez); kapsam dışı URL'ye gitmez."""
+        if not self.screenshot_dir or self._browser is None or self.max_screenshots <= 0:
+            return 0
+        import hashlib
+        import os
+        jobs: List[Tuple[str, List[Dict[str, Any]]]] = []
+        for ckey, av in cache.items():
+            if av.get("verdict") != Verdict.CONFIRMED.value or ckey[0] not in _SCREENSHOT_VERIFIERS:
+                continue
+            url = _poc_get_url(str(av.get("poc") or ""))
+            if url:
+                jobs.append((url, members.get(ckey, [])))
+        if not jobs:
+            return 0
+        shot_dir = os.path.join(self.screenshot_dir, "evidence", "screenshots")
+        try:
+            os.makedirs(shot_dir, exist_ok=True)
+        except OSError as exc:
+            _logger.debug("[ActiveVerify] screenshot dir: %r", exc)
+            return 0
+        req = Requester(self.session, self.scope_host,
+                        time.monotonic() + self.screenshot_budget, self.max_screenshots)
+        taken = 0
+        for url, fs in jobs[: self.max_screenshots]:
+            name = hashlib.sha1(url.encode("utf-8", "replace")).hexdigest()[:16] + ".png"
+            try:
+                ok = self._browser.screenshot(url, req, os.path.join(shot_dir, name))
+            except BudgetExceeded:
+                break
+            if not ok:
+                continue
+            taken += 1
+            rel = f"evidence/screenshots/{name}"
+            for f in fs:
+                f["screenshot_path"] = rel
+                ev = f.get("evidence")
+                if isinstance(ev, dict):
+                    ev["screenshot_path"] = rel
+                files = f.setdefault("evidence_files", [])
+                if isinstance(files, list) and rel not in files:
+                    files.append(rel)
+        return taken
 
     def _verify_one(self, verifier: Verifier, point: InjectionPoint,
                     f: Dict[str, Any]) -> Dict[str, Any]:
@@ -1179,6 +1268,7 @@ def run_active_verification(findings: List[Dict[str, Any]], session: Any, target
     ac = (((cfg or {}).get("offensive") or {}).get("active_verification") or {}) if isinstance(cfg, dict) else {}
     if ac.get("enabled", True) is False or session is None or not target:
         return {}
+    from websecure.core.reporting._pipeline import report_output_dir
     engine = ActiveVerificationEngine(
         session, target, forms,
         budget_seconds=float(ac.get("budget_seconds", 180) or 180),
@@ -1186,6 +1276,9 @@ def run_active_verification(findings: List[Dict[str, Any]], session: Any, target
         per_finding_requests=int(ac.get("per_finding_requests", 40) or 40),
         use_browser=bool(ac.get("browser", True)),
         deadline=deadline,
+        screenshot_dir=(report_output_dir(cfg) if ac.get("screenshots", True) else None),
+        max_screenshots=int(ac.get("max_screenshots", 10) or 0),
+        screenshot_budget=float(ac.get("screenshot_budget_seconds", 90) or 90),
     )
     return engine.run(findings)
 

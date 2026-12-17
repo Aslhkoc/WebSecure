@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Dict
 from typing import List
+from typing import Optional
 from urllib.parse import urlparse
 from websecure.reporters import severity_rank
 from websecure.reporters.html_dashboard import render_html_dashboard
@@ -61,11 +62,18 @@ from websecure.core.reporting._compliance import (
 )
 
 
+def report_output_dir(cfg: Optional[Dict]) -> str:
+    """report.html / results.json'un yazıldığı dizin — TEK KAYNAK (rapora göreli kanıt
+    dosyaları, ör. aktif doğrulamanın ekran görüntüleri, buna göre konumlanır)."""
+    rep_cfg = (cfg.get("reporting") or {}) if isinstance(cfg, dict) else {}
+    return str(rep_cfg.get("output_dir") or "output")
+
+
 def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
     """Top-level reporting: write JSON, MD/HTML/SARIF/JUnit, charts, proofs, summary."""
     # Output directory & formats
     rep_cfg = (cfg.get("reporting") or {}) if isinstance(cfg, dict) else {}
-    out_dir = (rep_cfg.get("output_dir") or "output")
+    out_dir = report_output_dir(cfg)
     fmts: List[str] = rep_cfg.get("formats") or ["md", "html"]
     written: Dict[str, str] = {}
     os.makedirs(out_dir, exist_ok=True)

@@ -937,19 +937,11 @@ def _chrome_proxy_for_browser(proxy: Optional[str]) -> tuple[Optional[str], List
       ile kapatılır.
     Returns: (normalized_proxy_or_None, anti_leak_args)
     """
-    if not proxy:
-        return None, []
-    norm = proxy.strip()
-    # socks5h/socks4a → Chrome'un desteklediği socks5/socks4
-    norm = norm.replace("socks5h://", "socks5://").replace("socks4a://", "socks4://")
-    anti_leak = [
-        # WebRTC gerçek-IP sızıntısını engelle (proxy dışı UDP'yi kapat)
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        "--disable-features=WebRtcHideLocalIpsWithMdns",
-        # Proxy'yi loopback dışında her şey için zorla (bypass'ı daralt)
-        "--proxy-bypass-list=<-loopback>",
-    ]
-    return norm, anti_leak
+    # Tek kaynak: core.egress.browser_launch_options (proxy yoksa global Tor adresi).
+    from websecure.core.egress import browser_launch_options
+    opts = browser_launch_options(proxy)
+    server = (opts.get("proxy") or {}).get("server")
+    return (server, list(opts.get("args") or [])) if server else (None, [])
 
 
 def _install_sync_scope_guard(page, start_url: str) -> None:

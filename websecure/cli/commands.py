@@ -278,6 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
   websecure queue run --workers 3
   websecure schedule add https://example.com "0 2 * * *" --label "Gece taraması"
   websecure completion bash >> ~/.bashrc
+  websecure plugin list
+  websecure plugin enable my-scanner
 """,
     )
 
@@ -384,7 +386,37 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Yapılacak işlem")
     db_p.add_argument("--limit", type=int, default=20)
 
+    # --------------------------------------------------------
+    # plugin  (~/.websecure/plugins — etkin olanlar taramada `plugins` fazında koşar)
+    # --------------------------------------------------------
+    plugin_p = subparsers.add_parser("plugin", help="Yerel plugin'leri listele / aç / kapat / çalıştır")
+    plugin_p.add_argument("action", choices=["list", "enable", "disable", "run"],
+                          help="Yapılacak işlem")
+    plugin_p.add_argument("name", nargs="?", help="Plugin adı (enable/disable/run)")
+    plugin_p.add_argument("--target", "-t", metavar="URL", help="run için hedef")
+
     return parser
+
+
+def subcommand_names() -> frozenset:
+    """Parser'daki alt komut adları — TEK KAYNAK (giriş noktası yönlendirmesi bunu kullanır)."""
+    for action in build_parser()._actions:  # noqa: SLF001 — argparse alt komut tablosu
+        if isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
+            return frozenset(action.choices)
+    return frozenset()
+
+
+def dispatch_subcommand(argv: List[str]) -> Optional[int]:
+    """İlk argüman bir alt komutsa (serve/diff/queue/…) CLI'yi koştur ve çıkış kodunu döndür;
+    değilse None (çağıran klasik etkileşimli/bayraklı akışa, ``websecure.main``'e devam eder).
+
+    Dağıtılan exe (``run_websecure.py``) ve ``python -m websecure`` doğrudan
+    ``websecure.main``'e gidiyordu → alt komutlar yalnız ``pip install`` ile gelen
+    ``websecure`` betiğinden erişilebiliyordu.
+    """
+    if argv and argv[0] in subcommand_names():
+        return main(list(argv))
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +488,39 @@ def _cmd_setup(ns: argparse.Namespace, cfg: dict) -> int:
     results = setup_all(cfg)
     failed  = [k for k, v in results.items() if not v]
     return 0 if not failed else 1
+
+
+def _cmd_plugin(ns: argparse.Namespace) -> int:
+    """Yerel plugin yönetimi. Uzaktan kurulum YOK: plugin'ler ~/.websecure/plugins/<ad>/
+    dizinine kullanıcı tarafından konur (plugin.json + scanner.py) ve açıkça etkinleştirilir."""
+    from websecure.core.plugin_marketplace import get_marketplace
+    market = get_marketplace()
+    if ns.action == "list":
+        plugins = market.list_plugins()
+        if not plugins:
+            print(f"[*] Plugin yok. Dizin: {market.plugin_dir}")
+            return 0
+        for p in plugins:
+            state = "AÇIK " if p.enabled else "kapalı"
+            print(f"  [{state}] {p.name} v{p.version} — {p.description}")
+        return 0
+    if not ns.name:
+        print("[!] Plugin adı gerekli.", file=sys.stderr)
+        return 1
+    if ns.action in ("enable", "disable"):
+        ok = market.enable(ns.name) if ns.action == "enable" else market.disable(ns.name)
+        print(f"[{'+' if ok else '!'}] {ns.name}: "
+              f"{('etkin' if ns.action == 'enable' else 'devre dışı') if ok else 'bulunamadı'}")
+        return 0 if ok else 1
+    if not ns.target:
+        print("[!] run için --target gerekli.", file=sys.stderr)
+        return 1
+    findings = market.run(ns.name, ns.target)
+    for f in findings:
+        print(f"  [{f.get('severity', 'Info')}] {f.get('type') or f.get('title') or '?'} "
+              f"— {f.get('url') or ns.target}")
+    print(f"[*] {len(findings)} bulgu.")
+    return 0
 
 
 def _cmd_db(ns: argparse.Namespace) -> int:
@@ -590,6 +655,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         elif cmd == "db":
             return _cmd_db(ns)
+
+        elif cmd == "plugin":
+            return _cmd_plugin(ns)
 
         else:
             parser.print_help()

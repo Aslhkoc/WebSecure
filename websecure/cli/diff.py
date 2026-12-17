@@ -29,6 +29,7 @@ SOLID
 """
 from __future__ import annotations
 
+import html as _html
 import hashlib
 import importlib.util
 import json
@@ -61,12 +62,31 @@ def _fingerprint(finding: Dict[str, Any]) -> str:
     key = "|".join([
         (finding.get("title") or finding.get("type") or "unknown").lower(),
         (finding.get("url") or finding.get("endpoint") or "").lower(),
+        # Aynı uçta farklı parametredeki iki açık tek bulgu sayılmasın.
+        str(finding.get("parameter") or finding.get("param") or "").lower(),
     ])
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 
+def _with_titles(findings: List[Any]) -> List[Dict[str, Any]]:
+    """Görüntülenen başlık: ``title`` yoksa ``type``/``vuln_type`` (WebSecure bulguları
+    ``type`` taşır → eskiden her satır '?' görünüyordu)."""
+    out: List[Dict[str, Any]] = []
+    for f in findings or []:
+        if isinstance(f, dict):
+            if not f.get("title"):
+                f = {**f, "title": f.get("type") or f.get("vuln_type") or f.get("issue") or "?"}
+            out.append(f)
+    return out
+
+
 def _load_scan(path: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    meta, findings = _load_scan_raw(path)
+    return meta, _with_titles(findings)
+
+
+def _load_scan_raw(path: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """
     Tarama JSON dosyasını yükle.
 
@@ -74,6 +94,8 @@ def _load_scan(path: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     --------
     (meta, findings_list)
     """
+    if path.is_dir():                      # tarama çıktı dizini verildi
+        path = path / "results.json"
     raw = json.loads(path.read_text(encoding="utf-8"))
 
     # Farklı report formatlarını normalize et
@@ -82,6 +104,13 @@ def _load_scan(path: Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
 
     meta: Dict[str, Any] = {k: v for k, v in raw.items() if k != "findings"}
     findings = raw.get("findings") or raw.get("results") or raw.get("vulnerabilities") or []
+    if not findings and any(isinstance(v, list) for v in raw.values()):
+        # WebSecure results.json: kova sözlüğü ({"offensive": [...], "xss": [...], …}).
+        # Rapor/SARIF ile AYNI kanonik küme (dedup + recon artefaktları elenmiş);
+        # eskiden hiçbir anahtar eşleşmediğinden diff gerçek taramada 0 bulgu görüyordu.
+        from websecure.core.reporting import _canonical_report_findings
+        meta = {"meta": raw.get("meta") or {}}
+        return meta, _canonical_report_findings(raw)
 
     if isinstance(findings, dict):
         # {category: [findings]} formatı
@@ -431,17 +460,20 @@ class DiffRenderer:
                     "Medium": "#ffc107", "Low": "#17a2b8", "Info": "#28a745"
                 }
                 c = sev_colors.get(sev, "#6c757d")
+                # Bulgu alanları HEDEFTEN gelir (URL'de XSS payload'ı vb.) → kaçışla;
+                # aksi halde diff raporunu açan analistin tarayıcısında yürür.
+                esc = _html.escape
                 old_sev_html = ""
                 if "_old_severity" in f:
                     old_sev_html = (
                         f' <small style="color:#6c757d">'
-                        f'({f["_old_severity"]} -> {sev})</small>'
+                        f'({esc(str(f["_old_severity"]))} -> {esc(str(sev))})</small>'
                     )
                 rows.append(
                     f'<tr><td><span class="badge" style="background:{c}">'
-                    f'{sev}</span>{old_sev_html}</td>'
-                    f'<td>{f.get("title","?")}</td>'
-                    f'<td><small>{f.get("url","")}</small></td></tr>'
+                    f'{esc(str(sev))}</span>{old_sev_html}</td>'
+                    f'<td>{esc(str(f.get("title", "?")))}</td>'
+                    f'<td><small>{esc(str(f.get("url", "")))}</small></td></tr>'
                 )
             return "\n".join(rows)
 

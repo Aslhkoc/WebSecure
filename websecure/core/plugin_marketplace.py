@@ -5,9 +5,10 @@ Plugin/harici scanner modülü yükleme ve güncelleme sistemi.
 
 Özellikler
 ----------
-* Yerel plugin dizininden otomatik keşif
-* Uzak git reposundan plugin kurulumu (stdlib subprocess)
-* Plugin etkinleştirme / devre dışı bırakma
+* Yerel plugin dizininden otomatik keşif (uzaktan kurulum YOK — tedarik zinciri riski;
+  plugin'i kullanıcı dizine kendisi koyar)
+* Plugin etkinleştirme / devre dışı bırakma (``websecure plugin enable|disable``)
+* Etkin plugin'ler taramada ``plugins`` fazında koşar (core.phases._offensive)
 * Plugin registry (JSON kalıcılık)
 * BasePlugin soyut interface (SOLID-LSP uyumlu)
 * Plugin çalıştırma: findings döndüren standart arayüz
@@ -116,12 +117,9 @@ class PluginMeta:
     description: str = ""
     author: str = ""
     tags: List[str] = field(default_factory=list)
-    enabled: bool = True
+    enabled: bool = False            # opt-in: yalnız `websecure plugin enable` açar
     path: str = ""                   # plugin dizini yolu
-    source: str = "local"            # "local" / "git"
-    source_url: str = ""             # git repo URL
-    installed_at: str = ""
-    last_updated: str = ""
+    source: str = "local"            # yalnız yerel dizin (uzaktan kurulum yok)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -232,6 +230,10 @@ class PluginMarketplace:
         self._load_registry()
         self._discover()
 
+    @property
+    def plugin_dir(self) -> Path:
+        return self._plugin_dir
+
     # ------------------------------------------------------------------
     # Keşif
     # ------------------------------------------------------------------
@@ -247,15 +249,19 @@ class PluginMarketplace:
             meta = PluginLoader.load_meta(item)
             if meta:
                 with self._lock:
+                    # Kayıt anahtarı plugin.json'daki ad; dizin adı farklıysa eski kontrol
+                    # kaçırıp kaydı (ve kullanıcının aç/kapa tercihini) her açılışta eziyordu.
+                    if meta.name in self._registry:
+                        continue
+                    # Yeni keşfedilen plugin KAPALI başlar: etkin plugin'ler her taramada
+                    # süreç içinde koşar → dizine bırakılan kod ancak kullanıcı
+                    # `websecure plugin enable <ad>` dediğinde çalışır (plugin.json kendini açamaz).
+                    meta.enabled = False
                     self._registry[meta.name] = meta
-                logger.debug(f"[Marketplace] Keşfedildi: {meta.name} v{meta.version}")
+                logger.info(f"[Marketplace] Keşfedildi (kapalı): {meta.name} v{meta.version} "
+                            f"— etkinleştirmek için: websecure plugin enable {meta.name}")
 
         self._save_registry()
-
-    # ------------------------------------------------------------------
-    # Kurulum
-    # ------------------------------------------------------------------
-
 
     # ------------------------------------------------------------------
     # Yönetim

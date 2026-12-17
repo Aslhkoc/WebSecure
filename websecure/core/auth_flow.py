@@ -1400,7 +1400,10 @@ def playwright_login(cfg: Dict[str, Any], session_path: str = "session.json") ->
 
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
+            from websecure.core.egress import browser_launch_options
+            from websecure.core.utils import effective_proxy
+            # Giriş tarayıcısı da taramanın çıkışından (Tor/proxy) gitsin — gerçek IP sızmasın.
+            browser = pw.chromium.launch(**browser_launch_options(effective_proxy(cfg)))
             context = browser.new_context()
             page = context.new_page()
 

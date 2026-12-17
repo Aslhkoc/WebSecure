@@ -95,6 +95,7 @@ from websecure.core.phases._offensive import (
     _runner_scanners_tls,
     _runner_scanners_ws_fuzz,
     _runner_server_injection,
+    _runner_plugins,
     _runner_session_scanner,
     _runner_sqli,
     _runner_sqlmap,
@@ -390,6 +391,13 @@ def _offensive_phases(ctx) -> List[Phase]:
             enabled=_flag("server_injection", default=True),
             runner=lambda c: _safe(c, lambda: _runner_server_injection(c), "server_injection"),
             tags=["active", "injection", "deserialization", "auth", "a03", "a08"],
+        ),
+        Phase(
+            id="plugins",
+            title="Yerel Plugin'ler (websecure plugin enable)",
+            enabled=_flag("plugins", default=True),
+            runner=lambda c: _safe(c, lambda: _runner_plugins(c), "plugins"),
+            tags=["active", "plugin"],
         ),
         # ── Faz 20 — eski offensive katmanında vardı, plan'a eklendi ────────
         Phase(

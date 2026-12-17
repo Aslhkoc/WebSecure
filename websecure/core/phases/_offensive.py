@@ -1232,6 +1232,84 @@ def _runner_server_injection(ctx) -> None:
         _report_phase_error("server_injection", "phases._runner_server_injection", e)
 
 
+_PLUGIN_SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
+
+
+def _normalize_plugin_finding(raw: Any, plugin: str, target: str) -> Dict[str, Any] | None:
+    """Plugin bulgusunu rapor şemasına indir (type/severity/url/source). Etiketsiz → None."""
+    if not isinstance(raw, dict):
+        return None
+    vtype = str(raw.get("type") or raw.get("vuln_type") or raw.get("title") or "").strip()
+    if not vtype:
+        return None
+    from websecure.reporters import normalize_severity
+    out = dict(raw)
+    out["type"] = vtype
+    out["severity"] = normalize_severity(raw.get("severity"))
+    out["url"] = str(raw.get("url") or raw.get("endpoint") or target)
+    out["source"] = f"plugin:{plugin}"
+    out.setdefault("scanner", f"plugin:{plugin}")
+    return out
+
+
+def _runner_plugins(ctx) -> None:
+    """Kullanıcının ``~/.websecure/plugins`` altına koyup ``websecure plugin enable``
+    ile AÇTIĞI plugin'leri hedefe karşı koşturur (eskiden yalnız REST API'den erişilirdi).
+
+    Her plugin kendi thread'inde, plugin başına süre tavanıyla koşar — asılı kalan bir
+    plugin fazı kilitlemez. Bulgular rapor şemasına normalize edilip ``plugins`` kovasına
+    yazılır (kaynak: ``plugin:<ad>``). Etkin plugin yoksa faz sessizce biter.
+    """
+    from websecure.core.plugin_marketplace import get_marketplace
+    cfg = getattr(ctx, "config", {}) or {}
+    target = str(getattr(ctx, "url", None) or getattr(ctx, "target", None)
+                 or getattr(ctx, "base_url", None) or "")
+    market = get_marketplace()
+    enabled = [p.name for p in market.list_plugins(enabled_only=True)]
+    if not enabled or not target:
+        add_result("meta", {"stage": "plugins", "status": "skipped:no-enabled-plugin"})
+        return
+    pc = ((cfg.get("offensive") or {}).get("plugins") or {}) if isinstance(cfg, dict) else {}
+    budget = float(pc.get("budget_seconds", 120) or 120)
+    # Faz tavanı (_policy: 600s) altında kalan TOPLAM bütçe — çok plugin fazı aşmasın.
+    deadline = _t.monotonic() + float(pc.get("total_budget_seconds", 540) or 540)
+    results = _ensure_results_bucket(ctx)
+    options = {
+        "session": getattr(ctx, "session", None),
+        "proxy": _resolve_proxy(ctx),
+        "endpoints": list(_param_targets(ctx) or [target])[:200],
+        "forms": _ctx_forms(results),
+        "timeout": int((cfg.get("timeouts") or {}).get("http", 10) or 10)
+        if isinstance(cfg, dict) else 10,
+    }
+    total = 0
+    for name in enabled:
+        left = deadline - _t.monotonic()
+        if left <= 5:
+            _logger.warning(f"[plugins] toplam bütçe doldu — {name} ve sonrakiler atlandı")
+            add_result("meta", {"stage": "plugins", "plugin": name, "status": "skipped:budget"})
+            continue
+        box: Dict[str, Any] = {}
+
+        def _run(_n: str = name, _box: Dict[str, Any] = box) -> None:
+            _box["findings"] = market.run(_n, target, dict(options))
+
+        th = ContextThread(target=_run, name=f"plugin::{name}", daemon=True)
+        th.start()
+        th.join(min(budget, left))
+        if th.is_alive():
+            _logger.warning(f"[plugins] {name} süre tavanını aştı — sonucu beklenmiyor")
+            add_result("meta", {"stage": "plugins", "plugin": name, "status": "timeout"})
+            continue
+        for raw in box.get("findings") or []:
+            f = _normalize_plugin_finding(raw, name, target)
+            if f:
+                add_result("plugins", f)
+                total += 1
+    add_result("meta", {"stage": "plugins", "plugins": enabled, "findings": total})
+    _logger.info(f"[phases] Plugin fazı: {len(enabled)} plugin, {total} bulgu")
+
+
 def _known_waf_state(ctx) -> Dict[str, Any]:
     """Bu hedef için TEK DOĞRULUK KAYNAĞI WAF verdiği.
 

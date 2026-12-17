@@ -33,6 +33,13 @@ def _run() -> None:
         from websecure.core.monitor_window import main as _monitor_main
         sys.exit(_monitor_main(sys.argv[1:]))
 
+    # Alt komutlar (serve/diff/queue/schedule/api/db/plugin/…) exe'den de erişilebilsin;
+    # eskiden yalnız pip ile gelen `websecure` betiği cli.commands'a gidiyordu.
+    from websecure.cli.commands import dispatch_subcommand
+    _rc = dispatch_subcommand(sys.argv[1:])
+    if _rc is not None:
+        sys.exit(_rc)
+
     from websecure.main import main
     main()
 

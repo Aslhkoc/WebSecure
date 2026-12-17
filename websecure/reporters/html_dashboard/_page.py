@@ -799,11 +799,17 @@ def _render_page(scan_date, target, stats, total_issues, target_ip, js_files_htm
             html += `</div></div>`;
         }}
 
+        // --- 6b. Aktif doğrulama ekran görüntüsü (kanıt ``evidence`` string ise de) ---
+        if (d.screenshot_path && !ev.screenshot_path) {{
+            html += `<div style="margin-top:16px;"><div style="font-weight:bold; font-size:0.9rem; margin-bottom:6px;">📸 Doğrulanmış PoC Ekran Görüntüsü</div>`;
+            html += `<img src="${{escapeHtml(String(d.screenshot_path))}}" alt="PoC ekran görüntüsü" style="max-width:100%; border:1px solid #555;"></div>`;
+        }}
+
         // --- 7. Geri kalan alanlar (dump) ---
         const handledKeys = new Set(["url","method","severity","location","param","confidence","score",
             "verified","confirmed","tool","scanner","source","technique","attack_type","attack","vector",
             "category","script","script_name","template","waf_bypass","bypass_technique","encoding",
-            "payload","poc","reason","message","description","request","raw_request","response","raw_response","evidence","extracted_data","ts","active_verification","llm_verification"]);
+            "payload","poc","reason","message","description","request","raw_request","response","raw_response","evidence","extracted_data","ts","active_verification","llm_verification","screenshot_path"]);
         const extraKeys = Object.keys(d).filter(k => !handledKeys.has(k) && !k.startsWith("_"));
         if (extraKeys.length > 0) {{
             html += `<details style="margin-top:12px;"><summary style="cursor:pointer; color:var(--text-muted); font-size:0.85rem;">▶ Tüm Ham Alanlar (${{extraKeys.length}})</summary>`;

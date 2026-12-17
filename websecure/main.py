@@ -359,7 +359,16 @@ from websecure.core.egress import (
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     """CLI argüman tanımları — main()'den bağımsız, test edilebilir."""
-    p = argparse.ArgumentParser(description="WebSecure hedef seçimi")
+    try:
+        from websecure.cli.commands import subcommand_names
+        _subs = ", ".join(sorted(subcommand_names()))
+    except Exception:  # noqa: BLE001 — yardım metni opsiyonel
+        _subs = ""
+    p = argparse.ArgumentParser(
+        description="WebSecure hedef seçimi",
+        epilog=(f"Alt komutlar: {_subs}  (ör. 'websecure diff eski.json yeni.json', "
+                f"'websecure serve', 'websecure plugin list'; ayrıntı: '<komut> --help')"
+                if _subs else None))
     p.add_argument("--version", "-V", action="version", version=f"WebSecure {__version__}")
     p.add_argument("--waf", action="store_true", help="WAF bypass modunu etkinleştir")
     p.add_argument("--target", "-t", help="Hedef domain veya URL")
