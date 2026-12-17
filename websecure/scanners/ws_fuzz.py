@@ -7,7 +7,8 @@ Techniques:
 - WS endpoint discovery (page source + common path probing)
 - Raw WebSocket connection via socket (no external library required)
 - Payload injection: XSS, SQLi, NoSQLi, SSTI, CMDI, path traversal, null-byte
-- Origin manipulation bypass (null origin, arbitrary cross-origin)
+- CSWSH: rastgele yabancı / null Origin + oturum çerezi; şiddet çerez bağlamına
+  (SameSite) ve bağlantının çereze bağlı olup olmadığına göre (tek test)
 - Unauthenticated data access detection
 - Subprotocol fuzzing
 - Response anomaly / sensitive data detection
@@ -16,8 +17,11 @@ Techniques:
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import os
+import random
+import string
 import re
 import socket
 import ssl
@@ -92,18 +96,58 @@ _WS_PATHS = [
     "/notify", "/push", "/hub",
 ]
 
-# Origin values for bypass testing
-_ORIGIN_BYPASSES: List[Optional[str]] = [
-    None,                    # no Origin header at all
-    "null",                  # null origin (sandboxed iframe trick)
-    "https://evil.com",      # arbitrary cross-origin
-    "https://attacker.com",  # another attacker domain
-]
-
+# Kimliksiz veri sızıntısı: yalnız gerçekten kişisel/gizli alanlar (eskiden "id",
+# "name", "user" de vardı → her olay mesajı "High veri sızıntısı" sayılıyordu).
 _SENSITIVE_RESPONSE_PATTERNS = re.compile(
-    r'"(email|user|username|name|role|admin|token|id|balance|phone|address)"\s*:',
+    r'"(email|e_mail|password|passwd|token|access_token|api_key|secret|role|is_admin|'
+    r'balance|phone|address|ssn)"\s*:',
     re.I,
 )
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"   # RFC 6455 §1.3
+
+
+def _ws_accept(key: str) -> str:
+    """Sunucunun döndürmesi gereken Sec-WebSocket-Accept değeri."""
+    return base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
+
+
+def _handshake_ok(raw_response: str, key: str) -> bool:
+    """Gerçek WebSocket el sıkışması mı: durum satırı 101 + Upgrade: websocket +
+    anahtara karşılık gelen Sec-WebSocket-Accept. Gövdesinde '101' ve 'websocket'
+    geçen sıradan bir sayfa (SPA, belge) artık uç sanılmaz."""
+    head, _, _ = raw_response.partition("\r\n\r\n")
+    lines = head.split("\r\n")
+    if not lines or not re.match(r"HTTP/1\.[01] 101\b", lines[0]):
+        return False
+    hdrs = {}
+    for line in lines[1:]:
+        k, sep, v = line.partition(":")
+        if sep:
+            hdrs[k.strip().lower()] = v.strip()
+    return (hdrs.get("upgrade", "").lower() == "websocket"
+            and hdrs.get("sec-websocket-accept", "") == _ws_accept(key))
+
+
+_VOLATILE_RX = re.compile(r"[0-9a-f]{8,}|\d+", re.IGNORECASE)
+
+
+def _norm_msg(msg: Optional[str]) -> str:
+    """Bağlantıya göre değişen zararsız değerleri (zaman damgası, sayaç, bağlantı
+    kimliği) sabitler: yalnız gerçek içerik farkı kalır."""
+    return _VOLATILE_RX.sub("0", msg or "")
+
+
+def _cookie_header(session: Any, ws_url: str) -> str:
+    """Oturumun WS host'una ait çerezleri ``Cookie`` başlığı olarak (tarayıcının
+    el sıkışmaya ekleyeceği gibi). Oturum yoksa boş."""
+    host = (urlparse(ws_url).hostname or "").lower()
+    try:
+        from websecure.scanners.csrf import _domain_matches
+        return "; ".join(f"{c.name}={c.value}" for c in (getattr(session, "cookies", None) or [])
+                         if _domain_matches(host, getattr(c, "domain", "")))
+    except TypeError:
+        return ""
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +248,7 @@ class _RawWSConn:
 
         lines = [
             f"GET {path} HTTP/1.1",
-            f"Host: {host}",
+            f"Host: {parsed.netloc.rsplit('@', 1)[-1] or host}",   # varsayılan dışı port dahil
             "Upgrade: websocket",
             "Connection: Upgrade",
             f"Sec-WebSocket-Key: {key}",
@@ -216,15 +260,13 @@ class _RawWSConn:
         raw.sendall("\r\n".join(lines).encode())
 
         resp = b""
-        while b"\r\n\r\n" not in resp:
+        while b"\r\n\r\n" not in resp and len(resp) < 65536:
             chunk = raw.recv(4096)
             if not chunk:
                 break
             resp += chunk
 
-        resp_str = resp.decode("utf-8", errors="replace")
-        if "101" in resp_str and "websocket" in resp_str.lower():
-            self.connected = True
+        self.connected = _handshake_ok(resp.decode("utf-8", errors="replace"), key)
         return self.connected
 
     def send(self, text: str) -> bool:
@@ -277,89 +319,121 @@ class WebSocketFuzzer(BaseScanner):
 
         return self.results
 
+    def _session_probe(self, ws_url: str, origin: str,
+                       cookie: str) -> Tuple[bool, Optional[str]]:
+        """(el sıkışma kabul edildi mi, ilk mesaj). Sunucu bağlanınca kendiliğinden
+        mesaj atmazsa zararsız bir ping gönderilir."""
+        headers = {"Origin": origin}
+        if cookie:
+            headers["Cookie"] = cookie
+        conn = _RawWSConn(ws_url, extra_headers=headers, timeout=5.0)
+        try:
+            if not conn.connect():
+                return False, None
+            msg = conn.recv(timeout=1.5)
+            if msg is None and conn.send('{"type":"ping"}'):
+                msg = conn.recv(timeout=1.5)
+            return True, msg
+        except (OSError, ssl.SSLError) as exc:
+            logger.debug("[CSWSH] probe %s (%s): %r", ws_url, origin, exc)
+            return False, None
+        finally:
+            conn.close()
+
     def _test_cswsh(self, ws_url: str, bucket: str) -> None:
         """
-        Cross-Site WebSocket Hijacking (CSWSH) — Origin doğrulaması yapılmıyor mu?
-        Farklı Origin header'ları ile bağlantı kurup kabul edilip edilmediğini test eder.
-        Kabul edilirse saldırgan sayfasından kurbanın kimliğiyle WS açılabilir.
+        Cross-Site WebSocket Hijacking: saldırgan sayfası kurbanın tarayıcısında WS
+        açar; tarayıcı Origin'i saldırgan sitesi olarak, çerezleri de kurbanınki
+        olarak gönderir. Açık için ÜÇ şart birlikte aranır:
+          1. sunucu RASTGELE yabancı (ya da null) Origin'i kabul ediyor,
+          2. tarayıcı çerezi siteler-arası gönderir (SameSite=None / özniteliksiz),
+          3. bağlantı çereze bağlı: çerezsiz reddediliyor ya da farklı (oturuma özel)
+             veri veriyor.
+        Herkese açık (kimliksiz) bir akışın Origin denetlememesi tek başına açık değildir.
         """
-        evil_origins = [
-            "https://evil.websecure.internal",
-            "null",
-            "http://localhost",
-            "https://attacker.example.com",
-        ]
-
-        for evil_origin in evil_origins:
-            conn = _RawWSConn(ws_url, extra_headers={"Origin": evil_origin}, timeout=5.0)
-            try:
-                connected = conn.connect()
-                if connected:
-                    conn.send('{"type":"ping","data":"cswsh-probe"}')
-                    resp = conn.recv(timeout=2.0)
-                    conn.close()
-
-                    self.add(bucket, {
-                        "type": "Cross-Site WebSocket Hijacking (CSWSH)",
-                        "severity": "High",
-                        "url": ws_url,
-                        "payload": f"Origin: {evil_origin}",
-                        "evidence": (
-                            f"WebSocket handshake accepted from evil Origin '{evil_origin}'. "
-                            f"Response snippet: {(resp or '')[:150]}"
-                        ),
-                        "description": (
-                            "Server accepted WS connection from cross-origin domain. "
-                            "Attacker can hijack authenticated WebSocket sessions."
-                        ),
-                    })
-                    return
-            except Exception as exc:
-                logger.debug("[CSWSH] Origin probe failed (%s): %s", evil_origin, exc)
-            finally:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+        host = (urlparse(ws_url).hostname or "").lower()
+        cookie = _cookie_header(self.session, ws_url)
+        try:
+            from websecure.scanners.csrf import cookie_context
+            ctx = cookie_context(self.session, host)
+        except Exception as exc:  # noqa: BLE001 — bağlam yoksa "çerez yok" say
+            logger.debug("[CSWSH] cookie context: %r", exc)
+            ctx = "none"
+        tok = "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
+        accepted, origin, msg = False, "", None
+        for origin in (f"https://wsv{tok}.example.com", "null"):
+            accepted, msg = self._session_probe(ws_url, origin, cookie)
+            if accepted:
+                break
+        if not accepted:
+            return                                       # Origin denetleniyor
+        evidence: Dict[str, Any] = {"origin": origin, "cookie_context": ctx,
+                                    "first_message": (msg or "")[:200]}
+        if ctx == "none" or not cookie:
+            sev, verdict = "Low", ("Origin is not validated, but no cookie-based session was "
+                                   "observed for this host — exploitable only if the socket "
+                                   "authenticates with ambient cookies.")
+        else:
+            anon_ok, anon_msg = self._session_probe(ws_url, origin, "")
+            evidence.update({"accepted_without_cookies": anon_ok,
+                             "anonymous_first_message": (anon_msg or "")[:200]})
+            # Saat/sayaç/oturum-kimliği farkı 'oturuma bağlı veri' sayılmaz: sayılar ve
+            # onaltılık dizgiler normalleştirilip karşılaştırılır.
+            session_bound = (not anon_ok) or (bool(msg) and _norm_msg(msg) != _norm_msg(anon_msg))
+            if ctx == "samesite":
+                sev, verdict = "Low", ("Origin is not validated, but session cookies are "
+                                       "SameSite=Lax/Strict — the browser does not attach them "
+                                       "to a cross-site WebSocket handshake (mitigated).")
+            elif session_bound:
+                sev, verdict = "High", ("Cross-site handshake with the victim's cookies is "
+                                        "accepted and the connection is session-bound "
+                                        + ("(rejected without cookies)." if not anon_ok
+                                           else "(different data than without cookies)."))
+            else:
+                sev, verdict = "Medium", ("Cross-site handshake with cookies is accepted; the "
+                                          "socket did not behave differently without cookies "
+                                          "in this probe — verify whether it carries user data.")
+        finding = self.create_finding(
+            type="Cross-Site WebSocket Hijacking (CSWSH)", url=ws_url, severity=sev,
+            details=verdict, payload=f"Origin: {origin}", evidence=evidence,
+            severity_locked=sev != "High")
+        self.add(bucket, finding)
+        add_result("offensive", finding)
 
     # -------------------------------------------------------------------------
     # Endpoint discovery
     # -------------------------------------------------------------------------
 
     def _discover_endpoints(self, http_url: str) -> List[str]:
-        found: List[str] = []
+        """Aday WS uçları: sayfa kaynağı (mutlak ws(s):// + WS anahtar kelimeli göreli
+        yollar), yaygın yollar ve hedefin kendisi. Her aday GERÇEK el sıkışmayla
+        doğrulanır; yalnız hedef host (sayfadaki üçüncü taraf ws:// — pusher, analitik —
+        kapsam dışıdır, eskiden doğrulanmadan taranıyordu)."""
         parsed = urlparse(http_url)
+        host = (parsed.hostname or "").lower()
         scheme_ws = "wss" if parsed.scheme == "https" else "ws"
         base_ws = f"{scheme_ws}://{parsed.netloc}"
-
-        # 1. Extract WS URLs from page source
+        candidates: List[str] = []
         try:
             resp = self.session.get(http_url, timeout=8)
-            for m in re.finditer(r"""wss?://[^\s'"<>)]+""", resp.text):
-                url = m.group(0).rstrip(",'\"")
-                if url not in found:
-                    found.append(url)
-            # Relative paths containing WS keywords
-            for m in re.finditer(r"""['"](/[^\s'"<>]+)['"]""", resp.text):
-                path = m.group(1)
-                if any(k in path.lower() for k in ("ws", "socket", "realtime", "live", "stream", "chat")):
-                    candidate = base_ws + path
-                    if candidate not in found:
-                        found.append(candidate)
-        except Exception as e:
+            text = resp.text or ""
+            candidates += [m.group(0).rstrip(",'\"")
+                           for m in re.finditer(r"""wss?://[^\s'"<>)]+""", text)]
+            candidates += [base_ws + m.group(1)
+                           for m in re.finditer(r"""['"](/[^\s'"<>]+)['"]""", text)
+                           if re.search(r"(?:^|[/_.-])(?:ws|wss|websockets?|socket(?:\.io)?|"
+                                        r"realtime|live|stream|chat)(?:$|[/_.?-])",
+                                        m.group(1).lower())]
+        except Exception as e:  # noqa: BLE001
             logger.debug(f"[WSFuzz] Page fetch failed: {e}")
-
-        # 2. Probe common WS paths
-        for path in _WS_PATHS:
-            candidate = base_ws + path
-            if candidate not in found and self._probe_endpoint(candidate):
-                found.append(candidate)
-
-        # 3. Convert the HTTP URL itself
-        direct = http_url.replace("https://", "wss://").replace("http://", "ws://")
-        if direct not in found and self._probe_endpoint(direct):
-            found.append(direct)
-
+        candidates += [base_ws + p for p in _WS_PATHS]
+        candidates.append(http_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1))
+        found: List[str] = []
+        for c in dict.fromkeys(candidates):
+            if (urlparse(c).hostname or "").lower() != host or len(found) >= 10:
+                continue
+            if self._probe_endpoint(c):
+                found.append(c)
         return found
 
     def _probe_endpoint(self, ws_url: str) -> bool:
@@ -384,40 +458,10 @@ class WebSocketFuzzer(BaseScanner):
             details="WebSocket upgrade handshake succeeded",
         ))
 
-        self._test_origin_bypass(ws_url, bucket)
+        # Origin denetimi tek yerde: _test_cswsh (eskiden ikinci bir test aynı
+        # kabulü "Origin Policy Not Enforced" adıyla bir kez daha raporluyordu).
         self._test_payloads(ws_url, bucket)
         self._test_unauth_access(ws_url, bucket)
-
-    def _test_origin_bypass(self, ws_url: str, bucket: str):
-        """Check if server enforces origin restrictions."""
-        for origin in _ORIGIN_BYPASSES:
-            headers: Dict[str, str] = {}
-            if origin is not None:
-                headers["Origin"] = origin
-            conn = _RawWSConn(ws_url, extra_headers=headers, timeout=4.0)
-            try:
-                if not conn.connect():
-                    continue
-                conn.send('{"test":"origin"}')
-                resp = conn.recv(2.0)
-
-                # Flag suspicious origins that still connect
-                # origin is None = no Origin header sent — not a bypass, skip
-                if origin is not None and origin in ("null", "https://evil.com", "https://attacker.com"):
-                    sev = "High" if origin and "evil" in origin else "Medium"
-                    finding = self.create_finding(
-                        type="WebSocket — Origin Policy Not Enforced",
-                        url=ws_url,
-                        severity=sev,
-                        details=f"Connection accepted with Origin: {origin!r} — CSRF over WebSocket possible",
-                        evidence={"origin": str(origin), "response_snippet": (resp or "")[:200]},
-                    )
-                    self.add(bucket, finding)
-                    add_result("offensive", finding)
-            except (OSError, ssl.SSLError) as exc:
-                logger.debug(f"[WSFuzz] Origin bypass test error for origin={origin!r}: {exc!r}")
-            finally:
-                conn.close()
 
     def _test_payloads(self, ws_url: str, bucket: str):
         """Inject attack payloads and check responses for anomalies."""

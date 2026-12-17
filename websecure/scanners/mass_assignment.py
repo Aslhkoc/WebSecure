@@ -2,7 +2,7 @@ from __future__ import annotations
 import logging
 import requests
 from concurrent.futures import as_completed
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 from .base import BaseScanner
@@ -82,6 +82,64 @@ class MassAssignmentScanner(BaseScanner):
         super().__init__(*args, **kwargs)
         self.sensitive_keys: List[str] = list(SENSITIVE_KEYS)
         self._hits: set = set()
+        # Uç başına enjeksiyon ÖNCESİ nesne durumu (GET JSON) + o uçta denenecek
+        # alanlar (nesnede GERÇEKTEN bulunan hassas alanlar önce).
+        self._state: Dict[str, Any] = {}
+        self._ep_keys: List[str] = list(SENSITIVE_KEYS)
+        self._persisted: Set[Tuple[str, str]] = set()   # (uç, alan) bir kez raporlanır
+
+    # -------------------------------------------------------------------------
+    # Nesne durumu (enjeksiyon öncesi / sonrası)
+    # -------------------------------------------------------------------------
+
+    _CONTAINERS = ("data", "user", "profile", "account")
+
+    @classmethod
+    def _containers(cls, data: Any) -> Dict[str, Dict]:
+        if not isinstance(data, dict):
+            return {}
+        out: Dict[str, Dict] = {"": data}
+        out.update({w: data[w] for w in cls._CONTAINERS if isinstance(data.get(w), dict)})
+        return out
+
+    @classmethod
+    def _field_value(cls, data: Any, key: str) -> Tuple[bool, Any]:
+        """(alan var mı, değeri) — ``wrapper.leaf`` iç içe yolu da çözer."""
+        wrapper, _, leaf = key.rpartition(".")
+        for name, c in cls._containers(data).items():
+            if (not wrapper or name == wrapper) and leaf in c:
+                return True, c[leaf]
+        return False, None
+
+    def _get_json(self, url: str) -> Optional[Any]:
+        try:
+            r = self.session.get(url, timeout=5)
+        except requests.exceptions.RequestException as exc:
+            logger.debug(f"[MassAssign] state GET failed for {url!r}: {exc!r}")
+            return None
+        if r.status_code != 200:
+            return None
+        try:
+            return r.json()
+        except (ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def _same(a: Any, b: Any) -> bool:
+        return str(a).lower() == str(b).lower()
+
+    def _baseline_from_state(self, state: Any) -> Optional[Dict]:
+        """Nesnenin kendi zararsız düz alanları (mevcut değerleriyle) taban gövde olur:
+        uç kendi şemasıyla geçerli istek alır (uydurma name/email yerine)."""
+        sensitive = {k.lower() for k in self.sensitive_keys}
+        root = self._containers(state).get("")
+        if not root:
+            return None
+        base = {k: v for k, v in root.items()
+                if isinstance(v, (str, int, float)) and not isinstance(v, bool)
+                and k.lower() not in sensitive and k.lower() not in ("id", "_id", "uuid")
+                and not k.lower().endswith(("_id", "id", "_at", "token", "password"))}
+        return dict(list(base.items())[:4]) or None
 
     def _record(self, bucket: str, result: Dict) -> bool:
         """Uç+alan başına TEK bulgu (metot/değer varyantları aynı açık)."""
@@ -141,16 +199,52 @@ class MassAssignmentScanner(BaseScanner):
     # -------------------------------------------------------------------------
 
     def _scan_endpoint(self, url: str, bucket: str):
+        state = self._get_json(url)            # enjeksiyon ÖNCESİ durum (kalıcılık kanıtı)
+        self._state[url] = state
+        known = [k for k in self.sensitive_keys if self._field_value(state, k)[0]]
+        self._ep_keys = known + [k for k in self.sensitive_keys if k not in known]
+        if known:
+            logger.info(f"[MassAssign] {url}: nesnede gerçek hassas alanlar: {known[:8]}")
+
         working_methods = self._probe_methods(url)
         if not working_methods:
             return
 
-        baseline = {"name": "test", "email": "test@test.com", "username": "testuser"}
+        baseline = (self._baseline_from_state(state)
+                    or {"name": "test", "email": "test@test.com", "username": "testuser"})
 
+        last_method = working_methods[0][1]
         for method_fn, method_name in working_methods:
+            last_method = method_name
             self._probe_flat_injection(url, method_fn, method_name, baseline, bucket)
-            self._probe_nested_injection(url, method_fn, method_name, baseline, bucket)
-            self._probe_form_injection(url, method_name, baseline, bucket)
+            if not self._confirmed(url):        # kanıtlandıysa nesneye daha fazla yazma
+                self._probe_nested_injection(url, method_fn, method_name, baseline, bucket)
+            if not self._confirmed(url):
+                self._probe_form_injection(url, method_name, baseline, bucket)
+            if self._confirmed(url):
+                break
+        self._restore_all(url, last_method)
+
+    def _confirmed(self, url: str) -> bool:
+        return any(u == url for u, _ in self._persisted)
+
+    def _restore_all(self, url: str, method: str) -> None:
+        """Uç taraması bitince ÖNCEDEN VAR OLAN ve değişmiş her hassas alanı eski
+        değerine döndür (önce JSON, olmazsa form). Önceden olmayan alanlar silinemez
+        (JSON ile 'yok' yazılamaz) — bulguda belirtilir."""
+        pre = self._state.get(url)
+        post = self._get_json(url) if pre is not None else None
+        if post is None:
+            return
+        keys = list(self._ep_keys) + [f"{w}.{k}" for w in _NESTED_WRAPPERS for k in _NESTED_KEYS]
+        for key in dict.fromkeys(keys):
+            had, before = self._field_value(pre, key)
+            has, now = self._field_value(post, key)
+            if had and has and not self._same(before, now):
+                if not (self._restore(url, method, key, before, form=False)
+                        or self._restore(url, method, key, before, form=True)):
+                    logger.warning(f"[MassAssign] {url}: '{key}' eski değerine "
+                                   f"döndürülemedi ({now!r} → {before!r}) — elle düzeltin")
 
     def _probe_methods(self, url: str) -> List[Tuple]:
         working = []
@@ -192,13 +286,14 @@ class MassAssignmentScanner(BaseScanner):
         with ContextThreadPoolExecutor(max_workers=self.MAX_WORKERS) as pool:
             futures = {
                 pool.submit(test_one, k, v): (k, v)
-                for k in self.sensitive_keys
-                for v in _values_for(k)
+                for k in self._ep_keys
+                for v in self._values(url, k)
             }
             for f in as_completed(futures):
                 result = f.result()
-                if result and self._record(bucket, result):
-                    self._verify_persistence(url, result["field"], result["injected_value"], bucket)
+                if result:
+                    self._record(bucket, result)
+        self._verify_persistence(url, bucket, method_name)
 
     # -------------------------------------------------------------------------
     # Nested field injection: {"user": {"role": "admin"}}
@@ -215,7 +310,7 @@ class MassAssignmentScanner(BaseScanner):
 
         for wrapper in _NESTED_WRAPPERS:
             for key in _NESTED_KEYS:
-                for val in _values_for(key):
+                for val in self._values(url, f"{wrapper}.{key}"):
                     attack = {**baseline, wrapper: {key: val}}
                     try:
                         r = method_fn(url, json=attack, timeout=5)
@@ -226,6 +321,7 @@ class MassAssignmentScanner(BaseScanner):
                             self._record(bucket, result)
                     except requests.exceptions.RequestException as exc:
                         logger.debug(f"[MassAssign] Nested injection request failed for {wrapper}.{key!r}: {exc!r}")
+        self._verify_persistence(url, bucket, method_name)
 
     # -------------------------------------------------------------------------
     # Form-based injection (urlencoded)
@@ -242,8 +338,8 @@ class MassAssignmentScanner(BaseScanner):
             logger.debug(f"[MassAssign] Form injection baseline request failed for {url!r}: {exc!r}")
             return
 
-        for key in self.sensitive_keys[:12]:  # top-priority fields only (config alanları önde)
-            for val in _values_for(key):
+        for key in self._ep_keys[:12]:  # öncelik: nesnede gerçek alanlar, sonra config alanları
+            for val in self._values(url, key):
                 attack = {**baseline, key: str(val)}
                 try:
                     r = self.session.request(method_name, url, data=attack, timeout=5)
@@ -252,6 +348,7 @@ class MassAssignmentScanner(BaseScanner):
                         self._record(bucket, result)
                 except requests.exceptions.RequestException as exc:
                     logger.debug(f"[MassAssign] Form injection request failed for key={key!r}: {exc!r}")
+        self._verify_persistence(url, bucket, method_name, form=True)
 
     # -------------------------------------------------------------------------
     # Response comparison
@@ -308,15 +405,23 @@ class MassAssignmentScanner(BaseScanner):
                 if reflected is not None and str(reflected).lower() == str_val:
                     baseline_val = base_d.get(leaf)
                     if baseline_val is None or str(baseline_val).lower() != str_val:
+                        # Yansıma ≠ atama: gövdeyi geri döndüren (echo/doğrulama) uçlar da
+                        # yansıtır. Kanıt kalıcılıktır (_verify_persistence); yansıma tek
+                        # başına doğrulanmamış aday. Alan nesnede GERÇEKTEN varsa Medium.
+                        real = self._field_value(self._state.get(url), key)[0]
                         return {
                             "type": "Mass Assignment — Field Reflected in Response",
-                            "severity": "High",
+                            "severity": "Medium" if real else "Low",
                             "url": url, "method": method,
                             "injection_type": injection_type,
                             "field": key, "injected_value": val,
+                            "needs_manual_verification": True,
+                            "severity_locked": True,
                             "details": (
-                                f"Field '{key}={val}' injected and reflected back — "
-                                "verify if this persists in account state"
+                                f"Field '{key}={val}' injected and reflected back"
+                                + (" (field exists on the object)" if real else "")
+                                + " — persistence was not observed; reflection alone may be "
+                                "a request echo"
                             ),
                         }
 
@@ -327,7 +432,9 @@ class MassAssignmentScanner(BaseScanner):
               and str_val not in (base_resp.text or "").lower()):
             return {
                 "type": "Mass Assignment — Value Reflected (Text)",
-                "severity": "Medium",
+                "severity": "Low",
+                "needs_manual_verification": True,
+                "severity_locked": True,
                 "url": url, "method": method,
                 "injection_type": injection_type,
                 "field": key, "injected_value": val,
@@ -340,36 +447,84 @@ class MassAssignmentScanner(BaseScanner):
     # Persistence verification (GET after injection)
     # -------------------------------------------------------------------------
 
-    def _verify_persistence(self, url: str, key: str, val: Any, bucket: str):
+    def _values(self, url: str, key: str) -> List[Any]:
+        """Denenecek değerler; nesnenin MEVCUT değeri hariç (zaten admin olan hesapta
+        'admin' yazmak değişiklik kanıtlamaz)."""
+        had, cur = self._field_value(self._state.get(url), key)
+        vals = _values_for(key.rpartition(".")[2])
+        return [v for v in vals if not (had and self._same(v, cur))] or vals
+
+    @staticmethod
+    def _body_for(key: str, val: Any) -> Dict[str, Any]:
+        wrapper, _, leaf = key.rpartition(".")
+        return {wrapper: {leaf: val}} if wrapper else {leaf: val}
+
+    def _restore(self, url: str, method: str, key: str, before: Any, form: bool) -> bool:
+        """Kanıtlandıktan sonra alanı ESKİ değerine geri yaz (hesap/nesne kalıcı
+        değişmiş bırakılmaz). Başarı GET ile doğrulanır."""
+        body = self._body_for(key, before)
         try:
-            r = self.session.get(url, timeout=5)
-            if r.status_code != 200:
-                return
-            try:
-                data = r.json()
-            except (ValueError, TypeError):
-                return
-            str_val = str(val).lower()
-            for obj in [data,
-                        data.get("data") if isinstance(data.get("data"), dict) else {},
-                        data.get("user") if isinstance(data.get("user"), dict) else {},
-                        data.get("profile") if isinstance(data.get("profile"), dict) else {}]:
-                if isinstance(obj, dict) and obj.get(key) is not None:
-                    if str(obj[key]).lower() == str_val:
-                        self.add(bucket, {
-                            "type": "Mass Assignment — Persisted (Confirmed RCE-Level)",
-                            "severity": "Critical",
-                            "url": url,
-                            "field": key,
-                            "persisted_value": val,
-                            "details": (
-                                f"Injected '{key}={val}' persisted in GET response — "
-                                "mass assignment is confirmed, account state was modified"
-                            ),
-                        })
-                        return
+            if form and not isinstance(before, (dict, list)):
+                self.session.request(method, url, data={k: str(v) for k, v in body.items()},
+                                     timeout=5)
+            else:
+                self.session.request(method, url, json=body, timeout=5)
         except requests.exceptions.RequestException as exc:
-            logger.debug(f"[MassAssign] Persistence verification request failed for {url!r}: {exc!r}")
+            logger.debug(f"[MassAssign] restore failed for {url!r}: {exc!r}")
+            return False
+        has, now = self._field_value(self._get_json(url), key)
+        return has and self._same(now, before)
+
+    def _verify_persistence(self, url: str, bucket: str, method: str = "PUT",
+                            form: bool = False) -> None:
+        """Aşama sonu ÖNCE/SONRA karşılaştırması: enjeksiyon öncesi durumda alan yoktu ya
+        da başka değerdeydi; şimdi (GET) denenen değerlerden birinde. Önceki durum
+        bilinmiyorsa (GET JSON yok) değişim kanıtlanamaz → doğrulama yok. Yansıma
+        görülmese de (204 yanıtlı uçlar) çalışır; paralel denemelerde hangi değerin
+        kaldığından bağımsızdır. Kanıtlanınca eski değer geri yazılır."""
+        pre = self._state.get(url)
+        post = self._get_json(url) if pre is not None else None
+        if post is None:
+            return
+        keys = list(self._ep_keys) + [f"{w}.{k}" for w in _NESTED_WRAPPERS for k in _NESTED_KEYS]
+        for key in dict.fromkeys(keys):
+            leaf = key.rpartition(".")[2]
+            if (url, key) in self._persisted or (url, leaf) in self._persisted:
+                continue
+            has, now = self._field_value(post, key)
+            if not has or not any(self._same(now, v) for v in _values_for(leaf)):
+                continue
+            had, before = self._field_value(pre, key)
+            if had and self._same(before, now):
+                continue
+            self._persisted.update({(url, key), (url, leaf)})
+            restored = self._restore(url, method, key, before, form) if had else False
+            privileged = any(h in key.lower() for h in
+                             ("admin", "role", "perm", "privilege", "superuser", "staff",
+                              "group", "access"))
+            severity = ("Critical" if privileged else "High") if had else "Medium"
+            finding = {
+                "type": "Mass Assignment — Persisted (Confirmed)" if had
+                        else "Mass Assignment — Unknown Field Stored",
+                "severity": severity,
+                "url": url, "method": method, "field": key,
+                "persisted_value": now, "verified": had,
+                "needs_manual_verification": not had,
+                "evidence": {"before": before if had else "(alan yoktu)", "after": now,
+                             "restored": restored},
+                "details": (
+                    (f"'{key}' was {before!r} before the request and {now!r} after it (GET) — "
+                     "the server assigned a client-supplied field. "
+                     + ("Original value was restored." if restored else
+                        "Original value could NOT be restored automatically — reset it manually."))
+                    if had else
+                    (f"'{key}' did not exist on the object; after the request it is {now!r}. The "
+                     "server stores arbitrary client fields — check whether the application "
+                     "reads this one (e.g. for authorization).")
+                ),
+            }
+            self.add(bucket, finding)
+            add_result("offensive", finding)
 
 
 # ---------------------------------------------------------------------------

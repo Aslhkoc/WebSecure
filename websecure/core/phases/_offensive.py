@@ -1681,8 +1681,12 @@ def _runner_prototype_pollution(ctx) -> None:
     sess = getattr(ctx, "session", None)
     debug = bool(getattr(ctx, "debug", False))
     auth_ctx = getattr(ctx, "auth_ctx", None)
+    # İstemci tarafı PP tarayıcıda HTML sayfalarına uygulanır (statik varlıklar hariç).
+    _res = getattr(ctx, "results", {}) or {}
+    pages = _prioritize_urls([e for e in (_res.get("endpoints") or [])
+                              if isinstance(e, str) and e and not is_static_asset(e)])[:10]
     try:
-        findings = mod.run(url, session=sess, debug=debug, auth_ctx=auth_ctx) or []
+        findings = mod.run(url, session=sess, debug=debug, auth_ctx=auth_ctx, pages=pages) or []
         for f in findings:
             add_result("prototype_pollution", f)
             if f.get("severity") in ("Critical", "High", "Medium"):

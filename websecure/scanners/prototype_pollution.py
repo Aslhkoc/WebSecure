@@ -5,13 +5,17 @@ JavaScript Prototype Pollution vulnerability detector.
 
 Techniques
 ----------
-  1. JSON body injection  — POST/PUT with __proto__, constructor.prototype keys
-  2. Query-string pollution — ?__proto__[x]=1, ?constructor[prototype][x]=1
-  3. Deep-merge sink probe  — nested JSON objects that trigger polluted keys
-  4. Reflected-property check — response body searched for canary value
-  5. Server-side PP — Node.js admin property injection + stack trace detection
-  6. Gadget detection — lodash/jQuery/Handlebars known gadget payloads
-  7. PP-to-chain — status code bypass, template injection, env pollution
+  1. JSON body / query-string / deep-merge kirletme — her yük kendi etiketli
+     kanaryasını taşır (``polluted`` adlı zararsız alan); kanıt YÜK TAŞIMAYAN temiz
+     istekte kanaryanın görünmesidir (yansıma değil).
+  2. "json spaces" (Express) — kirletilen ayar JSON yanıtlarını girintiler; temiz
+     yanıttaki girinti kanıttır. Ayar hemen 0'a döndürülür (yalnız biçim değişir).
+  3. Gadget (yalnız kirlenme kanıtlandıysa) — Handlebars ``pendingContent`` işareti
+     temiz yanıtta → şablon içerik enjeksiyonu. Sonra boşaltılır.
+  4. İstemci tarafı (DOM) — headless Chromium'da URL ayrıştırıcısı ``({})[k]``.
+Yetki/akış değiştiren yükler (``admin: true``, ``NODE_OPTIONS``, ``env``) BİLEREK
+gönderilmez: açık bir sunucuda tüm kullanıcıları etkiler ve yeniden başlatmaya kadar
+kalır.
 
 References
 ----------
@@ -30,7 +34,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from websecure.scanners.base import BaseScanner
 from websecure.core.http import hardened_session
-from websecure.core.utils.helpers import strip_reflections
 from websecure.core.payloads import load_external_payloads as _load_pp_payloads
 
 logger = logging.getLogger(__name__)
@@ -57,17 +60,14 @@ def _json_payloads(canary: str) -> List[Dict[str, Any]]:
         # Nested merge target
         {"a": {"__proto__": {"polluted": canary}}},
 
-        # Array-like deep merge
-        {"__proto__": {"polluted": canary, "toString": canary}},
-
         # Lodash-style deep clone target
         {"level1": {"level2": {"__proto__": {"polluted": canary}}}},
 
         # Unicode key variant (__proto__ with zero-width space)
         {"\u200b__proto__\u200b": {"polluted": canary}},
 
-        # Numeric prototype pollution
-        {"__proto__": {"0": canary, "length": 1}},
+        # (toString / length kirletmesi KALDIRILDI: açık sunucuda Object.prototype.toString
+        # metne döner, her nesne length=1 olur → uygulama herkes için çöker.)
 
         # constructor chain
         {"constructor": {"prototype": {"constructor": {"prototype": {"polluted": canary}}}}},
@@ -82,7 +82,6 @@ _QS_TEMPLATES: List[str] = [
     "__proto__.polluted={c}",
     "constructor[prototype][polluted]={c}",
     "constructor.prototype.polluted={c}",
-    "__proto__[toString]={c}",
     "a[__proto__][polluted]={c}",
     "a.__proto__.polluted={c}",
     "obj[__proto__][polluted]={c}",
@@ -92,447 +91,282 @@ _QS_TEMPLATES: List[str] = [
 ]
 
 
-def _qs_payloads(base_url: str, canary: str) -> List[str]:
-    """Return URLs with prototype-pollution query strings appended."""
-    sep = "&" if "?" in base_url else "?"
-    urls = []
-    for tmpl in _QS_TEMPLATES:
-        param = tmpl.format(c=urllib.parse.quote(canary, safe=""))
-        urls.append(base_url + sep + param)
-    return urls
+# Sorgu anahtarının SON özelliği: "__proto__[admin]" → grup1="__proto__[", özellik,
+# grup2="]"; "constructor.prototype.admin" → grup1=".", grup2="".
+_LEAF_RX = re.compile(r"(\[|\.)[A-Za-z0-9_$]+(\]?)$")
 
 
 # ---------------------------------------------------------------------------
 # Response analysis
 # ---------------------------------------------------------------------------
-def _canary_in_response(resp, canary: str) -> bool:
-    """Return True if the canary appears in the response text."""
+def _resp_text(resp) -> str:
     try:
-        text = resp.text if hasattr(resp, "text") else resp.content.decode("utf-8", "replace")
-        return canary in text
-    except Exception:
-        return False
+        return resp.text if hasattr(resp, "text") else resp.content.decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 — okunamayan gövde = boş
+        return ""
 
 
-def _build_finding(technique: str, url: str, payload: Any, canary: str) -> Dict[str, Any]:
+def _clean_probe_texts(session, url: str) -> List[str]:
+    """Kirletme yükü TAŞIMAYAN temiz istekler (GET + boş JSON POST). Gerçek sunucu
+    tarafı PP global prototipi kirlettiği için kanarya bunlarda da görünür; isteği
+    geri yansıtan (echo) API'ler bunu yapamaz."""
+    texts: List[str] = []
+    for method, kw in (("GET", {}), ("POST", {"json": {}})):
+        try:
+            texts.append(_resp_text(session.request(method, url, timeout=10,
+                                                    allow_redirects=True, **kw)))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[ProtoPollution] clean probe %s error: %s", method, exc)
+    return texts
+
+
+def _persisted_canary(texts: List[str], canary: str) -> Optional[str]:
+    """Kanarya temiz yanıtta, yükün kendisi (``__proto__`` / ``prototype`` anahtarı)
+    hemen ÖNÜNDE olmadan görünüyor mu? Yükle birlikte görünmesi = gönderilen gövdenin
+    saklanıp listelenmesi (yorum/kayıt), kirlenme değil. Yalnız kanaryanın yakın
+    çevresine bakılır: JS paketlerinde 'prototype' kelimesi her yerde geçer."""
+    for t in texts:
+        start = 0
+        while (i := t.find(canary, start)) != -1:
+            before = t[max(0, i - 60): i].lower()
+            if "__proto__" not in before and "prototype" not in before:
+                return t[max(0, i - 80): i + 80]
+            start = i + 1
+    return None
+
+
+def _build_finding(technique: str, url: str, payload: Any, canary: str,
+                   snippet: str = "") -> Dict[str, Any]:
     return {
-        "type": "Prototype Pollution",
+        "type": "Prototype Pollution (Server-Side)",
         "technique": technique,
         "url": url,
         "severity": "High",
+        "verified": True,
         "description": (
-            f"Prototype pollution candidate detected via {technique}. "
-            f"Canary value '{canary}' was reflected in the response, indicating "
-            "the injected __proto__ property may have been merged into a shared object."
+            f"Server-side prototype pollution via {technique}: the canary '{canary}' sent "
+            "inside a __proto__/constructor.prototype key later appeared in a CLEAN request "
+            "that carried no payload — a shared prototype was polluted (not a reflection)."
         ),
         "evidence": {
             "payload": str(payload)[:300],
             "canary": canary,
+            "clean_response_snippet": snippet[:200],
         },
     }
 
 
 # ---------------------------------------------------------------------------
-# Advanced Probers — Server-Side PP, Gadgets, PP-to-Chain
+# "json spaces" tekniği (Express) — yansıma gerektirmeyen tespit
 # ---------------------------------------------------------------------------
+_JSON_SPACES = 7
+_INDENT_RX = re.compile(r'^\{\s*\n {%d}"' % _JSON_SPACES)
 
-class ServerSidePPProber(BaseScanner):
-    """
-    Server-side prototype pollution prober for Node.js/Express applications.
-    Injects admin/isAdmin properties via __proto__ and constructor.prototype,
-    both in JSON body and query string, then checks for reflection or stack traces.
-    Single Responsibility: server-side PP detection only.
-    """
 
-    name = "pp_server_side"
-
-    _SSPP_JSON_PAYLOADS: List[Dict[str, Any]] = [
-        {"__proto__": {"admin": True}},
-        {"constructor": {"prototype": {"admin": True}}},
-        {"__proto__": {"isAdmin": True, "role": "admin"}},
-        {"__proto__": {"admin": True, "superuser": True}},
-        {"constructor": {"prototype": {"isAdmin": True, "privileged": True}}},
-    ]
-
-    _QS_SSPP_TEMPLATES: List[str] = [
-        "__proto__[admin]=true",
-        "__proto__[isAdmin]=true",
-        "constructor[prototype][admin]=true",
-        "constructor[prototype][isAdmin]=true",
-        "__proto__[role]=admin",
-    ]
-
-    _STACK_TRACE_PATTERNS = [
-        r"at\s+\w+\s+\(.*\.js:\d+",     # Node.js stack frame
-        r"express[/ ]\d+\.\d+",          # Express version leak
-        r"node[/ ]\d+\.\d+",             # Node version leak
-        r"TypeError:.*prototype",        # PP-related type error
-        r"RangeError.*Maximum call",     # Stack overflow from pollution
-    ]
-
-    _ADMIN_RE = re.compile(
-        r'"admin"\s*:\s*true|"isAdmin"\s*:\s*true|"role"\s*:\s*"admin"', re.I
-    )
-
-    def _admin_present(self, text: str) -> bool:
-        return bool(self._ADMIN_RE.search(text or ""))
-
-    def _confirm_persistent_pollution(self, target: str, base_had_admin: bool) -> bool:
-        """Gerçek server-side PP, KİRLETMEDEN SONRA bağımsız bir TEMİZ istekte de
-        property'yi gösterir (global prototype kirlendi). Echo API'leri (gönderdiğimiz
-        gövdeyi geri yansıtan) bunu YAPAMAZ → echo-FP elenir. Baseline'da zaten varsa
-        (uygulama her zaman admin:true döndürüyor) onaylama."""
-        if base_had_admin:
-            return False
-        try:
-            clean = self.session.get(target, timeout=10, allow_redirects=True)
-            return self._admin_present(clean.text or "")
-        except Exception as exc:
-            logger.debug("[ServerSidePPProber] clean-probe confirm error: %s", exc)
-            return False
-
-    def run(self, target: str, **kwargs) -> None:
-        # Pre-pollution baseline: uygulama temiz halde de admin:true döndürüyor mu?
-        try:
-            _b = self.session.get(target, timeout=10, allow_redirects=True)
-            base_had_admin = self._admin_present(_b.text or "")
-        except Exception as exc:
-            logger.debug("[ServerSidePPProber] baseline error: %s", exc)
-            base_had_admin = False
-
-        # -- JSON body injection -----------------------------------------------
-        for payload in self._SSPP_JSON_PAYLOADS:
-            for method in ("POST", "PUT", "PATCH"):
-                try:
-                    resp = self.session.request(
-                        method,
-                        target,
-                        json=payload,
-                        headers={"Content-Type": "application/json"},
-                        timeout=10,
-                        allow_redirects=True,
-                    )
-                    text = resp.text or ""
-                    # FP FIX: aynı yanıtta `"admin":true` görmek KANIT DEĞİL — gönderdiğimiz
-                    # `{"__proto__":{"admin":true}}` payload'ını geri yansıtan (echo) her API
-                    # bunu sağlar → sahte Critical. Gerçek SSPP, kirletmeden sonra bağımsız
-                    # TEMİZ istekte de property'yi gösterir; clean-probe ile onaylanır.
-                    if self._admin_present(text) and self._confirm_persistent_pollution(
-                        target, base_had_admin
-                    ):
-                        self.report_finding(
-                            vuln_type="Server-Side Prototype Pollution (Persisted Admin Property)",
-                            url=target,
-                            param=f"[JSON body {method}]",
-                            payload=json.dumps(payload),
-                            severity="Critical",
-                            evidence=(
-                                f"__proto__ admin property persisted into an independent clean "
-                                f"request after {method} pollution (global prototype polluted). "
-                                f"Payload: {json.dumps(payload)[:200]}"
-                            ),
-                        )
-                        return
-
-                    # Check for Node.js/Express stack trace (info leak)
-                    for pat in self._STACK_TRACE_PATTERNS:
-                        if re.search(pat, text, re.I | re.S):
-                            self.report_finding(
-                                vuln_type="Server-Side Prototype Pollution (Stack Trace Leak)",
-                                url=target,
-                                param=f"[JSON body {method}]",
-                                payload=json.dumps(payload),
-                                severity="Medium",
-                                evidence=(
-                                    f"Node.js/Express stack trace or version revealed "
-                                    f"via prototype pollution probe ({method}). Pattern: {pat}"
-                                ),
-                            )
-                            break
-
-                except Exception as exc:
-                    logger.debug("[ServerSidePPProber] JSON %s error: %s", method, exc)
-
-        # -- Query-string injection ---------------------------------------------
-        sep = "&" if "?" in target else "?"
-        for qs_param in self._QS_SSPP_TEMPLATES:
-            test_url = target + sep + qs_param
+def _json_spaces_probe(session, url: str) -> Optional[Dict[str, Any]]:
+    """Express ``app.get('json spaces')`` ayarı düz bir nesneden okunur: Object.prototype
+    kirlenince ``res.json`` çıktısı 7 boşlukla girintilenir. JSON.stringify miras
+    alanları yazmadığından kanarya yöntemi gerçek Express uygulamalarında çoğu zaman
+    görünmez; bu teknik görünür. Önce temiz yanıt girintisiz JSON olmalı; sonra ayar
+    0'a döndürülür (zararsız: yalnız biçim)."""
+    def clean_json() -> str:
+        for method, kw in (("GET", {}), ("POST", {"json": {}})):
             try:
-                resp = self.session.get(test_url, timeout=10, allow_redirects=True)
-                text = resp.text or ""
-                if self._admin_present(text) and self._confirm_persistent_pollution(
-                    target, base_had_admin
-                ):
-                    self.report_finding(
-                        vuln_type="Server-Side Prototype Pollution (QS Persisted Admin Property)",
-                        url=target,
-                        param=f"[Query: {qs_param}]",
-                        payload=qs_param,
-                        severity="Critical",
-                        evidence=(
-                            f"__proto__ admin property persisted into an independent clean "
-                            f"request after query-string pollution. Param: {qs_param}"
-                        ),
-                    )
-                    return
-            except Exception as exc:
-                logger.debug("[ServerSidePPProber] QS error: %s", exc)
+                t = _resp_text(session.request(method, url, timeout=10, allow_redirects=True, **kw))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[ProtoPollution] json-spaces %s: %s", method, exc)
+                continue
+            if t.lstrip().startswith("{") and len(t) < 200_000:
+                return t.lstrip()
+        return ""
+
+    before = clean_json()
+    if not before or "\n" in before[:200]:
+        return None                       # JSON değil ya da zaten girintili → ölçülemez
+    payloads = ({"__proto__": {"json spaces": _JSON_SPACES}},
+                {"constructor": {"prototype": {"json spaces": _JSON_SPACES}}})
+    hit = None
+    for payload in payloads:
+        for method in ("POST", "PUT", "PATCH"):
+            try:
+                session.request(method, url, json=payload, timeout=10, allow_redirects=True)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[ProtoPollution] json-spaces send %s: %s", method, exc)
+        after = clean_json()
+        if _INDENT_RX.search(after):
+            hit = (payload, after[:160])
+            break
+    if hit is None:
+        return None
+    for method in ("POST", "PUT", "PATCH"):       # geri al: 0 = girintisiz
+        try:
+            session.request(method, url, json={"__proto__": {"json spaces": 0},
+                                               "constructor": {"prototype": {"json spaces": 0}}},
+                            timeout=10, allow_redirects=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[ProtoPollution] json-spaces revert %s: %s", method, exc)
+    finding = _build_finding("Express 'json spaces' override", url, hit[0], "json spaces=7",
+                             hit[1])
+    finding["description"] = (
+        "Server-side prototype pollution: after sending a __proto__ 'json spaces' property, "
+        "an independent clean request returned JSON indented with 7 spaces — the shared "
+        "Object.prototype was polluted (Express reads this setting from a plain object). "
+        "The setting was reset to 0 afterwards.")
+    return finding
 
 
 class PPGadgetScanner(BaseScanner):
     """
-    Prototype pollution gadget detector.
-    Probes for known vulnerable library patterns (lodash, jQuery, Handlebars)
-    that can turn prototype pollution into XSS or SSTI chains.
-    Single Responsibility: gadget-chain detection only.
+    Kirlenme KANITLANDIKTAN sonra etki (gadget) ölçümü. Kanıt, yük taşımayan TEMİZ
+    istekte benzersiz işaretin belirmesidir (önceden yoktu, yük metniyle birlikte
+    değil). Eski sürüm kanıtı kirletme isteğinin KENDİ yanıtında arıyordu → gönderilen
+    gövdeyi geri yansıtan her API sahte Critical "PP → XSS/SSTI/NODE_OPTIONS" üretiyordu;
+    ``NODE_OPTIONS=--inspect`` yükü de açık sunucuda dışarıya hata ayıklama kapısı
+    açabilirdi (kaldırıldı).
     """
 
     name = "pp_gadget"
 
-    # (payload, library_name, check_pattern, check_description)
-    _GADGET_PAYLOADS: List[Tuple] = [
-        (
-            {"__proto__": {"sourceURL": "\nalert(1)"}},
-            "lodash",
-            r"alert\(1\)",
-            "lodash sourceURL gadget — XSS chain",
-        ),
-        (
-            {"__proto__": {"url": "javascript:alert(1)"}},
-            "jQuery",
-            r"javascript:alert\(1\)",
-            "jQuery url gadget — XSS chain",
-        ),
-        (
-            {"__proto__": {"pendingContent": "{{7*7}}"}},
-            "Handlebars",
-            r"49",
-            "Handlebars pendingContent gadget — SSTI+PP chain",
-        ),
-        (
-            {"__proto__": {"template": "{{7*7}}"}},
-            "Handlebars/EJS",
-            r"49",
-            "Template engine gadget — SSTI+PP chain (7*7=49)",
-        ),
-        (
-            {"constructor": {"prototype": {"pendingContent": "{{7*7}}"}}},
-            "Handlebars (constructor path)",
-            r"49",
-            "Handlebars SSTI via constructor.prototype — PP chain",
-        ),
-    ]
+    def _clean(self, target: str) -> str:
+        return "\n".join(_clean_probe_texts(self.session, target))
 
-    @staticmethod
-    def _leaf_value(payload: Any) -> str:
-        """Gadget payload'ının en içteki dizgisi ({{7*7}}, javascript:alert(1)…)."""
-        while isinstance(payload, dict) and payload:
-            payload = next(iter(payload.values()))
-        return payload if isinstance(payload, str) else ""
-
-    def _baseline_text(self, method: str, target: str) -> str:
-        try:
-            r = self.session.request(method, target, json={"wsbaseline": "1"},
-                                     headers={"Content-Type": "application/json"},
-                                     timeout=10, allow_redirects=True)
-            return r.text or ""
-        except Exception as exc:
-            logger.debug("[PPGadgetScanner] baseline %s error: %s", method, exc)
-            return ""
+    def _send(self, target: str, payload: Dict[str, Any]) -> None:
+        for method in ("POST", "PUT", "PATCH"):
+            try:
+                self.session.request(method, target, json=payload, timeout=10,
+                                     allow_redirects=True)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[PPGadgetScanner] %s: %s", method, exc)
 
     def run(self, target: str, **kwargs) -> None:
-        # Kanıt, payload'sız (zararsız JSON) yanıtta OLMAMALI ve payload'ın kendisinin
-        # yansıması sayılmaz. Eskiden "49" SPA kabuğunda zaten geçtiği için juice-shop
-        # "/" POST'u 3 sahte Critical "PP → SSTI Chain" çıkıyordu (O7b).
-        baselines: Dict[str, str] = {}
-        for payload, library, check_pat, description in self._GADGET_PAYLOADS:
-            for method in ("POST", "PUT", "PATCH"):
-                try:
-                    resp = self.session.request(
-                        method,
-                        target,
-                        json=payload,
-                        headers={"Content-Type": "application/json"},
-                        timeout=10,
-                        allow_redirects=True,
-                    )
-                    text = strip_reflections(resp.text or "", self._leaf_value(payload))
-                    if method not in baselines:
-                        baselines[method] = self._baseline_text(method, target)
-                    if (re.search(check_pat, text, re.I | re.S)
-                            and not re.search(check_pat, baselines[method], re.I | re.S)):
-                        is_ssti = "49" in check_pat or "7\\*7" in check_pat
-                        vuln_label = (
-                            "Prototype Pollution → SSTI Chain (Critical)"
-                            if is_ssti
-                            else "Prototype Pollution → XSS Chain (Critical)"
-                        )
-                        self.report_finding(
-                            vuln_type=vuln_label,
-                            url=target,
-                            param=f"[JSON {method} — {library} gadget]",
-                            payload=json.dumps(payload),
-                            severity="Critical",
-                            evidence=(
-                                f"Gadget library: {library}. {description}. "
-                                f"Pattern '{check_pat}' matched in response."
-                            ),
-                        )
-                        break
-                except Exception as exc:
-                    logger.debug("[PPGadgetScanner] %s %s error: %s", library, method, exc)
-
-
-class PPToPollutionChainProber(BaseScanner):
-    """
-    Prototype pollution to exploit chain prober.
-    Tests PP-to-403-bypass, PP-to-template-injection, PP-to-debug-env
-    and PP-to-option-injection chains.
-    Single Responsibility: PP exploit chain detection only.
-    """
-
-    name = "pp_chain"
-
-    _CHAIN_PAYLOADS: List[Tuple] = [
-        (
-            {"__proto__": {"status": 200}},
-            "status_bypass",
-            "PP → status code bypass: __proto__.status=200 may bypass 403 guards",
-        ),
-        (
-            {"__proto__": {"shell": "node", "NODE_OPTIONS": "--inspect=0.0.0.0:1337"}},
-            "option_injection",
-            "PP → NODE_OPTIONS injection: debug port exposure attempt",
-        ),
-        (
-            {"__proto__": {"layout": "main", "content": "{{7*7}}"}},
-            "template_injection",
-            "PP → template injection: layout+content gadget (7*7=49)",
-        ),
-        (
-            {"__proto__": {"env": {"NODE_ENV": "development"}}},
-            "env_pollution",
-            "PP → env pollution: NODE_ENV=development may enable debug mode",
-        ),
-        (
-            {"constructor": {"prototype": {"status": 200}}},
-            "status_bypass_constructor",
-            "PP → status code bypass via constructor.prototype path",
-        ),
-        (
-            {"constructor": {"prototype": {"layout": "main", "content": "{{7*7}}"}}},
-            "template_constructor",
-            "PP → template injection via constructor.prototype path",
-        ),
-    ]
-
-    def run(self, target: str, **kwargs) -> None:
-        # Fetch baseline to detect status code and content changes
-        try:
-            baseline_resp = self.session.get(target, timeout=10, allow_redirects=True)
-            baseline_status = baseline_resp.status_code
-            baseline_text = baseline_resp.text or ""
-        except Exception as exc:
-            logger.debug("[PPToPollutionChainProber] baseline failed: %s", exc)
+        marker = "wsvhb" + "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
+        baseline = self._clean(target)
+        if marker in baseline:
             return
+        payload = {"__proto__": {"pendingContent": f"<i>{marker}</i>"}}
+        self._send(target, payload)
+        after = self._clean(target)
+        # Ham HTML olarak (<i>işaret</i>) ve 'pendingContent' alan adı önünde DEĞİLKEN:
+        # JSON içinde değer olarak görünmesi gadget değil, yalnız kirlenmenin kendisidir.
+        i = after.find(f"<i>{marker}</i>")
+        if i != -1 and "pendingcontent" not in after[max(0, i - 60):i].lower():
+            self.report_finding(
+                vuln_type="Prototype Pollution → Template Content Injection (Handlebars)",
+                url=target, param="[JSON __proto__.pendingContent]",
+                payload=json.dumps(payload), severity="High",
+                evidence=("A polluted Handlebars 'pendingContent' value was rendered into an "
+                          f"independent clean response (marker {marker}) — attacker HTML is "
+                          "injected into server-rendered pages (stored XSS for all users)."),
+            )
+        self._send(target, {"__proto__": {"pendingContent": ""}})      # geri al
 
-        was_forbidden = baseline_status in (403, 401)
 
-        for payload, chain_type, description in self._CHAIN_PAYLOADS:
-            for method in ("POST", "PUT", "PATCH"):
+# ---------------------------------------------------------------------------
+# İstemci tarafı (DOM) prototype pollution
+# ---------------------------------------------------------------------------
+class ClientSidePPScanner(BaseScanner):
+    """
+    İstemci tarafı PP KAYNAĞI: sayfa, her biri AYRI rastgele özellik adı taşıyan
+    vektörlerle (``?__proto__[k]=v``, ``#constructor[prototype][k]=v`` …) gerçek
+    headless Chromium'da açılır; ardından sayfa bağlamında ``({})[k] === v``
+    değerlendirilir. Boş bir nesne o özelliği okuyabiliyorsa sayfanın URL ayrıştırıcısı
+    (jQuery BBQ, deparam, qs, purl …) Object.prototype'ı kirletmiştir. Hangi
+    vektörün kirlettiği özellik adından bilinir. Sunucuya yalnız GET gider; kirlenme
+    tarayıcı sekmesinde kalır (hedefte iz bırakmaz). Gadget (XSS'e zincir) aranmaz.
+    """
+
+    name = "pp_client_side"
+    MAX_PAGES = 5
+    _VECTORS: Tuple[Tuple[str, str], ...] = (
+        ("query", "__proto__[{k}]={v}"),
+        ("query", "__proto__.{k}={v}"),
+        ("query", "constructor[prototype][{k}]={v}"),
+        ("query", "constructor.prototype.{k}={v}"),
+        ("hash", "__proto__[{k}]={v}"),
+        ("hash", "__proto__.{k}={v}"),
+        ("hash", "constructor[prototype][{k}]={v}"),
+        ("hash", "constructor.prototype.{k}={v}"),
+    )
+    _EVAL_JS = ("keys => { const o = {}, hit = {};"
+                " for (const k of keys) { try { if (o[k] !== undefined) hit[k] = String(o[k]); }"
+                " catch (e) {} } return hit; }")
+
+    def _pages(self, target: str, pages: Optional[List[str]]) -> List[str]:
+        host = (urllib.parse.urlparse(target).hostname or "").lower()
+        out: List[str] = []
+        for p in [target] + list(pages or []):
+            p = str(p or "").split("#", 1)[0]
+            if (p.startswith(("http://", "https://")) and p not in out
+                    and (urllib.parse.urlparse(p).hostname or "").lower() == host):
+                out.append(p)
+        return out[: self.MAX_PAGES]
+
+    def _probe_url(self, page: str, value: str) -> Tuple[str, Dict[str, int]]:
+        """Tüm vektörleri tek yüklemede taşıyan URL + özellik adı → vektör sırası."""
+        tok = "".join(random.choices(string.ascii_lowercase, k=6))
+        keys = {f"wsv{tok}{i}": i for i in range(len(self._VECTORS))}
+        q = [self._VECTORS[i][1].format(k=k, v=value) for k, i in keys.items()
+             if self._VECTORS[i][0] == "query"]
+        h = [self._VECTORS[i][1].format(k=k, v=value) for k, i in keys.items()
+             if self._VECTORS[i][0] == "hash"]
+        sep = "&" if "?" in page else "?"
+        return f"{page}{sep}{'&'.join(q)}#{'&'.join(h)}", keys
+
+    def run(self, target: str, pages: Optional[List[str]] = None, **kwargs) -> None:
+        targets = self._pages(target, pages)
+        if not targets:
+            return
+        try:
+            from playwright.sync_api import sync_playwright
+            from websecure.core.egress import browser_launch_options
+        except ImportError:
+            logger.debug("[ClientSidePP] playwright yok — istemci tarafı PP atlandı")
+            return
+        value = "wsv" + "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(**browser_launch_options(session=self.session))
                 try:
-                    resp = self.session.request(
-                        method,
-                        target,
-                        json=payload,
-                        headers={"Content-Type": "application/json"},
-                        timeout=10,
-                        allow_redirects=True,
-                    )
-                    text = resp.text or ""
+                    for page_url in targets:
+                        self._check_page(browser, page_url, value)
+                finally:
+                    browser.close()
+        except Exception as exc:  # noqa: BLE001 — tarayıcı yoksa/çökerse tarama sürer
+            logger.debug("[ClientSidePP] browser error: %r", exc)
 
-                    # 403 bypass detection
-                    if chain_type in ("status_bypass", "status_bypass_constructor"):
-                        if was_forbidden and resp.status_code == 200:
-                            self.report_finding(
-                                vuln_type="Prototype Pollution → 403 Bypass",
-                                url=target,
-                                param=f"[JSON {method}]",
-                                payload=json.dumps(payload),
-                                severity="Critical",
-                                evidence=(
-                                    f"Status changed from {baseline_status} to 200 "
-                                    f"after PP status injection. {description}"
-                                ),
-                            )
-                            break
-
-                    # Template injection detection (7*7 = 49)
-                    if chain_type in ("template_injection", "template_constructor"):
-                        if re.search(r"\b49\b", text) and "49" not in baseline_text:
-                            self.report_finding(
-                                vuln_type="Prototype Pollution → Template Injection (SSTI)",
-                                url=target,
-                                param=f"[JSON {method}]",
-                                payload=json.dumps(payload),
-                                severity="Critical",
-                                evidence=(
-                                    f"Template expression {{{{7*7}}}} evaluated to 49 "
-                                    f"after PP chain injection. {description}"
-                                ),
-                            )
-                            break
-
-                    # NODE_OPTIONS / debug port — yalnız GERÇEK Node inspector kanıtı.
-                    # Eski regex bare "inspect"/"debugger" kelimesine takılıyordu (her
-                    # "inspector"/"inspection" geçen metin FP). Gerçek sinyal: açık debug
-                    # portu (9229), --inspect bayrağı veya Node'un "Debugger listening"
-                    # banner'ı — ve baseline'da YOKKEN belirmeli.
-                    if chain_type == "option_injection":
-                        _opt_re = r"(?i)(Debugger listening on|--inspect(-brk)?\b|\b9229\b|ws://[^ ]*:9229)"
-                        if re.search(_opt_re, text) and not re.search(_opt_re, baseline_text):
-                            self.report_finding(
-                                vuln_type="Prototype Pollution → NODE_OPTIONS Injection",
-                                url=target,
-                                param=f"[JSON {method}]",
-                                payload=json.dumps(payload),
-                                severity="Critical",
-                                evidence=(
-                                    f"Node.js inspector/debug indicator found in response "
-                                    f"after NODE_OPTIONS injection. {description}"
-                                ),
-                            )
-                            break
-
-                    # Env pollution: development mode signals — SPESİFİK dev-mode kanıtı.
-                    # Eski regex `(development|stack trace|error|debug)` "error" kelimesine
-                    # takılıyordu → sayısız normal yanıt (örn. "Database Error") sahte
-                    # "Debug Env Enabled" üretiyordu. Gerçek sinyal: NODE_ENV=development
-                    # yansıması veya gerçek Node stack-trace frame'i ('at fn (x.js:12:3)')
-                    # — ve baseline'da YOKKEN belirmeli.
-                    if chain_type == "env_pollution":
-                        _env_re = (
-                            r"(?i)(NODE_ENV['\"]?\s*[:=]\s*['\"]?development"
-                            r"|['\"]?env(ironment)?['\"]?\s*[:=]\s*['\"]?development"
-                            r"|\bat\s+[\w.$<>]+\s*\([^)]*\.js:\d+:\d+\)"
-                            r"|\bError:\s*\n\s*at\s)"
-                        )
-                        if re.search(_env_re, text) and not re.search(_env_re, baseline_text):
-                            self.report_finding(
-                                vuln_type="Prototype Pollution → Debug Env Enabled",
-                                url=target,
-                                param=f"[JSON {method}]",
-                                payload=json.dumps(payload),
-                                severity="High",
-                                evidence=(
-                                    f"Development/debug indicators appeared in response "
-                                    f"after NODE_ENV=development pollution. {description}"
-                                ),
-                            )
-                            break
-
-                except Exception as exc:
-                    logger.debug("[PPToPollutionChainProber] %s %s error: %s", chain_type, method, exc)
+    def _check_page(self, browser: Any, page_url: str, value: str) -> None:
+        url, keys = self._probe_url(page_url, value)
+        page = browser.new_page()
+        try:
+            page.goto(url, timeout=15000, wait_until="load")
+            page.wait_for_timeout(1200)           # geç yüklenen ayrıştırıcılar
+            hit = page.evaluate(self._EVAL_JS, list(keys)) or {}
+        except Exception as exc:  # noqa: BLE001 — sayfa hatası yalnız bu sayfayı düşürür
+            logger.debug("[ClientSidePP] %s: %r", page_url, exc)
+            return
+        finally:
+            try:
+                page.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[ClientSidePP] page.close: %r", exc)
+        polluted = [(k, keys[k]) for k, v in hit.items() if k in keys and v == value]
+        if not polluted:
+            return
+        vectors = [f"{self._VECTORS[i][0]}: {self._VECTORS[i][1].format(k='<k>', v='<v>')}"
+                   for _, i in polluted]
+        self.add("offensive", {
+            "type": "Prototype Pollution (Client-Side)",
+            "url": page_url,
+            "severity": "Medium",
+            "verified": True,
+            "payload": url,
+            "description": (
+                "The page's URL parser polluted Object.prototype in a real browser: an empty "
+                "object ({}) read the injected property. Combined with a script gadget this "
+                "becomes DOM XSS; gadget search was not performed."),
+            "evidence": {"vectors": vectors, "property_value": value,
+                         "poc_url": url},
+        })
 
 
 # ---------------------------------------------------------------------------
@@ -544,6 +378,7 @@ def run(
     debug: bool = False,
     auth_ctx: Any = None,
     results: Optional[Dict] = None,
+    pages: Optional[List[str]] = None,
     **_,
 ) -> List[Dict[str, Any]]:
     """
@@ -563,113 +398,91 @@ def run(
     if session is None:
         session = hardened_session({})
 
-    # -- 1. JSON body injection ----------------------------------------------
-    for payload in _json_payloads(canary):
+    # -- 1-3. Kirletme yükleri, sonra TEMİZ istekle kalıcılık kanıtı -----------
+    # Eskiden kanarya kirletme isteğinin KENDİ yanıtında aranıyordu → gönderilen
+    # gövdeyi geri yansıtan her API "High Prototype Pollution" sayılıyordu. Şimdi her
+    # yük kendi etiketli kanaryasını taşır (cv = <kanarya>x<etiket>z); bulgu yalnız
+    # yük taşımayan temiz istekte o kanarya görünürse — hangi yükün kirlettiği de belli.
+    sent: List[Tuple[str, str, Any]] = []     # (etiketli kanarya, teknik, yük)
+
+    def _tagged(tag: str) -> str:
+        return f"{canary}x{tag}z"
+
+    for i in range(len(_json_payloads(canary))):           # 1. JSON gövde
+        cv = _tagged(f"j{i}")
+        payload = _json_payloads(cv)[i]
         for method in ("POST", "PUT", "PATCH"):
             try:
-                resp = session.request(
-                    method,
-                    url,
-                    json=payload,
-                    headers={"Content-Type": "application/json"},
-                    timeout=10,
-                    allow_redirects=True,
-                )
-                if _canary_in_response(resp, canary):
-                    scan_results.append(_build_finding(
-                        f"JSON body ({method})", url, payload, canary
-                    ))
-                    logger.info("[ProtoPollution] JSON body hit on %s (%s)", url, method)
-                    break  # One finding per technique is enough
-            except Exception as exc:
+                session.request(method, url, json=payload, timeout=10, allow_redirects=True,
+                                headers={"Content-Type": "application/json"})
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("[ProtoPollution] JSON %s error: %s", method, exc)
-        if scan_results:
-            break  # Stop after first confirmed JSON finding
+        sent.append((cv, "JSON body (POST/PUT/PATCH)", payload))
 
-    # -- 2. Query-string injection -------------------------------------------
-    if not scan_results:
-        # Built-in templates + wordlist-loaded QS payloads
-        _wl_qs: List[str] = []
+    sep = "&" if "?" in url else "?"
+    for i, tmpl in enumerate(_QS_TEMPLATES):                 # 2. sorgu dizesi
+        cv = _tagged(f"q{i}")
+        test_url = url + sep + tmpl.format(c=urllib.parse.quote(cv, safe=""))
         try:
-            _wl_qs = [
-                p for p in _load_pp_payloads("prototype_pollution")
-                if "=" in p and not p.startswith(("{", "<", "O:", "!!", "\\", '"', "&", "BAh", "rO0", "aced", "#"))
-            ]
-        except Exception as exc:
-            logger.debug("[ProtoPollution] wordlist load error: %s", exc)
+            session.get(test_url, timeout=10, allow_redirects=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[ProtoPollution] QS error: %s", exc)
+        sent.append((cv, "Query-string parameter", test_url))
+    try:                                                     # 2b. sözlük (sözdizimi biçimleri)
+        # Sözlükten yalnız YOL SÖZDİZİMİ alınır; son özellik adı zararsız 'polluted'
+        # yapılır: '__proto__[admin]=<kanarya>' açık bir sunucuda her nesneye doğru
+        # (truthy) bir admin değeri yazar — tarama hedefte yetki yükseltmesi bırakmaz.
+        wl_keys = [_LEAF_RX.sub(r"\g<1>polluted\g<2>", p.split("=", 1)[0])
+                   for p in _load_pp_payloads("prototype_pollution")
+                   if "=" in p and ("proto" in p or "prototype" in p)
+                   and not p.startswith(("{", "<", "O:", "!!", "\\", '"', "&", "BAh", "rO0",
+                                         "aced", "#"))]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[ProtoPollution] wordlist load error: %s", exc)
+        wl_keys = []
+    for i, key in enumerate(list(dict.fromkeys(wl_keys))[:30]):
+        cv = _tagged(f"w{i}")
+        test_url = url + sep + urllib.parse.quote(key, safe="[].") + "=" + cv
+        try:
+            session.get(test_url, timeout=10, allow_redirects=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[ProtoPollution] QS wordlist error: %s", exc)
+        sent.append((cv, "Query-string parameter (wordlist)", test_url))
 
-        for test_url in _qs_payloads(url, canary):
-            try:
-                resp = session.get(test_url, timeout=10, allow_redirects=True)
-                if _canary_in_response(resp, canary):
-                    scan_results.append(_build_finding(
-                        "Query-string parameter", test_url, test_url, canary
-                    ))
-                    logger.info("[ProtoPollution] QS hit: %s", test_url)
-                    break
-            except Exception as exc:
-                logger.debug("[ProtoPollution] QS error: %s", exc)
-
-        # Wordlist-extended QS probing
-        if not scan_results and _wl_qs:
-            sep = "&" if "?" in url else "?"
-            for qs_param in _wl_qs[:30]:
-                test_url = url + sep + urllib.parse.quote(qs_param, safe="=[].")
-                try:
-                    resp = session.get(test_url, timeout=10, allow_redirects=True)
-                    if _canary_in_response(resp, canary):
-                        scan_results.append(_build_finding(
-                            "Query-string parameter (wordlist)", test_url, test_url, canary
-                        ))
-                        logger.info("[ProtoPollution] QS wordlist hit: %s", test_url)
-                        break
-                except Exception as exc:
-                    logger.debug("[ProtoPollution] QS wordlist error: %s", exc)
-
-    # -- 3. Deep-merge probe (JSON PATCH) -----------------------------------
-    deep_payload = {
-        "data": {
-            "__proto__": {"polluted": canary},
-            "constructor": {"prototype": {"polluted": canary}},
-        }
-    }
+    cv = _tagged("m")                                        # 3. derin birleştirme
+    deep_payload = {"data": {"__proto__": {"polluted": cv},
+                             "constructor": {"prototype": {"polluted": cv}}}}
     try:
-        resp = session.patch(
-            url,
-            json=deep_payload,
-            headers={"Content-Type": "application/merge-patch+json"},
-            timeout=10,
-            allow_redirects=True,
-        )
-        if _canary_in_response(resp, canary):
-            scan_results.append(_build_finding(
-                "JSON PATCH deep-merge", url, deep_payload, canary
-            ))
-    except Exception as exc:
+        session.patch(url, json=deep_payload, timeout=10, allow_redirects=True,
+                      headers={"Content-Type": "application/merge-patch+json"})
+    except Exception as exc:  # noqa: BLE001
         logger.debug("[ProtoPollution] PATCH probe error: %s", exc)
+    sent.append((cv, "JSON PATCH deep-merge", deep_payload))
 
-    # -- 4. Server-side PP prober -------------------------------------------
-    sspp_results: Dict[str, Any] = {}
-    sspp = ServerSidePPProber(session=session, results=sspp_results, debug=debug)
-    sspp.run(url)
-    for finding in (sspp_results.get("offensive") or []):
-        if finding not in scan_results:
-            scan_results.append(finding)
+    clean = _clean_probe_texts(session, url)
+    for cv, technique, payload in sent:
+        snippet = _persisted_canary(clean, cv)
+        if snippet is not None:
+            scan_results.append(_build_finding(technique, url, payload, cv, snippet))
+            logger.info("[ProtoPollution] persistent pollution on %s via %s", url, technique)
+            break                                   # tek kirlenme = tek bulgu
 
-    # -- 5. Gadget detection ------------------------------------------------
-    gadget_results: Dict[str, Any] = {}
-    gadget = PPGadgetScanner(session=session, results=gadget_results, debug=debug)
-    gadget.run(url)
-    for finding in (gadget_results.get("offensive") or []):
-        if finding not in scan_results:
-            scan_results.append(finding)
+    # -- 3c. İstemci tarafı (DOM) PP — gerçek headless tarayıcı ------------------
+    cs_results: Dict[str, Any] = {}
+    ClientSidePPScanner(session=session, results=cs_results, debug=debug).run(
+        url, pages=pages)
+    scan_results.extend(cs_results.get("offensive") or [])
 
-    # -- 6. PP-to-chain prober ----------------------------------------------
-    chain_results: Dict[str, Any] = {}
-    chain = PPToPollutionChainProber(session=session, results=chain_results, debug=debug)
-    chain.run(url)
-    for finding in (chain_results.get("offensive") or []):
-        if finding not in scan_results:
-            scan_results.append(finding)
+    # -- 4. "json spaces" (kanarya görünmediyse) ---------------------------------
+    if not any(f.get("type") == "Prototype Pollution (Server-Side)" for f in scan_results):
+        js = _json_spaces_probe(session, url)
+        if js:
+            scan_results.append(js)
+
+    # -- 5. Gadget etkisi — YALNIZ sunucu tarafı kirlenme kanıtlandıysa ---------------
+    if any(f.get("type") == "Prototype Pollution (Server-Side)" for f in scan_results):
+        gadget_results: Dict[str, Any] = {}
+        PPGadgetScanner(session=session, results=gadget_results, debug=debug).run(url)
+        scan_results.extend(gadget_results.get("offensive") or [])
 
     return scan_results

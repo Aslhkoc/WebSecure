@@ -1303,7 +1303,7 @@ _AUTH_HEADERS = frozenset({"authorization", "cookie", "x-api-key", "x-auth-token
                            "x-access-token", "proxy-authorization"})
 
 
-def _anonymous_session(session: Any) -> Any:
+def anonymous_session(session: Any) -> Any:
     """Kimlik bilgisi taşımayan oturum ("kimliksiz erişim" iddiası kimlikle doğrulanmasın).
     Oturum zaten kimliksizse kendisi; değilse çıkış ayarları (proxy/TLS) aynı, kimlik
     başlıkları ve çerezleri OLMAYAN yeni bir requests oturumu. Paylaşılan oturum asla
@@ -1317,6 +1317,14 @@ def _anonymous_session(session: Any) -> Any:
     if not (has_cookies or getattr(session, "auth", None) is not None
             or any(str(k).lower() in _AUTH_HEADERS for k in headers)):
         return session
+    return fresh_session(session)
+
+
+def fresh_session(session: Any) -> Any:
+    """HER ZAMAN yeni, çerezsiz ve kimliksiz bir requests oturumu (çıkış ayarları —
+    proxy/TLS/User-Agent — ``session``'dan). "İki bağımsız ziyaretçi" karşılaştırması
+    (sabit CSRF token'ı) ve paylaşılan oturumu kirletmeyen denemeler için."""
+    headers = dict(getattr(session, "headers", None) or {})
     import requests
     anon = requests.Session()
     anon.headers.update({k: v for k, v in headers.items() if str(k).lower() not in _AUTH_HEADERS})
@@ -1389,7 +1397,7 @@ class GraphQLVerifier(_ResourceVerifier):
                                   f"yok, HTTP {s.status})")
 
     def _introspection(self, point: InjectionPoint, req: Requester) -> VerificationResult:
-        anon = _anonymous_session(req.session)
+        anon = anonymous_session(req.session)
         try:
             s = req.request("POST", point.url, json_body={"query": "{ __schema { queryType { name } } }"},
                             variant="json", session=anon)
@@ -1802,7 +1810,7 @@ __all__ = [
     "SSTIVerifier", "LFIVerifier", "OpenRedirectVerifier", "NoSQLiVerifier",
     "SensitiveFileVerifier", "ClickjackingVerifier", "SecurityHeaderVerifier",
     "CORSVerifier", "CRLFVerifier", "SSRFVerifier", "XXEVerifier", "GraphQLVerifier",
-    "FileUploadVerifier",
+    "FileUploadVerifier", "anonymous_session", "fresh_session",
     "ActiveVerificationEngine",
     "run_active_verification",
 ]

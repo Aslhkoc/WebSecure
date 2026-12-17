@@ -485,6 +485,20 @@ def doh_records(session: Any, name: str, rtype: str) -> Optional[List[str]]:
     ``session`` None ise ``requests`` modülü (Tor yaması altında yine Tor'dan).
     """
     type_code = _DNS_TYPES[rtype]
+    data = _doh_query(session, name, rtype)
+    if data is None:
+        return None
+    if data.get("Status") == _DNS_NXDOMAIN:
+        return []
+    values = [str(a.get("data", "")) for a in (data.get("Answer") or [])
+              if isinstance(a, dict) and a.get("type") == type_code]
+    if rtype == "TXT":   # uzun TXT birden çok tırnaklı parçaya bölünür: "v=spf1 ..." " -all"
+        return ["".join(_TXT_CHUNK_RX.findall(v)) or v for v in values]
+    return [v.rstrip(".") for v in values]
+
+
+def _doh_query(session: Any, name: str, rtype: str) -> Optional[Dict[str, Any]]:
+    """İlk KESİN DoH yanıtı (NOERROR ya da NXDOMAIN JSON'u); hepsi belirsizse None."""
     if session is None:
         try:
             import requests as session  # type: ignore[no-redef]
@@ -498,18 +512,17 @@ def doh_records(session: Any, name: str, rtype: str) -> Optional[List[str]]:
         except Exception as exc:
             _logger.debug(f"[DoH] {resolver} ({rtype} {name}): {type(exc).__name__}")
             continue
-        if not isinstance(data, dict):
-            continue
-        if data.get("Status") == _DNS_NXDOMAIN:
-            return []
-        if data.get("Status") != _DNS_NOERROR:
-            continue
-        values = [str(a.get("data", "")) for a in (data.get("Answer") or [])
-                  if isinstance(a, dict) and a.get("type") == type_code]
-        if rtype == "TXT":   # uzun TXT birden çok tırnaklı parçaya bölünür: "v=spf1 ..." " -all"
-            return ["".join(_TXT_CHUNK_RX.findall(v)) or v for v in values]
-        return [v.rstrip(".") for v in values]
+        if isinstance(data, dict) and data.get("Status") in (_DNS_NOERROR, _DNS_NXDOMAIN):
+            return data
     return None
+
+
+def doh_nxdomain(session: Any, name: str) -> Optional[bool]:
+    """Ad DNS'te HİÇ yok mu (NXDOMAIN)? True = yok, False = var (kayıt olmasa da),
+    None = belirsiz. "Kayıt yok" (NOERROR boş) ile "alan yok" ayrımı burada önemli:
+    süresi dolmuş alan adı = NXDOMAIN."""
+    data = _doh_query(session, name, "NS")
+    return None if data is None else data.get("Status") == _DNS_NXDOMAIN
 
 
 def tor_dns_active() -> bool:
