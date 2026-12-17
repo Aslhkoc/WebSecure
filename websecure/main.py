@@ -1322,8 +1322,10 @@ def _correlate_cve(url, results, session, config):
         cve_cfg = {}
     if not cve_cfg.get("enabled", True):
         return
-    if not cve_cfg.get("online", True):
-        _logger.info("[CVE] online kapalı (offensive.cve.online=false) — atlanıyor")
+    from websecure.core.cve_matcher import cve_lookup_possible as _cve_possible
+    if not _cve_possible(config if isinstance(config, dict) else {}):
+        _logger.info("[CVE] online kapalı ve çevrimdışı veritabanı yok "
+                     "(websecure cve-db update) — atlanıyor")
         return
 
     try:

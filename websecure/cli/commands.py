@@ -395,6 +395,20 @@ def build_parser() -> argparse.ArgumentParser:
     plugin_p.add_argument("name", nargs="?", help="Plugin adı (enable/disable/run)")
     plugin_p.add_argument("--target", "-t", metavar="URL", help="run için hedef")
 
+    # --------------------------------------------------------
+    # cve-db  (çevrimdışı CVE veritabanı — anahtarsız, internetsiz eşleştirme)
+    # --------------------------------------------------------
+    cvedb_p = subparsers.add_parser(
+        "cve-db", help="Çevrimdışı CVE veritabanını kur/güncelle (NVD + OSV, anahtarsız)")
+    cvedb_p.add_argument("action", choices=["update", "status"], help="Yapılacak işlem")
+    cvedb_p.add_argument("--years", metavar="ARALIK",
+                         help="NVD yılları: '2015-2026' ya da '2024,2025' (varsayılan: tümü)")
+    cvedb_p.add_argument("--skip-osv", action="store_true",
+                         help="OSV npm arşivini (~225 MB) indirme")
+    cvedb_p.add_argument("--force", action="store_true",
+                         help="Değişmemiş yılları da yeniden indir")
+    cvedb_p.add_argument("--db", metavar="DOSYA", help="Veritabanı yolu (varsayılan: kullanıcı veri dizini)")
+
     return parser
 
 
@@ -521,6 +535,52 @@ def _cmd_plugin(ns: argparse.Namespace) -> int:
               f"— {f.get('url') or ns.target}")
     print(f"[*] {len(findings)} bulgu.")
     return 0
+
+
+def _parse_years(spec: Optional[str]) -> Optional[List[int]]:
+    """'2015-2026' / '2024,2025' / '2024' → yıl listesi; boşsa None (tümü)."""
+    if not spec:
+        return None
+    years: List[int] = []
+    for part in str(spec).split(","):
+        part = part.strip()
+        if "-" in part:
+            a, _, b = part.partition("-")
+            years.extend(range(int(a), int(b) + 1))
+        elif part:
+            years.append(int(part))
+    return sorted(set(years))
+
+
+def _cmd_cve_db(ns: argparse.Namespace, cfg: Dict[str, Any]) -> int:
+    """`websecure cve-db update|status` — çevrimdışı CVE veritabanı."""
+    from websecure.core.cve_offline import OfflineCVEBuilder, OfflineCVEDB, default_db_path
+    path = os.path.expanduser(ns.db) if ns.db else default_db_path(cfg)
+    if ns.action == "status":
+        db = OfflineCVEDB.open(path)
+        if db is None:
+            print(f"[!] Çevrimdışı CVE veritabanı yok: {path}")
+            print("    Kurmak için: websecure cve-db update")
+            return 1
+        st = db.stats()
+        age = st.get("age_days")
+        print(f"[+] {st['path']}")
+        print(f"    NVD CVE      : {st['nvd_cves']}  (CPE eşlemesi: {st['cpe_matches']})")
+        print(f"    OSV (npm)    : {st['osv_advisories']}")
+        print(f"    Yıllar       : {st['years'] or '-'}")
+        print(f"    Yaş          : {'?' if age is None else f'{age:.1f} gün'}")
+        return 0
+    try:
+        years = _parse_years(ns.years)
+    except ValueError:
+        print(f"[!] Geçersiz --years: {ns.years!r} (örn. 2015-2026 ya da 2024,2025)", file=sys.stderr)
+        return 2
+    print(f"[*] Çevrimdışı CVE veritabanı güncelleniyor → {path}")
+    summary = OfflineCVEBuilder(path, progress=lambda m: print(f"    {m}", flush=True)).update(
+        years=years, include_osv=not ns.skip_osv, force=ns.force)
+    print(f"[+] Güncellenen yıl: {len(summary['updated'])}, değişmeyen: {len(summary['skipped'])}, "
+          f"hatalı: {summary['failed'] or 0}, OSV: {summary['osv']}")
+    return 1 if summary["failed"] else 0
 
 
 def _cmd_db(ns: argparse.Namespace) -> int:
@@ -658,6 +718,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         elif cmd == "plugin":
             return _cmd_plugin(ns)
+
+        elif cmd == "cve-db":
+            return _cmd_cve_db(ns, cfg)
 
         else:
             parser.print_help()

@@ -173,6 +173,12 @@ def db_path() -> Path:
     return ensure(Path.home() / ".websecure") / "websecure.db"
 
 
+def cve_db_path() -> Path:
+    """Çevrimdışı CVE veritabanı (``websecure cve-db update`` kurar). Dizin oluşturulur,
+    dosya oluşturulmaz — yoksa CVE eşleştirme çevrimiçi kaynaklara düşer."""
+    return ensure(user_data_dir() / "cve") / "cve_offline.sqlite"
+
+
 # ---------------------------------------------------------------------------
 # Salt-okunur paketlenmiş kaynaklar
 # ---------------------------------------------------------------------------

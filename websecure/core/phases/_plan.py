@@ -658,7 +658,7 @@ def _feed_cve_hints(ctx: Any) -> None:
     bilinen-savunmasız bir bileşenin ima ettiği saldırı sınıflarının scanner'ları
     öncelik boost'u alır, böylece havuz slotlarını önce kapar. Tamamen additif:
     hiçbir faz kapatılmaz, yalnız gönderim sırası değişir. offensive.cve.online
-    kapalıysa (varsayılan tarama dışı) hiçbir şey yapmaz — ağ taramada opt-in'dir.
+    kapalı VE çevrimdışı CVE veritabanı yoksa hiçbir şey yapmaz (cve_lookup_possible).
     """
     try:
         cfg = getattr(ctx, "config", {}) or {}
@@ -666,7 +666,8 @@ def _feed_cve_hints(ctx: Any) -> None:
             cfg = getattr(cfg, "__dict__", {}) or {}
         cve_cfg = ((cfg.get("offensive") or {}).get("cve") or {}) \
             if isinstance(cfg, dict) else {}
-        if not cve_cfg.get("enabled", True) or not cve_cfg.get("online", True):
+        from websecure.core.cve_matcher import cve_lookup_possible
+        if not cve_lookup_possible(cfg):        # etkin VE (çevrimiçi YA DA yerel veritabanı)
             return
         if not cve_cfg.get("feed_payloads", True):
             return

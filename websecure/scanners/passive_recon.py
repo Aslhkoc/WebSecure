@@ -150,7 +150,8 @@ def file_content_signature(fname: str, content: str) -> Optional[bool]:
         try:
             if not predicate(f):
                 continue
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[PassiveRecon] imza yüklemi hatası ({fname}): {exc!r}")
             continue
         if sig is None:
             return None
@@ -675,6 +676,13 @@ _DNS_TYPES = {"A": 1, "CNAME": 5, "TXT": 16}
 _TXT_CHUNK_RX = re.compile(r'"((?:[^"\\]|\\.)*)"')
 
 
+def _is_global_ip(value: str) -> bool:
+    try:
+        return ipaddress.ip_address(value).is_global
+    except ValueError:
+        return False
+
+
 def _doh_records(session, name: str, rtype: str) -> Optional[List[str]]:
     """``name`` için ``rtype`` (A / CNAME / TXT) kayıt verileri.
 
@@ -920,14 +928,17 @@ class CloudBucketScanner(BaseScanner):
 
 class ShodanScanner(BaseScanner):
     """
-    Shodan API ile hedefin açık port / banner / CVE bilgisini ve (alan adıysa)
-    alt alan adlarını toplar. SHODAN_API_KEY yoksa sessizce atlar.
+    Shodan ile hedefin açık port / banner / CVE bilgisini ve (alan adıysa)
+    alt alan adlarını toplar. SHODAN_API_KEY varsa tam API; YOKSA Shodan'ın
+    anahtarsız kamu servisi InternetDB (``internetdb.shodan.io/<ip>``: port, CPE,
+    CVE, hostname — haftalık arşiv) kullanılır. Eskiden anahtarsız hiç çalışmıyordu.
 
     Kapsam: yalnız genel alan adı veya global IP. Çözümleme Shodan'ın
     ``/dns/resolve`` uç noktasıyla oturum üzerinden yapılır (yerel
     ``socket.gethostbyname`` Tor yamasını atlayıp DNS sızdırırdı).
     """
     _BASE = "https://api.shodan.io"
+    _INTERNETDB = "https://internetdb.shodan.io"
     _RISKY_PORTS = frozenset({21, 22, 23, 25, 110, 143, 3306, 5432, 6379, 8080, 27017, 9200, 11211})
 
     def _key(self) -> Optional[str]:
@@ -937,10 +948,6 @@ class ShodanScanner(BaseScanner):
         return self.scan(kwargs.get("domain") or urlparse(target).hostname or target)
 
     def scan(self, domain: str) -> List[Dict[str, Any]]:
-        key = self._key()
-        if not key:
-            logger.debug("[Shodan] API key yok, atlanıyor.")
-            return []
         host = (domain or "").strip().strip("[]").lower()
         try:
             ip_obj = ipaddress.ip_address(host)
@@ -950,6 +957,9 @@ class ShodanScanner(BaseScanner):
             return []                            # özel/loopback IP: Shodan'da veri yok
         if ip_obj is None and not is_public_dns_name(host):
             return []
+        key = self._key()
+        if not key:
+            return self._scan_internetdb(host, is_ip=ip_obj is not None)
 
         findings: List[Dict[str, Any]] = []
         if ip_obj is None:
@@ -990,22 +1000,68 @@ class ShodanScanner(BaseScanner):
         h = self._get_json(f"/shodan/host/{ip}", key)
         if not isinstance(h, dict):
             return []
-        findings: List[Dict[str, Any]] = []
-        ports = sorted(int(p) for p in h.get("ports", []) if str(p).isdigit())
         vulns = list((h.get("vulns") or {}).keys()) if isinstance(h.get("vulns"), dict) else list(h.get("vulns") or [])
         banners = sorted({d.get("product", "") for d in h.get("data", []) if isinstance(d, dict) and d.get("product")})
+        return self._port_cve_findings(host, ip, h.get("ports", []), vulns,
+                                       {"banners": banners[:10], "os": h.get("os") or ""},
+                                       source="Shodan arşivi")
+
+    def _port_cve_findings(self, host: str, ip: str, raw_ports: Iterable[Any], vulns: List[str],
+                           extra: Dict[str, Any], source: str) -> List[Dict[str, Any]]:
+        """Port + CVE bulguları — tam API ve InternetDB yolunun TEK üreticisi."""
+        findings: List[Dict[str, Any]] = []
+        ports = sorted({int(p) for p in (raw_ports or []) if str(p).isdigit()})
         if ports:
             sev = "High" if self._RISKY_PORTS.intersection(ports) else ("Medium" if len(ports) > 5 else "Info")
             findings.append(self.create_finding(
                 type="Shodan: Açık Port Tespiti", url=f"https://{host}", severity=sev,
-                details=f"IP {ip} — {len(ports)} açık port (Shodan arşivi; nmap ile doğrulanmalı)",
-                evidence={"ports": ports, "banners": banners[:10], "os": h.get("os") or "", "ip": ip}))
+                details=f"IP {ip} — {len(ports)} açık port ({source}; nmap ile doğrulanmalı)",
+                evidence={"ports": ports, "ip": ip, "source": source, **extra}))
         if vulns:
             # Shodan CVE'leri banner-sürümünden çıkarılır, sömürü doğrulaması değildir.
             findings.append(self.create_finding(
                 type="Shodan: Bilinen CVE Tespiti", url=f"https://{host}", severity="High",
-                details=f"Shodan {len(vulns)} CVE eşleştirdi (banner-sürüm tabanlı, doğrulanmamış)",
-                evidence={"cves": vulns[:20], "ip": ip}, unconfirmed=True))
+                details=f"Shodan {len(vulns)} CVE eşleştirdi (banner-sürüm tabanlı, doğrulanmamış; {source})",
+                evidence={"cves": list(vulns)[:20], "ip": ip, "source": source}, unconfirmed=True))
+        return findings
+
+    def _scan_internetdb(self, host: str, is_ip: bool) -> List[Dict[str, Any]]:
+        """Anahtarsız yol: InternetDB. IP, DoH ile oturum üzerinden çözülür (yerel
+        çözücü Tor dışına DNS sızdırırdı)."""
+        if is_ip:
+            ip: Optional[str] = host
+        else:
+            ip = next((a for a in (_doh_records(self.session, host, "A") or [])
+                       if _is_global_ip(a)), None)
+        if not ip:
+            logger.debug(f"[Shodan/InternetDB] {host}: IP çözülemedi")
+            return []
+        try:
+            r = self.session.get(f"{self._INTERNETDB}/{ip}", timeout=15)
+        except Exception as exc:
+            logger.debug(f"[Shodan/InternetDB] {ip}: {type(exc).__name__}")
+            return []
+        if r.status_code != 200:           # 404 = arşivde kayıt yok
+            return []
+        try:
+            data = r.json()
+        except ValueError:
+            return []
+        if not isinstance(data, dict):
+            return []
+        findings = self._port_cve_findings(
+            host, ip, data.get("ports") or [], list(data.get("vulns") or []),
+            {"cpes": list(data.get("cpes") or [])[:15], "tags": list(data.get("tags") or [])},
+            source="Shodan InternetDB (anahtarsız)")
+        if not is_ip:
+            apex = registrable_domain(host)
+            for hn in sorted({str(h).lower().rstrip(".") for h in (data.get("hostnames") or [])}):
+                if hn != host and (hn == apex or hn.endswith("." + apex)):
+                    findings.append(self.create_finding(
+                        type="Shodan: Subdomain Keşfi", url=f"https://{hn}", severity="Info",
+                        details=f"Shodan InternetDB aynı IP'de ({ip}) tespit: {hn}",
+                        evidence={"source": "internetdb", "ip": ip}))
+        logger.info(f"[Shodan/InternetDB] {host} ({ip}): {len(findings)} bulgu")
         return findings
 
 
@@ -1015,12 +1071,26 @@ class ShodanScanner(BaseScanner):
 
 class GitHubDorkScanner(BaseScanner):
     """
-    GitHub kod aramasıyla hedefin alan adını gizli-bilgi anahtar kelimeleriyle
-    birlikte içeren dosyaları bulur. Eşleşme yalnız bir İPUCUDUR (dosyanın
-    gerçek sır içerdiği doğrulanmaz) → Medium + ``unconfirmed``.
-    GITHUB_TOKEN zorunludur (kod araması anonim çağrıyı reddeder).
+    Herkese açık kod depolarında hedefin alan adını gizli-bilgi anahtar
+    kelimeleriyle birlikte içeren dosyaları bulur. Eşleşme yalnız bir İPUCUDUR
+    (dosyanın gerçek sır içerdiği doğrulanmaz) → Medium + ``unconfirmed``.
+
+    İki arka uç: GITHUB_TOKEN varsa GitHub kod-arama API'si; YOKSA anahtarsız
+    Sourcegraph genel araması (GitHub/GitLab kamu depoları). Sourcegraph'ta AYNI
+    SATIRDA alan adı + sır anahtar kelimesi + atama (``=``/``:``) aranır — dork
+    metnini anlatan doküman satırları eşleşmez. Rapora giden satırdaki olası
+    gerçek değer maskelenir. Eskiden token yoksa hiç çalışmıyordu.
     """
     _API = "https://api.github.com/search/code"
+    _SOURCEGRAPH = "https://sourcegraph.com/.api/search/stream"
+    _SG_KEYWORDS = r"(?:password|passwd|pwd|secret|api_?key|apikey|access_?token|auth_?token|private_?key|client_?secret|aws_secret_access_key|db_pass(?:word)?)"
+    _SG_MAX_FINDINGS = 10
+    # Örnek/test/doküman yolları sorgudan; yer tutucu değerler sonuçtan elenir.
+    _SG_EXCLUDE_PATHS = r"(^|/)(tests?|specs?|__tests__|fixtures?|mocks?|examples?|samples?|docs?|demo)/|[._-](test|spec)\.[a-z]+$|\.(md|markdown|rst|adoc|txt)$"
+    _PLACEHOLDER_RX = re.compile(
+        r"""[:=]\s*["']?\s*(?:your|example|changeme|change_me|xxx|placeholder|dummy|sample|test|fake|"""
+        r"""secret\b|password\b|<|\$\{|\{\{|%\(|\*{3})""", re.IGNORECASE)
+    _NOISE_PATH_RX = re.compile(r"(?i)test|spec|mock|fixture|example|sample|demo|(^|/)docs?/|(^|/)(vendor|node_modules|third_party)/|\.(md|rst|txt|adoc)$")
     _DORK_TEMPLATES = (
         '"{domain}" password',
         '"{domain}" api_key',
@@ -1043,16 +1113,107 @@ class GitHubDorkScanner(BaseScanner):
         return self.scan(kwargs.get("domain") or urlparse(target).hostname or target)
 
     def scan(self, domain: str) -> List[Dict[str, Any]]:
-        token = self._token()
-        if not token:
-            logger.info("[GitHub] GITHUB_TOKEN yok — kod-arama API'si auth zorunlu kılar, "
-                        "GitHub dork atlanıyor. Ücretsiz token: github.com/settings/tokens")
-            return []
         if not is_public_dns_name(domain):
             return []                # "127.0.0.1" password → rastgele depolar (FP seli)
-
-        import time as _time
         apex = registrable_domain(domain)
+        token = self._token()
+        if not token:
+            return self._scan_sourcegraph(apex)
+        return self._scan_github(apex, token)
+
+    # -- anahtarsız arka uç ------------------------------------------------
+    def _sg_line_rx(self, apex: str) -> "re.Pattern[str]":
+        d = re.escape(apex)
+        kw = self._SG_KEYWORDS
+        assign = r"""["']?\s*[:=]"""
+        return re.compile(rf"(?i)(?:{d}.{{0,120}}\b{kw}{assign}|\b{kw}{assign}.{{0,120}}{d})")
+
+    def _is_secret_line(self, line: str, rx: "re.Pattern[str]") -> bool:
+        """Satır alan adı+anahtar kelime+atama içeriyor VE atanan değer sır gibi mi?
+
+        Değer: ≥6 karakter, URL/yer tutucu değil, rakam ya da büyük-küçük harf
+        karışımı içerir (``"correct"``, ``"https://…"``, ``secret=1`` elenir).
+        """
+        if not rx.search(line) or self._PLACEHOLDER_RX.search(line):
+            return False
+        for m in re.finditer(rf"""(?i)\b{self._SG_KEYWORDS}["']?\s*[:=]\s*["']?([^\s"',;)}}\]]+)""", line):
+            val = m.group(1)
+            if m.start() and line[m.start() - 1] in "?&":   # URL sorgu parametresi (?access_token=…)
+                continue
+            if len(val) < 6 or val.lower().startswith(("http", "www.")):
+                continue
+            if any(c.isdigit() for c in val) or (any(c.isupper() for c in val) and any(c.islower() for c in val)):
+                return True
+        return False
+
+    @staticmethod
+    def _mask_secret(line: str) -> str:
+        """``key = "s3cr3tvalue"`` → ``key = "s3cr****"`` — rapor gerçek sırrı taşımaz."""
+        masked = re.sub(r"""([:=]\s*["']?)([^"'\s,;]{4})[^"'\s,;]*""",
+                        lambda m: m.group(1) + m.group(2) + "****", line)
+        return masked.strip()[:240]
+
+    def _scan_sourcegraph(self, apex: str) -> List[Dict[str, Any]]:
+        rx = self._sg_line_rx(apex)
+        query = f"patterntype:regexp count:60 -file:{self._SG_EXCLUDE_PATHS} {rx.pattern}"
+        try:
+            r = self.session.get(self._SOURCEGRAPH, params={"q": query, "display": 60},
+                                 headers={"Accept": "text/event-stream"}, timeout=45)
+        except Exception as exc:
+            logger.debug(f"[Sourcegraph] arama hatası: {type(exc).__name__}")
+            return []
+        if r.status_code != 200:
+            logger.debug(f"[Sourcegraph] HTTP {r.status_code}")
+            return []
+        findings: List[Dict[str, Any]] = []
+        seen: Set[Tuple[str, str]] = set()
+        for match in self._sg_matches(r.text or ""):
+            repo, path = str(match.get("repository", "")), str(match.get("path", ""))
+            if not repo or (repo, path) in seen:
+                continue
+            if self._NOISE_PATH_RX.search(path):
+                continue
+            hit = next((lm for lm in (match.get("lineMatches") or [])
+                        if isinstance(lm, dict) and self._is_secret_line(str(lm.get("line", "")), rx)),
+                       None)
+            if hit is None:
+                continue
+            seen.add((repo, path))
+            line_no = int(hit.get("lineNumber", 0) or 0) + 1
+            url = f"https://sourcegraph.com/{repo}/-/blob/{path}?L{line_no}"
+            findings.append(self.create_finding(
+                type="GitHub: Potansiyel Secret Sızıntısı", url=url, severity="Medium",
+                details=(f"Kamu kod deposunda {apex} ile aynı satırda gizli-bilgi ataması "
+                         f"(Sourcegraph, anahtarsız; manuel doğrulama gerekli): {repo}/{path}"),
+                evidence={"repository": repo, "file": path, "line": line_no,
+                          "snippet": self._mask_secret(str(hit.get("line", ""))),
+                          "source": "sourcegraph"},
+                unconfirmed=True))
+            if len(findings) >= self._SG_MAX_FINDINGS:
+                break
+        logger.info(f"[Sourcegraph] {apex}: {len(findings)} potansiyel sızıntı")
+        return findings
+
+    @staticmethod
+    def _sg_matches(body: str) -> List[Dict[str, Any]]:
+        """SSE gövdesinden ``event: matches`` verilerini (içerik eşleşmeleri) çıkarır."""
+        out: List[Dict[str, Any]] = []
+        event = ""
+        for raw in body.splitlines():
+            if raw.startswith("event:"):
+                event = raw[6:].strip()
+            elif raw.startswith("data:") and event == "matches":
+                try:
+                    items = json.loads(raw[5:].strip())
+                except ValueError:
+                    continue
+                out.extend(i for i in (items or [])
+                           if isinstance(i, dict) and i.get("type") == "content")
+        return out
+
+    # -- anahtarlı arka uç (GitHub kod-arama API) --------------------------
+    def _scan_github(self, apex: str, token: str) -> List[Dict[str, Any]]:
+        import time as _time
         org = apex.split(".")[0]
         headers = {"Accept": "application/vnd.github.v3+json", "Authorization": f"token {token}"}
         findings: List[Dict[str, Any]] = []
@@ -1472,11 +1633,11 @@ def run(target: str, session=None, results=None, **kwargs):
     bucket_scanner = CloudBucketScanner(session, results)
     results["passive"].extend(bucket_scanner.run(target, domain=domain))
 
-    # 7. GitHub Dorking (GITHUB_TOKEN ile en iyi sonuç)
+    # 7. Kod deposu dorking (GITHUB_TOKEN varsa GitHub API; yoksa anahtarsız Sourcegraph)
     gh_scanner = GitHubDorkScanner(session, results)
     results["passive"].extend(gh_scanner.scan(domain))
 
-    # 8. Shodan (SHODAN_API_KEY gerekli)
+    # 8. Shodan (SHODAN_API_KEY varsa tam API; yoksa anahtarsız InternetDB)
     shodan_scanner = ShodanScanner(session, results)
     results["passive"].extend(shodan_scanner.scan(domain))
 

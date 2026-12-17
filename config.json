@@ -285,7 +285,11 @@
       "use_epss": true,
       "exploit_intel_ttl_days": 1,
       "_kev_file_comment": "CISA bot-filtresi çevrimiçi beslemeyi 403'leyebilir; known_exploited_vulnerabilities.json'u elle indirip yolunu buraya (veya WS_KEV_FILE env) verin — en güvenilir yol. Boşsa çevrimiçi denenir, olmazsa KEV atlanır (EPSS yine çalışır).",
-      "kev_file": ""
+      "kev_file": "",
+      "_offline_db_comment": "Çevrimdışı CVE veritabanı (anahtarsız, internetsiz eşleştirme): 'websecure cve-db update' ile kurulur. offline_db boşsa kullanıcı veri dizini (veya WS_CVE_DB env). Veritabanı offline_max_age_days'ten tazeyse aynı ürün için yavaş çevrimiçi NVD/OSV sorgusu atlanır; online=false iken yalnız bu veritabanı kullanılır.",
+      "use_offline_db": true,
+      "offline_db": "",
+      "offline_max_age_days": 30
     },
     "ffuf": {
       "enabled": true
@@ -542,6 +546,7 @@
     "use_subfinder": true,
     "use_amass": true,
     "use_crtsh": true,
+    "free_sources": true,
     "threads": 50
   },
   "httpx": {

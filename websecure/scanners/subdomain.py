@@ -5,7 +5,8 @@ Subdomain enumeration:
   1. DNS brute-force (kelime listesi bazlı, threadli)
   2. Subfinder binary entegrasyonu (kuruluysa)
   3. Amass binary entegrasyonu (kuruluysa)
-  4. Sertifika şeffaflık logu (crt.sh)
+  4. Anahtarsız pasif kaynaklar: crt.sh, HackerTarget, Certspotter, urlscan, RapidDNS
+     (ortak taban PassiveSubdomainSource: kapsam süzgeci + paralel IP çözümü)
 
 Bulunan subdomainler phases.py'deki 'subdomains' bucket'ına yazılır.
 """
@@ -305,76 +306,160 @@ class AmassWrapper:
 
 
 # ---------------------------------------------------------------------------
-# 4. crt.sh Sertifika Şeffaflık Logu
+# 4. Anahtarsız pasif kaynaklar (crt.sh / HackerTarget / Certspotter / urlscan / RapidDNS)
 # ---------------------------------------------------------------------------
 
-def _crtsh_enum(domain: str, timeout: int = 30) -> List[Dict[str, Any]]:
-    """
-    crt.sh üzerinden sertifika şeffaflık loglarını sorgular.
-    Harici araç gerekmez — saf HTTP isteği.
-    """
-    if _requests is None:
-        return []
-    results = []
-    try:
-        url = f"https://crt.sh/?q=%.{domain}&output=json"
-        resp = _requests.get(url, timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
-        if resp.status_code != 200:
-            return []
-        data = resp.json()
-        seen: Set[str] = set()
-        for entry in data:
-            name_value = entry.get("name_value", "")
-            for sub in name_value.split("\n"):
-                sub = sub.strip().lower().lstrip("*.")
-                if sub and domain in sub and sub not in seen:
-                    seen.add(sub)
-                    ip = _resolve(sub)
-                    results.append({"subdomain": sub, "ip": ip or "", "method": "crt.sh"})
-        logger.info(f"[crt.sh] {len(results)} subdomain bulundu")
-    except Exception as e:
-        logger.debug(f"[crt.sh] Sorgu hatası: {e}")
-    return results
+_HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$")
 
 
-# ---------------------------------------------------------------------------
-# 5. HackerTarget API — ücretsiz pasif subdomain keşfi
-# ---------------------------------------------------------------------------
+def _in_scope(name: str, domain: str) -> Optional[str]:
+    """Adı normalize eder; hedef apex'in KENDİSİ ya da gerçek alt alanıysa döndürür.
 
-class HackerTargetWrapper:
+    Eski süzgeç ``domain in sub`` idi → ``evilexample.com`` / ``example.com.attacker.net``
+    gibi BAŞKA alan adları ``example.com``'un alt alanı sayılıp kapsam dışı hedefler
+    rapora (ve takeover/aktif fazlara) giriyordu.
     """
-    HackerTarget API ile subdomain enumeration.
-    Ücretsiz, auth gerektirmez (günlük rate limit var).
+    n = (name or "").strip().lower().rstrip(".")
+    while n.startswith("*."):
+        n = n[2:]
+    d = (domain or "").strip().lower().rstrip(".")
+    if not n or not d or not _HOSTNAME_RE.match(n):
+        return None
+    return n if (n == d or n.endswith("." + d)) else None
+
+
+class PassiveSubdomainSource:
+    """Anahtarsız pasif subdomain kaynağı — ortak sözleşme (Template Method).
+
+    Alt sınıf yalnız ``_fetch`` yazar: (ad, ip|None) çiftleri üretir. Kapsam süzgeci
+    (``_in_scope``), tekilleştirme ve eksik IP'lerin paralel çözümü burada, TEK yerde.
+    Ağ/biçim hatası kaynağı boş döndürür; tarama hiçbir kaynak yüzünden durmaz.
     """
-    _URL = "https://api.hackertarget.com/hostsearch/?q={domain}"
+    name: str = "passive"
+    timeout: int = 20
+    _UA = {"User-Agent": "Mozilla/5.0"}
+    _RESOLVE_WORKERS = 16
 
     def is_available(self) -> bool:
-        return True  # HTTP tabanlı, her zaman dene
+        return _requests is not None
+
+    def _get(self, url: str, **kw: Any) -> Any:
+        return _requests.get(url, timeout=self.timeout, headers=self._UA, **kw)
+
+    def _fetch(self, domain: str) -> List[tuple]:  # pragma: no cover - soyut
+        raise NotImplementedError
 
     def run(self, domain: str) -> List[Dict[str, Any]]:
-        if _requests is None:
+        if not self.is_available():
             return []
-        results_list: List[Dict[str, Any]] = []
         try:
-            url = self._URL.format(domain=domain)
-            resp = _requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
-            if resp.status_code != 200:
-                return []
-            text = resp.text.strip()
-            if "error" in text[:100].lower() or "API count exceeded" in text:
-                logger.debug("[HackerTarget] Rate limit aşıldı.")
-                return []
-            for line in text.split("\n"):
-                if "," in line:
-                    parts = line.strip().split(",")
-                    sub = parts[0].strip()
-                    ip = parts[1].strip() if len(parts) > 1 else ""
-                    if sub and domain in sub:
-                        results_list.append({"subdomain": sub, "ip": ip, "method": "hackertarget"})
-            logger.info(f"[HackerTarget] {len(results_list)} subdomain bulundu")
-        except Exception as e:
-            logger.debug(f"[HackerTarget] Hata: {e}")
-        return results_list
+            raw = list(self._fetch(domain) or [])
+        except Exception as exc:
+            logger.debug(f"[{self.name}] sorgu hatası: {exc!r}")
+            return []
+        picked: Dict[str, str] = {}
+        for item in raw:
+            name, ip = (item if isinstance(item, tuple) else (item, ""))
+            sub = _in_scope(str(name or ""), domain)
+            if sub and (sub not in picked or (ip and not picked[sub])):
+                picked[sub] = str(ip or "")
+        unresolved = [s for s, ip in picked.items() if not ip]
+        if unresolved:
+            with ContextThreadPoolExecutor(max_workers=self._RESOLVE_WORKERS) as pool:
+                for sub, ip in zip(unresolved, pool.map(_resolve, unresolved), strict=True):
+                    picked[sub] = ip or ""
+        out = [{"subdomain": s, "ip": ip, "method": self.name} for s, ip in picked.items()]
+        logger.info(f"[{self.name}] {len(out)} subdomain bulundu")
+        return out
+
+
+class CrtShSource(PassiveSubdomainSource):
+    """crt.sh sertifika şeffaflık logu."""
+    name = "crt.sh"
+    timeout = 30
+
+    def _fetch(self, domain: str) -> List[tuple]:
+        resp = self._get(f"https://crt.sh/?q=%.{domain}&output=json")
+        if resp.status_code != 200:
+            return []
+        return [(sub, "") for entry in (resp.json() or [])
+                for sub in str((entry or {}).get("name_value", "")).split("\n")]
+
+
+def _crtsh_enum(domain: str, timeout: int = 30) -> List[Dict[str, Any]]:
+    """Geriye uyumluluk sargısı — :class:`CrtShSource`."""
+    src = CrtShSource()
+    src.timeout = timeout
+    return src.run(domain)
+
+
+class HackerTargetWrapper(PassiveSubdomainSource):
+    """HackerTarget hostsearch — ücretsiz, anahtarsız (günlük kota var)."""
+    name = "hackertarget"
+    _URL = "https://api.hackertarget.com/hostsearch/?q={domain}"
+
+    def _fetch(self, domain: str) -> List[tuple]:
+        resp = self._get(self._URL.format(domain=domain))
+        text = (resp.text or "").strip() if resp.status_code == 200 else ""
+        if not text or "error" in text[:100].lower() or "API count exceeded" in text:
+            logger.debug("[HackerTarget] yanıt yok / kota aşıldı")
+            return []
+        pairs = []
+        for line in text.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) >= 1 and parts[0]:
+                pairs.append((parts[0], parts[1] if len(parts) > 1 else ""))
+        return pairs
+
+
+class CertSpotterSource(PassiveSubdomainSource):
+    """SSLMate Certspotter CT arama API'si — anahtarsız kamu katmanı (saatlik kota)."""
+    name = "certspotter"
+    _URL = "https://api.certspotter.com/v1/issuances"
+
+    def _fetch(self, domain: str) -> List[tuple]:
+        resp = self._get(self._URL, params={"domain": domain, "include_subdomains": "true",
+                                            "expand": "dns_names"})
+        if resp.status_code != 200:
+            return []
+        return [(n, "") for cert in (resp.json() or []) if isinstance(cert, dict)
+                for n in (cert.get("dns_names") or [])]
+
+
+class UrlscanSource(PassiveSubdomainSource):
+    """urlscan.io kamu arama API'si — anahtarsız; taranmış sayfaların host'ları."""
+    name = "urlscan"
+    _URL = "https://urlscan.io/api/v1/search/"
+
+    def _fetch(self, domain: str) -> List[tuple]:
+        resp = self._get(self._URL, params={"q": f"domain:{domain}", "size": 1000})
+        if resp.status_code != 200:
+            return []
+        pairs = []
+        for res in ((resp.json() or {}).get("results") or []):
+            for part in ("task", "page"):
+                blk = (res or {}).get(part) or {}
+                if blk.get("domain"):
+                    pairs.append((blk["domain"], blk.get("ip", "") if part == "page" else ""))
+        return pairs
+
+
+class RapidDNSSource(PassiveSubdomainSource):
+    """rapiddns.io pasif DNS — anahtarsız (HTML tablosundan ad ayıklanır)."""
+    name = "rapiddns"
+    _URL = "https://rapiddns.io/subdomain/{domain}"
+
+    def _fetch(self, domain: str) -> List[tuple]:
+        resp = self._get(self._URL.format(domain=domain), params={"full": 1})
+        if resp.status_code != 200:
+            return []
+        pat = re.compile(r"[a-z0-9._-]+\." + re.escape(domain.lower()), re.IGNORECASE)
+        return [(m.group(0), "") for m in pat.finditer(resp.text or "")]
+
+
+# SecurityTrails (anahtarlı) yerine varsayılan, anahtarsız kaynaklar — config
+# ``subdomain.free_sources`` (varsayılan true) ile toplu kapatılabilir.
+FREE_SOURCES = (CertSpotterSource, UrlscanSource, RapidDNSSource)
 
 
 # ---------------------------------------------------------------------------
@@ -621,7 +706,8 @@ class ASNMapper:
 class SubdomainScanner(BaseScanner):
     """
     Tüm subdomain enumeration yöntemlerini birleştirir:
-    crt.sh + HackerTarget + Subfinder + Amass + SecurityTrails + DNS brute-force
+    crt.sh + HackerTarget + Certspotter + urlscan + RapidDNS (anahtarsız) + Subfinder
+    + Amass + SecurityTrails (anahtar varsa) + DNS brute-force
     + DNS Zone Transfer + ASN Mapping
     """
     name: str = "subdomain"
@@ -638,6 +724,7 @@ class SubdomainScanner(BaseScanner):
         use_crtsh: bool = True,
         passive_only: bool = True,
         securitytrails_key: Optional[str] = None,
+        free_sources: bool = True,
     ):
         super().__init__(session=session, results=results, debug=debug)
         self.wordlist_path = wordlist_path
@@ -646,6 +733,7 @@ class SubdomainScanner(BaseScanner):
         self.use_amass = use_amass
         self.use_crtsh = use_crtsh
         self.passive_only = passive_only
+        self.free_sources = free_sources
         self.securitytrails_key = securitytrails_key or os.environ.get("SECURITYTRAILS_API_KEY", "")
 
     @staticmethod
@@ -725,6 +813,12 @@ class SubdomainScanner(BaseScanner):
         # 2. HackerTarget — ücretsiz API
         _add(HackerTargetWrapper().run(domain))
 
+        # 2b. Anahtarsız ek kaynaklar (Certspotter / urlscan / RapidDNS) — anahtar
+        #     isteyen SecurityTrails/Shodan boşluğunu kapatır.
+        if self.free_sources:
+            for _src in FREE_SOURCES:
+                _add(_src().run(domain))
+
         # 3. Subfinder — harici araç (kuruluysa)
         if self.use_subfinder:
             _add(SubfinderWrapper().run(domain))
@@ -758,8 +852,8 @@ class SubdomainScanner(BaseScanner):
             if _emit:
                 try:
                     _emit("offensive", zf)   # Critical bulgu — bulgu kovasına
-                except Exception:
-                    pass
+                except Exception as _e:
+                    logger.debug(f"[Subdomain] zone-transfer bulgusu yazılamadı: {_e!r}")
 
         # 8. ASN / IP Blok haritalama
         asn_findings = ASNMapper().run(domain)
@@ -769,8 +863,8 @@ class SubdomainScanner(BaseScanner):
             if _emit:
                 try:
                     _emit("passive", af)
-                except Exception:
-                    pass
+                except Exception as _e:
+                    logger.debug(f"[Subdomain] ASN bulgusu yazılamadı: {_e!r}")
 
         return all_results
 
@@ -790,6 +884,7 @@ def run(target: str, cfg: Optional[Dict[str, Any]] = None, session=None) -> List
       subdomain.use_crtsh             — crt.sh sorgula (varsayılan: True)
       subdomain.passive_only          — sadece passive tarama (varsayılan: True)
       subdomain.securitytrails_key    — SecurityTrails API key (opsiyonel)
+      subdomain.free_sources          — Certspotter/urlscan/RapidDNS anahtarsız kaynaklar (varsayılan: True)
     """
     cfg = cfg or {}
     sub_cfg = cfg.get("subdomain", {}) if isinstance(cfg, dict) else {}
@@ -802,6 +897,7 @@ def run(target: str, cfg: Optional[Dict[str, Any]] = None, session=None) -> List
         use_crtsh=bool(sub_cfg.get("use_crtsh", True)),
         passive_only=bool(sub_cfg.get("passive_only", True)),
         securitytrails_key=sub_cfg.get("securitytrails_key"),
+        free_sources=bool(sub_cfg.get("free_sources", True)),
     )
 
     # stream=True → her kaynak biter bitmez merkezî 'subdomains' kovasına yaz

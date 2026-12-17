@@ -40,7 +40,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .tech_inventory import (
     DetectedProduct, TechInventory, normalize_name,
@@ -295,6 +295,9 @@ class CVESourceError(Exception):
 class CVESource:
     """Abstract base — a single CVE knowledge source."""
     name: str = "base"
+    # Bu kaynak başarılı olursa aynı ürün için ATLANACAK kaynak adları (ör. taze
+    # çevrimdışı veritabanı → yavaş çevrimiçi nvd/osv sorgusu gereksiz).
+    supersedes: Tuple[str, ...] = ()
 
     def can_handle(self, product: DetectedProduct) -> bool:
         raise NotImplementedError
@@ -722,10 +725,14 @@ class CVEMatcher:
                     for d in cached], product)
         out: List[CVE] = []
         failed = False
+        covered: set = set()
         for src in self.sources:
+            if src.name in covered:
+                continue
             try:
                 if src.can_handle(product):
                     out.extend(src.query(product))
+                    covered.update(getattr(src, "supersedes", ()) or ())
             except Exception as exc:
                 failed = True
                 _logger.debug("[CVE] source %s failed for %s: %r", src.name, key, exc)
@@ -751,13 +758,57 @@ class CVEMatcher:
         authoritative CPE/version-range match → eligible for "firm").
         """
         for c in cves:
-            _apply_provenance(c, product, db_precise=(c.source == "nvd"))
+            _apply_provenance(c, product, db_precise=(c.source in ("nvd", "nvd-offline")))
         return cves
 
 
 # ---------------------------------------------------------------------------
 # Factory — builds a matcher from config (used by the scan wiring)
 # ---------------------------------------------------------------------------
+
+def _build_offline_source(cfg: Dict[str, Any], cve_cfg: Dict[str, Any]) -> Optional[CVESource]:
+    """Yerel CVE veritabanı varsa sağlayıcısını kurar; yoksa/bozuksa None (sessiz düşüş)."""
+    if not bool(cve_cfg.get("use_offline_db", True)):
+        return None
+    try:
+        from .cve_offline import OfflineCVEDB, OfflineCVEProvider, default_db_path
+        db = OfflineCVEDB.open(default_db_path(cfg))
+    except Exception as exc:
+        _logger.debug("[CVE] çevrimdışı veritabanı kullanılamadı: %r", exc)
+        return None
+    if db is None:
+        return None
+    max_age = float(cve_cfg.get("offline_max_age_days", 30) or 30)
+    age = db.age_days()
+    fresh = age is not None and age <= max_age
+    _logger.info("[CVE] çevrimdışı veritabanı: %s (yaş %s gün%s)", db.path,
+                 "?" if age is None else f"{age:.1f}", "" if fresh else " — BAYAT, çevrimiçi de sorulacak")
+    return OfflineCVEProvider(db, fresh=fresh)
+
+
+def offline_db_available(config: Optional[Dict[str, Any]] = None) -> bool:
+    """Kullanılabilir bir çevrimdışı CVE veritabanı var mı (dosya + şema)."""
+    try:
+        from .cve_offline import OfflineCVEDB, default_db_path
+        return OfflineCVEDB.open(default_db_path(config or {})) is not None
+    except Exception:
+        return False
+
+
+def cve_lookup_possible(config: Optional[Dict[str, Any]] = None) -> bool:
+    """CVE korelasyonu yapılabilir mi: etkin VE (çevrimiçi izinli YA DA yerel veritabanı var).
+
+    ``online=false`` artık "CVE hiç yok" demek değil: çevrimdışı veritabanı varsa
+    internetsiz eşleştirme yapılır (main + phases ön-kapıları bunu kullanır).
+    """
+    cfg = config if isinstance(config, dict) else {}
+    cve_cfg = ((cfg.get("offensive") or {}).get("cve")) or {}
+    if not cve_cfg.get("enabled", True):
+        return False
+    if cve_cfg.get("online", True):
+        return True
+    return bool(cve_cfg.get("use_offline_db", True)) and offline_db_available(cfg)
+
 
 def build_matcher(config: Optional[Dict[str, Any]] = None,
                   cache_dir: Optional[str] = None) -> CVEMatcher:
@@ -780,7 +831,16 @@ def build_matcher(config: Optional[Dict[str, Any]] = None,
     kev_file = str(cve_cfg.get("kev_file") or os.environ.get("WS_KEV_FILE", "") or "")
 
     http = HttpClient(timeout=timeout, api_key=api_key)
-    sources: List[CVESource] = [OSVProvider(http), NVDProvider(http)]
+    sources: List[CVESource] = []
+    # Çevrimdışı veritabanı (``websecure cve-db update``) — varsa İLK sorulur; tazeyse
+    # (offline_max_age_days) aynı ürün için çevrimiçi nvd/osv atlanır.
+    offline = _build_offline_source(cfg, cve_cfg)
+    if offline is not None:
+        sources.append(offline)
+    # online=false → yalnız yerel kaynak. (Eskiden bu bayrak yalnız KEV/EPSS'yi
+    # kapatıyor, OSV/NVD yine internete çıkıyordu.)
+    if online:
+        sources += [OSVProvider(http), NVDProvider(http)]
     cache = CVECache(cache_dir, ttl_days=ttl_days) if cache_dir else None
     # KEV/EPSS: anahtarsız kamu beslemeleri; çevrimdışıyken/erişilemezken NO-OP.
     kev = (KEVCatalog(http, cache_dir=cache_dir, ttl_days=intel_ttl, online=online,
@@ -797,6 +857,6 @@ __all__ = [
     "HttpClient", "CVECache",
     "CVESource", "CVESourceError", "OSVProvider", "NVDProvider",
     "KEVCatalog", "EPSSProvider", "enrich_with_exploit_intel",
-    "CVEMatcher", "build_matcher",
+    "CVEMatcher", "build_matcher", "cve_lookup_possible", "offline_db_available",
     "OSV_QUERY_URL", "NVD_CVE_URL", "KEV_FEED_URL", "EPSS_QUERY_URL",
 ]
