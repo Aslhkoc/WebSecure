@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
+import queue
+import random
 import re
 import shutil
 import sys
@@ -33,6 +36,8 @@ from websecure.core.platform_compat import (
     extract_binary_from_archive as _extract_binary,
 )
 from websecure.core import paths as _paths
+
+_logger = logging.getLogger(__name__)
 
 # Yazılabilir tools/drivers kökü. Kaynak modda proje köküdür (eski davranış);
 # dondurulmuş .exe içinde kullanıcı veri dizinine (user_data_dir) yönlenir.
@@ -336,16 +341,6 @@ def ensure_curl_cffi() -> bool:
 # interactsh — special: needs to be launched + token captured
 # ---------------------------------------------------------------------------
 
-def _drain_stream(stream) -> None:
-    """Alt sürecin stdout'unu sürekli boşalt. Okunmayan PIPE dolunca (Windows'ta
-    ~64 KB) yazan süreç bloke olur — interactsh-client poll etmeyi bırakır."""
-    try:
-        for _ in iter(stream.readline, ""):
-            pass
-    except Exception:
-        pass
-
-
 def _stop_proc(proc) -> None:
     try:
         if proc.poll() is None:
@@ -354,8 +349,8 @@ def _stop_proc(proc) -> None:
     except Exception:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.debug("[startup] alt süreç sonlandırılamadı: %r", exc)
 
 
 def _bind_interactsh_lifetime(proc) -> None:
@@ -368,19 +363,113 @@ def _bind_interactsh_lifetime(proc) -> None:
     try:
         from websecure.core.phases._procs import register_child_proc
         register_child_proc(proc, phase="oast_session")
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.debug("[startup] interactsh alt-süreç kaydı yapılamadı: %r", exc)
 
 
-def _interactsh_command(exe_path: Path, out_path: Path, ic_cfg: dict) -> list:
-    """interactsh-client komutu: etkileşimler JSONL dosyasına (core.oast okur).
-    Kendi (korumalı) sunucusu tanımlıysa -s/-t ile ona bağlanır."""
-    cmd = [str(exe_path), "-json", "-o", str(out_path)]
+# interactsh-client'ın ortak sunucu havuzu (projectdiscovery). İkili -s verilmezse
+# bunlardan RASTGELE birini seçer; o biri erişilemezse (egress/DNS engeli, sunucu
+# kapalı) eskiden kör/OOB doğrulama TÜM tarama için kapanıyordu → sıradakini dene.
+PUBLIC_INTERACTSH_SERVERS = ("oast.pro", "oast.live", "oast.site", "oast.online",
+                             "oast.fun", "oast.me")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\[[0-9]+m")
+_PUBLIC_DOMAIN_RE = re.compile(r"([a-z0-9]{10,})\.(oast\.[a-z]+|interact\.sh)\b", re.IGNORECASE)
+
+
+def _own_interactsh_server(ic_cfg: dict) -> str:
+    """Kullanıcının KENDİ (token korumalı) sunucusu; yoksa ''."""
     token = str(ic_cfg.get("token") or "")
     server = str(ic_cfg.get("server") or "").strip()
     if token and "BURAYA" not in token and server:
-        cmd += ["-s", re.sub(r"^https?://", "", server).rstrip("/"), "-t", token]
+        return re.sub(r"^https?://", "", server).rstrip("/")
+    return ""
+
+
+def _interactsh_command(exe_path: Path, out_path: Path, ic_cfg: dict,
+                        server: Optional[str] = None) -> list:
+    """interactsh-client komutu: etkileşimler JSONL dosyasına (core.oast okur).
+    Kendi (korumalı) sunucusu tanımlıysa -s/-t ile ona bağlanır; değilse ``server``
+    verilmişse o ortak sunucuya (-s) zorlanır (yedek deneme)."""
+    cmd = [str(exe_path), "-json", "-o", str(out_path)]
+    own = _own_interactsh_server(ic_cfg)
+    if own:
+        cmd += ["-s", own, "-t", str(ic_cfg.get("token"))]
+    elif server:
+        cmd += ["-s", server]
     return cmd
+
+
+def _interactsh_candidates(ic_cfg: dict) -> list:
+    """Denenecek sunucular. Kendi sunucusu varsa YALNIZ o (None = komut zaten -s/-t
+    içerir; ortak sunucuya düşmek token'ı yanlış yere gönderirdi). Yoksa önce ikilinin
+    kendi rastgele seçimi (None), sonra ortak havuzdan karışık sırayla —
+    toplam ``max_attempts`` (varsayılan 3)."""
+    if _own_interactsh_server(ic_cfg):
+        return [None]
+    pool = [str(x).strip() for x in (ic_cfg.get("fallback_servers") or PUBLIC_INTERACTSH_SERVERS)
+            if str(x).strip()]
+    random.shuffle(pool)
+    try:
+        attempts = max(1, int(ic_cfg.get("max_attempts", 3)))
+    except (TypeError, ValueError):
+        attempts = 3
+    return ([None] + pool)[:attempts]
+
+
+def _parse_interactsh_domain(line: str, server: Optional[str]) -> Optional[str]:
+    """Kayıtlı alanı (``<cid+nonce>.<sunucu>``) satırdan çıkar; yoksa None."""
+    if server:
+        m = re.search(r"\b([a-z0-9]{10,})\." + re.escape(server) + r"\b", line, re.IGNORECASE)
+        if m:
+            return m.group(0)
+    m2 = _PUBLIC_DOMAIN_RE.search(line)
+    return m2.group(0) if m2 else None
+
+
+def _await_interactsh_domain(proc, timeout: float,
+                             server: Optional[str] = None) -> tuple:
+    """Kayıtlı alanı ``timeout`` saniye içinde bekler → (alan|None, son satırlar).
+
+    Okuma ayrı bir iş parçacığında: eskiden ana akış ``readline()``'da SINIRSIZ
+    bekliyordu → ikili hiçbir şey yazmadan takılırsa program açılışta donuyordu.
+    Aynı iş parçacığı sonrasında stdout'u boşaltmaya devam eder (okunmayan PIPE
+    ~64 KB'ta dolunca interactsh-client poll etmeyi bırakır)."""
+    lines: "queue.Queue[Optional[str]]" = queue.Queue()
+    handed_off = threading.Event()
+
+    def _reader() -> None:
+        try:
+            for line in iter(proc.stdout.readline, ""):
+                if not handed_off.is_set():
+                    lines.put(line)
+        except Exception as exc:
+            _logger.debug("[startup] interactsh çıktısı okunamadı: %r", exc)
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=_reader, name="interactsh-drain", daemon=True).start()
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    tail: list = []
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, tail
+            try:
+                raw = lines.get(timeout=min(remaining, 0.5))
+            except queue.Empty:
+                continue
+            if raw is None:                  # süreç çıktı (EOF)
+                return None, tail
+            clean = _ANSI_RE.sub("", raw).strip()
+            if not clean:
+                continue
+            tail = (tail + [clean])[-8:]
+            host = _parse_interactsh_domain(clean, server)
+            if host:
+                return host, tail
+    finally:
+        handed_off.set()
 
 
 def ensure_interactsh(cfg: dict) -> bool:
@@ -390,6 +479,7 @@ def ensure_interactsh(cfg: dict) -> bool:
     İkili interactsh protokolünü konuşan TEK bileşendir; kayıtlı alanı stdout'tan
     okunup ``cfg['oast']``'a (root_domain/dns_domain) yazılır, etkileşimleri
     ``-json -o`` ile ``interactsh.output_file``'a yazar → core.oast oradan okur.
+    Ortak sunucu erişilemezse havuzdaki diğerleri denenir (``_interactsh_candidates``).
     """
     _oast = cfg.get("oast", {}) or {}
     _ic   = _oast.get("interactsh", {}) or {}
@@ -410,90 +500,63 @@ def ensure_interactsh(cfg: dict) -> bool:
             print("[!] interactsh-client bulunamadı.")
             return False
 
+    try:
+        wait_s = float(_ic.get("register_timeout", 15) or 15)
+    except (TypeError, ValueError):
+        wait_s = 15.0
+    own = _own_interactsh_server(_ic)
     print("[*] interactsh-client başlatılıyor…")
     out_path = _paths.ensure(_paths.output_dir() / "logs") / (
         f"interactsh_{time.strftime('%Y%m%d_%H%M%S')}.jsonl")
-    try:
-        proc = subprocess.Popen(
-            _interactsh_command(exe_path, out_path, _ic),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace",
-        )
-        token, host = None, None
-        _ansi_re   = re.compile(r'\x1b\[[0-9;]*m|\[[0-9]+m')
-        _domain_re = re.compile(r'([a-z0-9]{10,})\.(oast\.[a-z]+|interact\.sh)', re.IGNORECASE)
-        _tail: list = []  # tanı için son satırlar (başarısızlıkta gösterilir)
-
-        for _ in range(100):
-            line = proc.stdout.readline()
-            if not line:
-                time.sleep(0.1)
-                continue
-            clean = _ansi_re.sub("", line).strip()
-            if clean:
-                _tail.append(clean)
-                _tail = _tail[-8:]
-            m = re.search(r"Listing on\s+(\S+)", clean)
-            if m:
-                subdomain = m.group(1).strip()
-                parts = subdomain.split(".", 1)
-                if len(parts) == 2:
-                    token, host = parts[0], subdomain
-                    break
-            m2 = _domain_re.search(clean)
-            if m2:
-                host  = m2.group(0).strip()
-                token = m2.group(1).strip()
-                break
-            time.sleep(0.1)
-
-        if token and host:
+    tail: list = []
+    tried: list = []
+    for server in _interactsh_candidates(_ic):
+        label = own or server or "rastgele ortak sunucu"
+        tried.append(label)
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                _interactsh_command(exe_path, out_path, _ic, server=server),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+            )
+            host, tail = _await_interactsh_domain(proc, wait_s, own or server)
+        except Exception as exc:
+            print(f"[!] interactsh başlatılamadı ({label}): {exc}")
+            if proc is not None:
+                _stop_proc(proc)     # başlatıldı ama oturum kurulamadı → öksüz bırakma
+            continue
+        if host:
             cfg.setdefault("oast", {})["enabled"] = True
             _ic_out = cfg["oast"].setdefault("interactsh", {})
             _ic_out["enabled"] = True
-            _ic_out["token"] = token
-            _ic_out["server"] = (
-                "https://" + host.split(".", 1)[1] if "." in host else "https://oast.me"
-            )
+            _ic_out["token"] = host.split(".", 1)[0]
+            _ic_out["server"] = "https://" + host.split(".", 1)[1]
             _ic_out["output_file"] = str(out_path)
             # Yükler BU alanın altına kurulur; config'deki statik root_domain (ör.
             # oast.me) kayıtsızdır → oraya giden geri çağrı hiç okunamaz.
             cfg["oast"]["dns_domain"] = host
             cfg["oast"]["root_domain"] = host
             cfg["_interactsh_proc"] = proc
-            threading.Thread(target=_drain_stream, args=(proc.stdout,),
-                             name="interactsh-drain", daemon=True).start()
             _bind_interactsh_lifetime(proc)
             print(f"[+] interactsh aktif → {host}")
             return True
-        else:
-            # GERÇEK durum: ortak interactsh sunucusundan (oast.pro vb.) token
-            # alınamadı — genelde egress engeli/DNS ya da sunucu erişilemez. Eskiden
-            # "Config'deki token kullanılacak" deniyordu ama config'de geçerli token
-            # YOK (yer-tutucu); bu yanıltıcıydı. Nedeni ve çözümü açıkça yaz.
-            print("[!] interactsh kaydı başarısız — OOB/OAST doğrulama DEVRE DIŞI.")
-            if _tail:
-                print("    interactsh-client son çıktı:")
-                for _l in _tail:
-                    print(f"      | {_l}")
-            print("    Neden: ortak interactsh sunucusuna (oast.pro/interact.sh) erişilemedi")
-            print("           (egress/DNS engeli veya sunucu down).")
-            print("    Çözüm: (1) ağ erişimini açın, ya da (2) config'de")
-            print("           oast.interactsh.server + .token alanlarını KENDİ sunucunuzla doldurun.")
-            print("    Etki:  SSRF/XXE/blind enjeksiyon bulguları DOĞRULANMADAN raporlanır.")
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except Exception:
-                pass
-            return False
+        _stop_proc(proc)
+        print(f"[!] interactsh kaydı olmadı ({label}, {wait_s:.0f} sn).")
 
-    except Exception as exc:
-        print(f"[!] interactsh başlatılamadı: {exc}")
-        _p = locals().get("proc")
-        if _p is not None and cfg.get("_interactsh_proc") is not _p:
-            _stop_proc(_p)   # başlatıldı ama oturum kurulamadı → öksüz bırakma
-        return False
+    # GERÇEK durum: hiçbir sunucudan oturum alınamadı — genelde egress engeli/DNS
+    # ya da sunucular erişilemez. Nedeni ve çözümü açıkça yaz.
+    print("[!] interactsh kaydı başarısız — OOB/OAST doğrulama DEVRE DIŞI.")
+    print(f"    Denenen: {', '.join(tried)}")
+    if tail:
+        print("    interactsh-client son çıktı:")
+        for _l in tail:
+            print(f"      | {_l}")
+    print("    Neden: ortak interactsh sunucularına erişilemedi (egress/DNS engeli veya sunucu down).")
+    print("    Çözüm: (1) ağ erişimini açın, ya da (2) config'de")
+    print("           oast.interactsh.server + .token alanlarını KENDİ sunucunuzla doldurun.")
+    print("    Etki:  SSRF/XXE/blind enjeksiyon bulguları DOĞRULANMADAN raporlanır.")
+    return False
 
 
 # ---------------------------------------------------------------------------

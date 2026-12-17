@@ -217,7 +217,11 @@
     "interactsh": {
       "enabled": true,
       "server": "https://oast.me",
-      "token": ""
+      "token": "",
+      "_fallback_comment": "Kendi sunucun (server+token) yoksa ortak havuz denenir: önce rastgele, ulaşılamazsa sıradaki (toplam max_attempts, her biri register_timeout sn). fallback_servers boşsa yerleşik liste (oast.pro/live/site/online/fun/me).",
+      "fallback_servers": [],
+      "max_attempts": 3,
+      "register_timeout": 15
     },
     "wait_seconds": 90
   },
@@ -557,13 +561,6 @@
     "http2": true,
     "tech_detect": true,
     "tls_probe": true
-  },
-  "interactsh": {
-    "enabled": true,
-    "server": "https://oast.me",
-    "token": "",
-    "poll_interval": 5,
-    "timeout": 120
   },
   "proxy": {
     "enabled": true,
