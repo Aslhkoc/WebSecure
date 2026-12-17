@@ -7,7 +7,12 @@ Modlar:
     PATH'e değil, base._resolve_binary() mantığına dayanır.
   * ``--lint`` statik kapılar (geliştirici; GitHub CI'da da koşar): ruff (F, E9, B,
     C901≤50) + pyflakes + vulture (kök vulture_whitelist.py ile) + mypy (çekirdek
-    modüller). Hepsi 0 bulgu vermeli; biri bile kırmızıysa çıkış kodu 1.
+    modüller) + silent-swallow cırcırı. Hepsi 0 bulgu vermeli; biri bile kırmızıysa
+    çıkış kodu 1. silent-swallow cırcırı (Madde 8 — kod sağlığı): tüm ağaçtaki
+    ``try/except: pass`` + ``try/except: continue`` (ruff S110+S112) sayısı bir
+    taban değerin (SILENT_SWALLOW_BASELINE) ÜSTÜNE çıkamaz — yeni sessiz yutma
+    eklenemez ("sessiz failure imkansız" tasarımının regresyon kilidi). Mevcut
+    yutmayı azaltınca tabanı düşür.
   * ``--gate`` regresyon kilidi: statik kapılar + pytest + benchmark (FP=0/FN=0).
     tests/ yalnız yereldir (herkese açık depoda yok) → yoksa o kapılar ATLANIR.
   * ``--install-hook`` ``.git/hooks/pre-push``'a ``--gate`` kilidini kurar:
@@ -174,10 +179,59 @@ def _run_gate(gate: Gate) -> Optional[bool]:
     return False
 
 
+# Madde 8 (kod sağlığı) — sessiz-yutma cırcırı. Tüm `websecure` ağacındaki
+# `try/except: pass` (S110) + `try/except: continue` (S112) toplamı bu değeri
+# AŞAMAZ. Yeni sessiz yutma eklemek yerine `logger.debug(..., exc_info=True)` /
+# anlamlı işlem ekleyin. Mevcut yutmayı gerçekten azaltınca bu tabanı DÜŞÜRÜN
+# (asla yükseltmeyin — tek yön cırcırı).
+SILENT_SWALLOW_BASELINE = 168
+
+
+def count_silent_swallows() -> Optional[int]:
+    """`websecure` genelinde S110+S112 (sessiz yutma) sayısı; ruff yoksa None."""
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "ruff", "check", "websecure",
+             "--select", "S110,S112", "--output-format", "concise",
+             "--no-cache", "-q"],
+            cwd=_REPO_ROOT, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=300,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode not in (0, 1):  # ruff: 0=temiz, 1=ihlal bulundu (ikisi de beklenir)
+        return None
+    return sum(1 for ln in proc.stdout.splitlines()
+               if " S110 " in ln or " S112 " in ln)
+
+
+def run_silent_swallow_ratchet() -> Optional[bool]:
+    """Sessiz-yutma cırcırı: sayı tabanı aşarsa kırmızı. ruff yoksa atlanır."""
+    n = count_silent_swallows()
+    if n is None:
+        log.warning("[SKIP] silent-swallow -> ruff yok/sayılamadı")
+        return None
+    if n <= SILENT_SWALLOW_BASELINE:
+        extra = "" if n == SILENT_SWALLOW_BASELINE else f" (taban {SILENT_SWALLOW_BASELINE}'e düşürülebilir)"
+        log.info(f"[OK] {'silent-swallow':10s} -> {n} <= {SILENT_SWALLOW_BASELINE}{extra}")
+        return True
+    log.error(
+        f"[FAIL] silent-swallow -> {n} > {SILENT_SWALLOW_BASELINE}: "
+        f"+{n - SILENT_SWALLOW_BASELINE} yeni try/except:pass|continue. "
+        f"logger.debug(..., exc_info=True) ya da anlamlı işlem ekleyin."
+    )
+    return False
+
+
+_EXTRA_CHECKS = (("silent-swallow", run_silent_swallow_ratchet),)
+
+
 def _run_gates(title: str, gates: Sequence[Gate]) -> bool:
     print(f"\n=== WebSecure {title} ===\n", flush=True)
     # Kapılar kısa devre YAPMAZ: tek koşuda tüm kırmızılar görünsün.
     results: Dict[str, Optional[bool]] = {gate.label: _run_gate(gate) for gate in gates}
+    for label, check in _EXTRA_CHECKS:
+        results[label] = check()
     return _print_summary(results)
 
 
