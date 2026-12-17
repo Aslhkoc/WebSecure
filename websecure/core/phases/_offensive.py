@@ -1202,6 +1202,36 @@ def _runner_crlf_injection(ctx) -> None:
         _report_phase_error("crlf_injection", "phases._runner_crlf_injection", e)
 
 
+def _runner_server_injection(ctx) -> None:
+    """XSLT / LDAP / EL / Insecure Deserialization / PHP Type Juggling (Madde 6).
+
+    Hedefler sqli/lfi ile aynı parametreli uç seçimi + keşfedilen formlar
+    (giriş formları type juggling'e, serileştirilmiş gizli alanlar
+    deserialization'a). İç bütçe faz watchdog'undan önce biter.
+    """
+    mod = _opt_import("websecure.scanners.server_injection")
+    if not mod:
+        add_result("meta", {"stage": "server_injection", "status": "skipped:module-not-found"})
+        return
+    url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
+    if not url:
+        add_result("meta", {"stage": "server_injection", "status": "skipped:no-url"})
+        return
+    cfg = getattr(ctx, "config", {}) or {}
+    endpoints = [url] + [u for u in _param_targets(ctx) if u != url]
+    try:
+        mod.run(url, session=getattr(ctx, "session", None),
+                results=_ensure_results_bucket(ctx),
+                debug=bool(getattr(ctx, "debug", False)),
+                endpoints=endpoints,
+                forms=_ctx_forms(getattr(ctx, "results", {}) or {}),
+                timeout=float(_get(cfg, "timeouts.server_injection", 10.0)),
+                budget_seconds=float(_get(cfg, "offensive.server_injection.budget_seconds", 200.0)))
+    except Exception as e:
+        _logger.warning(f"[phases] server_injection runner error: {e}")
+        _report_phase_error("server_injection", "phases._runner_server_injection", e)
+
+
 def _known_waf_state(ctx) -> Dict[str, Any]:
     """Bu hedef için TEK DOĞRULUK KAYNAĞI WAF verdiği.
 

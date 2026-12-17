@@ -94,6 +94,7 @@ from websecure.core.phases._offensive import (
     _runner_scanners_ssrf_xxe,
     _runner_scanners_tls,
     _runner_scanners_ws_fuzz,
+    _runner_server_injection,
     _runner_session_scanner,
     _runner_sqli,
     _runner_sqlmap,
@@ -382,6 +383,13 @@ def _offensive_phases(ctx) -> List[Phase]:
             enabled=_flag("crlf_injection", default=True),
             runner=lambda c: _safe(c, lambda: _runner_crlf_injection(c), "crlf_injection"),
             tags=["active", "injection", "header", "a03"],
+        ),
+        Phase(
+            id="server_injection",
+            title="XSLT / LDAP / EL / Deserialization / Type Juggling",
+            enabled=_flag("server_injection", default=True),
+            runner=lambda c: _safe(c, lambda: _runner_server_injection(c), "server_injection"),
+            tags=["active", "injection", "deserialization", "auth", "a03", "a08"],
         ),
         # ── Faz 20 — eski offensive katmanında vardı, plan'a eklendi ────────
         Phase(

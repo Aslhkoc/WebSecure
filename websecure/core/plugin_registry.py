@@ -88,6 +88,7 @@ class PluginRegistry:
             ("websecure.scanners.js_analyzer",      "JSAnalyzer",           "offensive"),
             ("websecure.scanners.prototype_pollution", None,                 "offensive"),
             ("websecure.scanners.crlf_injection",   None,                   "offensive"),
+            ("websecure.scanners.server_injection", "ServerInjectionScanner", "offensive"),
             ("websecure.scanners.race_condition",    None,                   "offensive"),
             ("websecure.scanners.clickjacking",     "ClickjackingScanner",  "offensive"),
             ("websecure.scanners.param_pollution",  "ParamPollutionScanner","offensive"),

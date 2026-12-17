@@ -51,6 +51,7 @@ _MODULE_FLAGS: Dict[str, Tuple[str, ...]] = {
     "ssti": ("ssti",),
     "csrf": ("csrf",),
     "crlf_injection": ("crlf_injection",),
+    "server_injection": ("server_injection",),
     "open_redirect": ("open_redirect",),
     "idor": ("idor",),
     "race_condition": ("race_condition", "races"),
@@ -113,6 +114,7 @@ _OWASP_TOP10_MODULES = [
     "tls",           # A02 - Cryptographic Failures
     "jwt_attacks",   # A07 - Authentication Failures
     "csrf",          # A01 - Broken Access Control
+    "server_injection",  # A03 XSLT/LDAP/EL + A08 Deserialization + A07 type juggling
 ]
 
 
@@ -526,12 +528,13 @@ class ComplianceProfile(ScanProfile):
     OWASP_MAP = {
         "A01:2021 - Broken Access Control":      ["idor", "csrf", "mass_assignment"],
         "A02:2021 - Cryptographic Failures":     ["tls", "headers"],
-        "A03:2021 - Injection":                  ["sqli", "nosqli", "cmdi", "ssti", "xxe"],
+        "A03:2021 - Injection":                  ["sqli", "nosqli", "cmdi", "ssti", "xxe",
+                                                  "server_injection"],
         "A04:2021 - Insecure Design":            ["auth_scanners"],
         "A05:2021 - Security Misconfiguration":  ["cors", "headers", "xxe"],
         "A06:2021 - Vulnerable Components":      ["owasp"],
         "A07:2021 - Auth Failures":              ["auth_scanners", "jwt_attacks"],
-        "A08:2021 - Software/Data Integrity":    ["file_upload"],
+        "A08:2021 - Software/Data Integrity":    ["file_upload", "server_injection"],
         "A09:2021 - Logging Failures":           ["headers"],
         "A10:2021 - SSRF":                       ["ssrf"],
     }

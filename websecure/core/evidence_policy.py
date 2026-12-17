@@ -137,6 +137,42 @@ RULES: Tuple[EvidenceRule, ...] = (
         hint_re=_rx(r"redirect", r"yönlendir"),
         summary="Location/Refresh başlığı ya da JS/meta yönlendirme",
     ),
+    # Madde 6 — server_injection tarayıcısının sınıfları.
+    EvidenceRule(
+        "xslt", _rx(r"\bxslt\b"),
+        proof_re=_rx(r"Apache Software Foundation", r"libxslt", r"SAXON", r"Transformiix",
+                     r"Xalan", r"\b71923\b"),
+        hint_re=_rx(r"XSLTProcessor", r"javax\.xml\.transform", r"System\.Xml\.Xsl", r"XTSE\d{4}"),
+        summary="İşlemci vendor adı / XPath aritmetik sonucu (high); XSLT hata imzası (medium)",
+    ),
+    EvidenceRule(
+        "ldap", _rx(r"\bldap\b"),
+        proof_re=_rx(r"javax\.naming", r"com\.sun\.jndi\.ldap", r"LDAPException",
+                     r"Bad search filter", r"ldap_\w+\(\)", r"Invalid DN syntax", r"LdapErr: DSID"),
+        summary="Dizin istemcisi filtre hatası (tabanda yok)",
+    ),
+    EvidenceRule(
+        "el", _rx(r"expression language"),
+        proof_re=_rx(r"\b71923\b", r"java\.lang\.String"),
+        hint_re=_rx(r"javax\.el\.", r"jakarta\.el\.", r"SpelEvaluationException",
+                    r"org\.springframework\.expression", r"ognl\."),
+        summary="Java'ya özgü değerlendirme sonucu (high); EL/SpEL/OGNL hata imzası (medium)",
+    ),
+    EvidenceRule(
+        "deserialization", _rx(r"deserializ"),
+        proof_re=_rx(r"StreamCorruptedException", r"InvalidClassException", r"ClassNotFoundException",
+                     r"invalid stream header", r"unserialize\(\)", r"__PHP_Incomplete_Class",
+                     r"UnpicklingError", r"marshal data", r"SerializationException",
+                     r"not a valid binary format", *_OOB),
+        oob_only=True,
+        summary="Bozulmuş nesneye format-özgü deserializer hatası / OOB",
+    ),
+    EvidenceRule(
+        "type_juggling", _rx(r"type juggling"),
+        proof_re=_rx(r"auth bypass confirmed"),
+        hint_re=_rx(r"strcmp\(\)", r"array given"),
+        summary="Kontrollü giriş atlaması (high); strcmp dizi uyarısı (medium)",
+    ),
 )
 
 _CONF_ALIASES = {

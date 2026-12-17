@@ -87,6 +87,7 @@ _PHASE_TIMEOUTS: Dict[str, int] = {
     "session_scanner":     90,
     "cors":                90,
     "crlf_injection":      90,
+    "server_injection":   240,   # iç bütçe 200s (offensive.server_injection.budget_seconds)
     "open_redirect":       90,
     "subdomain_takeover":  90,
     "active_verification": 240,
@@ -230,6 +231,7 @@ _PHASE_PRIORITY: Dict[str, int] = {
     "xss": 85, "sqli": 86, "nosqli": 85, "jwt": 84, "idor": 84, "auth_matrix": 84,
     "mass_assignment": 82, "open_redirect": 80,
     "crlf_injection": 80, "prototype_pollution": 80, "cors": 78,
+    "server_injection": 86,
     "scanners.graphql": 78, "scanners.graphql_attacks": 78,
     "races": 76, "race_condition": 76, "dom_xss": 75,
     # Görünür enjeksiyon kullanıcı tarafından bilerek istendi → Stage-2'de erken
