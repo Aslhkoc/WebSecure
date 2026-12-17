@@ -142,11 +142,44 @@ _OAST_STRONG_PROTOCOLS = frozenset({"http", "https", "smtp", "ldap", "smb", "ftp
 _MAIL_HDR_RX = re.compile(r"ws-mailhdr(?:-([a-z0-9]+))?@", re.I)
 
 
+def _registered_finding(event: dict, proto_l: str, remote: str, uniq: str) -> Optional[dict]:
+    """Etkileşim, bir tarayıcının kaydettiği jetona aitse bulguyu o kaydın adıyla
+    (tür / uç / parametre / yük) üret; değilse None (genel OOB bulgusu)."""
+    try:
+        from websecure.core.oast import match_oast_token, registered_oob_tokens
+        reg = registered_oob_tokens()
+        tok = match_oast_token(event, reg.keys()) if reg else None
+    except Exception as exc:  # noqa: BLE001 — kayıt okunamazsa genel bulguya düş
+        _logger.debug(f"[OAST] jeton kaydı okunamadı: {exc!r}")
+        return None
+    if not tok:
+        return None
+    meta = reg[tok]
+    strong = proto_l in _OAST_STRONG_PROTOCOLS
+    sev = meta.get("severity_strong", "Critical") if strong else meta.get("severity_dns", "High")
+    return {
+        "type": str(meta.get("type") or "OAST/OOB Interaction"),
+        "severity": sev, "confidence": "high", "verified": True,
+        "url": meta.get("url", ""), "param": meta.get("param", ""),
+        "payload": meta.get("payload", ""),
+        "location": uniq,
+        "message": (f"{meta.get('type')}: '{meta.get('param', '?')}' ile gönderilen yük hedefin "
+                    f"dışarıya {proto_l.upper()} isteği yapmasına yol açtı (kaynak: {remote}, "
+                    f"jeton {tok})."),
+        "evidence": {"interactsh_event": event, "token": tok},
+        "source": "interactsh",
+        "tags": ["oast", "oob", proto_l] + list(meta.get("tags") or []),
+    }
+
+
 def _oast_finding(event: dict) -> dict:
     proto_l = str(event.get("protocol") or event.get("type") or "dns").lower()
     proto = proto_l.upper()
     remote = event.get("remote-address") or event.get("remote_address") or "?"
     uniq = event.get("full-id") or event.get("unique-id") or ""
+    named = _registered_finding(event, proto_l, str(remote), str(uniq))
+    if named is not None:
+        return named
     strong = proto_l in _OAST_STRONG_PROTOCOLS
     mail_hdr = _MAIL_HDR_RX.search(str(event.get("raw-request") or event.get("raw") or ""))
     if proto_l == "smtp" and mail_hdr:
@@ -208,14 +241,36 @@ def run_oast_verification(ctx) -> None:
 
     events = read_interactsh_events(out)
     seen: set = set()
+    # Kayıtlı (adlandırılmış) bulgular aynı enjeksiyon noktası için TEK bulgu: Log4Shell
+    # başlığı her uca gönderildiğinden aynı açık (User-Agent loglanıyor) uç başına ayrı
+    # bulgu olurdu → diğer uçlar kanıta eklenir.
+    named: Dict[tuple, dict] = {}
     for ev in events:
         key = (ev.get("unique-id") or ev.get("full-id"), ev.get("protocol"), ev.get("timestamp"))
         if key in seen:
             continue
         seen.add(key)
-        add_result("oast", _oast_finding(ev))
+        finding = _oast_finding(ev)
+        if "token" not in (finding.get("evidence") or {}):
+            add_result("oast", finding)
+            continue
+        nkey = (finding["type"], finding.get("param"))
+        prev = named.get(nkey)
+        if prev is None:
+            named[nkey] = finding
+            continue
+        also = prev["evidence"].setdefault("also_urls", [])
+        if finding.get("url") and finding["url"] != prev.get("url") and finding["url"] not in also:
+            also.append(finding["url"])
+        if prev["severity"] != "Critical" and finding["severity"] == "Critical":
+            prev.update(severity="Critical", message=finding["message"])
+    for finding in named.values():
+        add_result("oast", finding)
 
     add_result("meta", {"stage": "oast", "status": "ok", "callbacks_received": len(seen)})
+    # Jeton kaydı bu taramanındı; sonraki hedefin taramasına taşınmasın (bellek + yanlış ad).
+    from websecure.core.oast import clear_oob_registry
+    clear_oob_registry()
     _logger.info(f"[OAST] Tamamlandı. Toplam {len(seen)} geri çağrı.")
 
 

@@ -1,9 +1,7 @@
 from __future__ import annotations
 from websecure.core.reporting import add_result
 import logging
-import random
 import re
-import time
 from typing import Dict, Any, Optional, List, Tuple
 from urllib.parse import urlparse
 import json as _json
@@ -74,26 +72,6 @@ def _looks_directory_listing(text: str) -> bool:
 def _has_session_cookie(set_cookie_header: str) -> bool:
     sc = (set_cookie_header or "")
     return ("session" in sc.lower()) or ("sid=" in sc.lower()) or ("jwt" in sc.lower())
-
-def _cacheable_headers(h: Dict[str, str]) -> Tuple[bool, List[str]]:
-    hints: List[str] = []
-    cc = (h.get("Cache-Control") or "").lower()
-    pragma = (h.get("Pragma") or "").lower()
-    age = h.get("Age")
-    vary = (h.get("Vary") or "").lower()
-    if "public" in cc or "s-maxage" in cc or "max-age" in cc:
-        hints.append("cacheable-cc")
-    if age and age.isdigit() and int(age) > 0:
-        hints.append("age>0")
-    if "host" not in vary and vary != "":
-        # Vary mevcut ama Host yok (çoğu cache Host'a göre bölümlemez; ipucu)
-        hints.append("vary-miss-host")
-    if not cc and pragma != "no-cache":
-        hints.append("no-cc")
-    return (len(hints) > 0), hints
-
-def _reflects(text: str, needle: str) -> bool:
-    return needle.lower() in (text or "").lower()
 
 # ----------------- A01: Broken Access Control -----------------
 def check_broken_access_control(url: str, results: Dict, session, debug: bool = False,
@@ -317,93 +295,6 @@ def check_authentication(url: str, results: Dict, session, debug: bool = False):
     _summary(results, bucket, vulns)
 
 
-# ----------------- Cache Poisoning / Host Header Injection -----------------
-def check_cache_poisoning_and_host_header(url: str, results: Dict[str, Any], session, debug: bool = False):
-    """
-    Host/Forwarded başlık manipulasyonu ile yansımaları ve cache davranışını incele.
-    - Güvenli yöntem: request tarafında Cache-Control: no-cache + benzersiz query kullanılır.
-    - HEAD->GET fallback ile hafif içerik alımı.
-    """
-    bucket = "a05_cache_poisoning"
-    items = _ensure_bucket(results, bucket)
-    vulns = 0
-
-    pr = urlparse(url)
-    bust = str(int(time.time())) + "-" + str(random.randint(1000, 9999))
-    target = url if pr.query else f"{url}?cb={bust}"
-
-    evil = "evil.example"
-    req_base_headers = {
-        "Cache-Control": "no-cache",
-        "Pragma": "no-cache",
-        "User-Agent": "WebSecure/OWASP 1.1"
-    }
-
-    variants = [
-        ("host-equal-evil", {"Host": evil}, {}),
-        ("x-forwarded-host", {"X-Forwarded-Host": evil}, {}),
-        ("x-original-host", {"X-Original-Host": evil}, {}),
-        ("forwarded", {"Forwarded": f"host={evil};proto=http"}, {}),
-        ("xf-proto-http", {"X-Forwarded-Proto": "http"}, {}),
-        ("xf-port-81", {"X-Forwarded-Port": "81"}, {}),
-    ]
-
-    # Baseline
-    r0 = _try_get(session, target, allow_redirects=False, timeout=7, headers=req_base_headers)
-    if r0 is None:
-        if debug:
-            items.append({"issue": "baseline hata", "severity": "Yok"})
-        _summary(results, bucket, vulns)
-        return
-
-    base_cacheable, _ = _cacheable_headers(r0.headers or {})
-
-    for name, hdrs, _ in variants:
-        hdrs_all = {**req_base_headers, **hdrs}
-        r = _try_get(session, target, allow_redirects=False, timeout=7, headers=hdrs_all)
-        if r is None:
-            if debug:
-                items.append({"issue": "istek hatası", "variant": name, "severity": "Yok"})
-            continue
-
-        cacheable, hints = _cacheable_headers(r.headers or {})
-        ref_in_loc = _reflects(r.headers.get("Location", "") or "", evil)
-        body_txt = getattr(r, "text", "") or ""
-        ref_in_body = _reflects(body_txt[:1200], evil)
-
-        sev = None
-        reason = None
-        if r.status_code in (301, 302, 303, 307, 308) and ref_in_loc:
-            sev = "High"; reason = "Host injection yansıması Location içinde."
-        elif (ref_in_body and r.status_code == 200):
-            sev = "Medium"; reason = "Host yansıması içerikte."
-        elif cacheable and not base_cacheable:
-            sev = "Low"; reason = "Cache davranışı değişti (vary/no-cc)."
-        elif cacheable and ref_in_loc:
-            sev = "High"; reason = "Cache’e uygun yanıt + Location yansıması (yüksek risk)."
-
-        if sev:
-            items.append({
-                "issue": "Host header/cache poisoning",
-                "variant": name,
-                "status": r.status_code,
-                "severity": sev,
-                "reason": reason,
-                "hints": hints,
-                "headers": {k: (r.headers.get(k) or "") for k in ("Cache-Control","Vary","Age","Location","Via","X-Cache")}
-            })
-            vulns += 1
-        elif debug:
-            items.append({
-                "issue": "Host header denemesi",
-                "variant": name,
-                "status": r.status_code,
-                "severity": "Yok",
-                "hints": hints
-            })
-
-    _summary(results, bucket, vulns)
-
 # ----------------- Backup Dosya Taraması -----------------
 BACKUP_GLOBS = [
     # VCS ve gizli dizinler
@@ -595,11 +486,9 @@ def run(url: str = "", session=None, config: Dict[str, Any] | None = None, debug
     check_broken_access_control(url, results, session, debug=debug)
     check_sensitive_data_exposure(url, results, session, debug=debug)
     check_authentication(url, results, session, debug=debug)
-    # Cache ve backup kontrolleri
-    check_cache_poisoning_and_host_header(url, results, session, debug=debug)
+    # Backup kontrolleri (host/önbellek zehirleme → bağımsız ``web_cache`` fazı)
     check_backup_files(url, results, session, debug=debug)
     # Genişletilmiş kontroller (auto-append faz)
-    host_header_cache_poison(url, session, results, debug=debug)
     backup_hunt(url, session, results, debug=debug)
     # Insecure deserialization (A08:2021) → bağımsız ``server_injection`` fazı
     # (format-özgü bozulmuş nesne + tabanda olmayan deserializer hatası).
@@ -864,11 +753,9 @@ def run_owasp_and_nuclei(
     check_broken_access_control(url, results, session, debug=debug, endpoints=endpoints)
     check_sensitive_data_exposure(url, results, session, debug=debug)
     check_authentication(url, results, session, debug=debug)
-    check_cache_poisoning_and_host_header(url, results, session, debug=debug)
     check_backup_files(url, results, session, debug=debug)
     check_verbose_errors(url, results, session, debug=debug, endpoints=endpoints)
     # Genişletilmiş kontroller
-    host_header_cache_poison(url, session, results, debug=debug)
     backup_hunt(url, session, results, debug=debug)
 
     # OWASP sonrası nuclei — yalnız dedike nuclei fazı koşmuyorsa.
@@ -894,76 +781,6 @@ def _hx_safe_req(session, method: str, url: str, *, timeout: int = 7, allow_redi
                 self.url = url
                 self.error = str(err)
         return _Dummy(url, _e)
-
-def host_header_cache_poison(
-    url: str,
-    session,
-    results: Dict[str, Any],
-    *,
-    evil_host: str = "evil.example",
-    debug: bool = False
-) -> Dict[str, Any]:
-    pr = urlparse(url)
-    bust = str(int(time.time())) + "-" + str(random.randint(1000, 9999))
-    target = url if pr.query else (url + ("&" if "?" in url else "?") + f"cb={bust}")
-    base_headers = {"Cache-Control": "no-cache", "Pragma": "no-cache", "User-Agent": "OWASP-Ext 1.0"}
-    variants = [
-        ("Host", {"Host": evil_host}),
-        ("X-Forwarded-Host", {"X-Forwarded-Host": evil_host}),
-        ("X-Original-Host", {"X-Original-Host": evil_host}),
-        ("Forwarded", {"Forwarded": f"host={evil_host};proto=http"}),
-        ("X-Forwarded-Proto", {"X-Forwarded-Proto": "http"}),
-        ("X-Forwarded-Port", {"X-Forwarded-Port": "81"}),
-    ]
-    out: List[Dict[str, Any]] = []
-
-    r0 = _hx_safe_req(session, "HEAD", target, allow_redirects=False, headers=base_headers)
-
-    def _cacheable(h: Dict[str, str]) -> Tuple[bool, List[str]]:
-        hints: List[str] = []
-        cc = (h.get("Cache-Control") or "").lower()
-        vary = (h.get("Vary") or "").lower()
-        age = h.get("Age")
-        if "max-age" in cc or "s-maxage" in cc or "public" in cc:
-            hints.append("cacheable-cc")
-        if age and str(age).isdigit() and int(age) > 0:
-            hints.append("age>0")
-        if vary and "host" not in vary:
-            hints.append("vary-miss-host")
-        return bool(hints), hints
-
-    base_cacheable, _ = _cacheable(getattr(r0, "headers", {}) or {})
-
-    for name, hdr in variants:
-        r = _hx_safe_req(session, "HEAD", target, allow_redirects=False, headers={**base_headers, **hdr})
-        cacheable, hints = _cacheable(r.headers or {})
-        ref_loc = evil_host in ((r.headers.get("Location") or "") + (r.headers.get("Content-Location") or ""))
-        body = getattr(r, "text", "") or ""
-        ref_body = evil_host in body[:1000].lower()
-
-        sev = None
-        why = None
-        if r.status_code in (301, 302, 303, 307, 308) and ref_loc:
-            sev, why = "High", "Location yansıması"
-        elif ref_body and r.status_code == 200:
-            sev, why = "Medium", "Body yansıması"
-        elif cacheable and not base_cacheable:
-            sev, why = "Low", "Cache davranışı değişti"
-
-        if sev:
-            out.append({
-                "variant": name,
-                "status": r.status_code,
-                "severity": sev,
-                "reason": why,
-                "headers": {k: (r.headers.get(k) or "") for k in ("Cache-Control", "Vary", "Age", "Location", "Via", "X-Cache")}
-            })
-        elif debug:
-            out.append({"variant": name, "status": r.status_code, "severity": "Yok", "hints": hints})
-
-    results.setdefault("a05_cache_poisoning_ext", out)
-    return {"host_cache": out}
-
 
 def backup_hunt(url: str, session, results: Dict[str, Any], debug: bool = False) -> Dict[str, Any]:
     base = url.rstrip("/")

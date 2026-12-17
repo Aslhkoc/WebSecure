@@ -184,7 +184,7 @@ def _run_gate(gate: Gate) -> Optional[bool]:
 # AŞAMAZ. Yeni sessiz yutma eklemek yerine `logger.debug(..., exc_info=True)` /
 # anlamlı işlem ekleyin. Mevcut yutmayı gerçekten azaltınca bu tabanı DÜŞÜRÜN
 # (asla yükseltmeyin — tek yön cırcırı).
-SILENT_SWALLOW_BASELINE = 159
+SILENT_SWALLOW_BASELINE = 151
 
 
 def count_silent_swallows() -> Optional[int]:

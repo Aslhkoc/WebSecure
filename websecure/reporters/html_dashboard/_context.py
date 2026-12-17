@@ -35,7 +35,7 @@ _FINDING_BUCKETS: tuple = (
     "open_redirect", "ssl", "tls_summary",
     "a01_broken_access_control", "a02_crypto_failures", "a03_injection",
     "a04_insecure_design", "a05_backup_scan", "a05_backup_scan_ext",
-    "a05_cache_poisoning", "a05_cache_poisoning_ext", "a06_vulnerable_components",
+    "a06_vulnerable_components",
     "a07_authentication", "a08_integrity_failures", "a09_logging_failures",
     "a10_ssrf",
 )

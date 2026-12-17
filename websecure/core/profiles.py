@@ -52,6 +52,7 @@ _MODULE_FLAGS: Dict[str, Tuple[str, ...]] = {
     "csrf": ("csrf",),
     "crlf_injection": ("crlf_injection",),
     "server_injection": ("server_injection",),
+    "web_cache": ("web_cache",),
     "plugins": ("plugins",),
     "open_redirect": ("open_redirect",),
     "idor": ("idor",),
@@ -116,6 +117,7 @@ _OWASP_TOP10_MODULES = [
     "jwt_attacks",   # A07 - Authentication Failures
     "csrf",          # A01 - Broken Access Control
     "server_injection",  # A03 XSLT/LDAP/EL + A08 Deserialization + A07 type juggling
+    "web_cache",     # A05 - Host header / cache poisoning / cache deception
 ]
 
 
@@ -532,7 +534,7 @@ class ComplianceProfile(ScanProfile):
         "A03:2021 - Injection":                  ["sqli", "nosqli", "cmdi", "ssti", "xxe",
                                                   "server_injection"],
         "A04:2021 - Insecure Design":            ["auth_scanners"],
-        "A05:2021 - Security Misconfiguration":  ["cors", "headers", "xxe"],
+        "A05:2021 - Security Misconfiguration":  ["cors", "headers", "xxe", "web_cache"],
         "A06:2021 - Vulnerable Components":      ["owasp"],
         "A07:2021 - Auth Failures":              ["auth_scanners", "jwt_attacks"],
         "A08:2021 - Software/Data Integrity":    ["file_upload", "server_injection"],

@@ -60,7 +60,7 @@ def _sensitive_values(body: str) -> Dict[str, Set[str]]:
     return out
 
 
-def _new_sensitive(body: str, *known_bodies: str) -> Dict[str, Set[str]]:
+def new_sensitive(body: str, *known_bodies: str) -> Dict[str, Set[str]]:
     """``body``'de olup ``known_bodies``'in HİÇBİRİNDE olmayan hassas değerler.
     Sayfa iskeletindeki sabit veri (altbilgi iletişim e-postası, destek telefonu)
     her yanıtta bulunduğundan elenir — yalnız bu nesneye ÖZGÜ veri kalır."""
@@ -71,7 +71,7 @@ def _new_sensitive(body: str, *known_bodies: str) -> Dict[str, Set[str]]:
     return {n: v - seen for n, v in _sensitive_values(body).items() if v - seen}
 
 
-def _describe(new: Dict[str, Set[str]]) -> str:
+def describe_sensitive(new: Dict[str, Set[str]]) -> str:
     """Bulgu metni: türler + adet (değerlerin kendisi rapora yazılmaz)."""
     return ", ".join(f"{n}×{len(v)}" for n, v in sorted(new.items()))
 
@@ -150,7 +150,7 @@ class IDORScanner(BaseScanner):
         if not body_a or not body_b:
             return
         public = (self._fetch(url, self._anon) or "") if self._anon is not None else ""
-        owned = _new_sensitive(body_a, public, self._public_body)       # A'ya özgü
+        owned = new_sensitive(body_a, public, self._public_body)       # A'ya özgü
         leaked = {n: v & _sensitive_values(body_b).get(n, set()) for n, v in owned.items()}
         leaked = {n: v for n, v in leaked.items() if v}
         if not leaked:
@@ -159,7 +159,7 @@ class IDORScanner(BaseScanner):
             vuln_type="IDOR",
             url=url, param="", payload="", severity="High",
             evidence=(f"Session B reads data specific to session A's object "
-                      f"({_describe(leaked)}) — not present in the anonymous/public response"),
+                      f"({describe_sensitive(leaked)}) — not present in the anonymous/public response"),
             extra={"confidence": "high", "verified": True,
                    "similarity_score": round(_similarity(body_a, body_b), 3)},
         )
@@ -172,7 +172,7 @@ class IDORScanner(BaseScanner):
         body_anon = self._fetch(url, self._anon)
         if not body_auth or not body_anon:
             return
-        owned = _new_sensitive(body_auth, self._public_body)
+        owned = new_sensitive(body_auth, self._public_body)
         exposed = {n: v & _sensitive_values(body_anon).get(n, set()) for n, v in owned.items()}
         exposed = {n: v for n, v in exposed.items() if v}
         if not exposed:
@@ -180,7 +180,7 @@ class IDORScanner(BaseScanner):
         self.report_finding(
             vuln_type="Broken Access Control — Object Readable Without Authentication",
             url=url, param="", payload="", severity="High",
-            evidence=(f"Object data ({_describe(exposed)}) returned to an unauthenticated "
+            evidence=(f"Object data ({describe_sensitive(exposed)}) returned to an unauthenticated "
                       "request exactly as to the logged-in session"),
             extra={"confidence": "high", "verified": True},
         )
@@ -210,14 +210,14 @@ class IDORScanner(BaseScanner):
             # Benzerlik eşiği YOK: aynı şablonda başka kullanıcının verisi (yüksek
             # benzerlik) tam da IDOR'dur; kanıt yeni ve nesneye özgü hassas değerlerdir.
             sim = _similarity(original_body, body)
-            new = _new_sensitive(body, original_body, control, self._public_body)
+            new = new_sensitive(body, original_body, control, self._public_body)
             if not new:
                 return
             self.report_finding(
                 vuln_type="IDOR", url=test_url, param=param, payload=str(test_id),
                 severity="Medium",
                 evidence=(f"{label}: komşu kimlik {test_id} bu nesneye özgü yeni hassas veri "
-                          f"döndürdü ({_describe(new)}); orijinal ve olmayan-kimlik yanıtında yok"),
+                          f"döndürdü ({describe_sensitive(new)}); orijinal ve olmayan-kimlik yanıtında yok"),
                 extra={"confidence": "medium", "original_id": base, "tested_id": test_id,
                        "similarity_score": round(sim, 3)},
             )

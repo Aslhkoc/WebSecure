@@ -33,6 +33,41 @@ def _replace_query_param(url, key, value):
     if not rep: out.append((key, value))
     return urlunsplit((p.scheme, p.netloc, p.path, urlencode(out), p.fragment))
 
+# =========================== OOB Token Registry ===========================
+# Tarayıcı bir OOB yükü gönderirken jetonu NE için gönderdiğini (tür, uç, parametre,
+# yük) buraya yazar; finalize OAST fazı gelen etkileşimi jetonla eşleyip bulguyu
+# ADIYLA raporlar ("Log4Shell — Critical"). Kayıt yokken her geri çağrı yalnız genel
+# "OAST/OOB Interaction" olarak düşüyordu: hangi açık, hangi parametre bilinmiyordu.
+_OOB_REGISTRY: Dict[str, Dict[str, Any]] = {}
+_OOB_REGISTRY_LOCK = threading.Lock()
+_OOB_REGISTRY_MAX = 5000
+
+
+def new_oob_token(prefix: str = "ws") -> str:
+    """DNS etiketine uygun kısa jeton (küçük harf + rakam, ≤ 20)."""
+    return (prefix + uuid.uuid4().hex[:12]).lower()
+
+
+def register_oob_token(token: str, meta: Dict[str, Any]) -> None:
+    """``token`` → bulgu bilgisi (type, url, param, payload, severity_dns,
+    severity_strong). Üst sınırı aşan kayıt atlanır (bellek)."""
+    if not token:
+        return
+    with _OOB_REGISTRY_LOCK:
+        if len(_OOB_REGISTRY) < _OOB_REGISTRY_MAX:
+            _OOB_REGISTRY[str(token).lower()] = dict(meta or {})
+
+
+def registered_oob_tokens() -> Dict[str, Dict[str, Any]]:
+    with _OOB_REGISTRY_LOCK:
+        return dict(_OOB_REGISTRY)
+
+
+def clear_oob_registry() -> None:
+    with _OOB_REGISTRY_LOCK:
+        _OOB_REGISTRY.clear()
+
+
 # =========================== Token & Payload Generation ===========================
 
 def gen_token(prefix: str = "t") -> str:

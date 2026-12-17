@@ -496,69 +496,102 @@ class JSAnalyzer:
 
         return findings
 
+    # node_modules yolu (geliştirme paketi / kaynak haritası "sources") ve güçlü iç-paket
+    # işaretli import'lar. Jenerik son-ekler (-lib/-utils/-sdk) public paketlerle
+    # (aws-sdk, date-utils) çakışıp sahte bulgu üretiyordu → yalnız güçlü işaretler.
+    _NODE_MODULES_RX = re.compile(r"node_modules/((?:@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*)", re.I)
+    _INTERNAL_IMPORT_RX = re.compile(
+        r"""(?:require|from)\s*\(?\s*['"]((?:@[a-z0-9_-]+/[a-z0-9_.-]+)|"""
+        r"""(?:[a-z][a-z0-9_-]*-(?:internal|private|corp|company)))['"]""", re.I)
+    _SOURCEMAP_RX = re.compile(r"//[#@]\s*sourceMappingURL=([^\s'\"]+)")
+    _NPM_NAME_RX = re.compile(r"^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
+    DEPCONF_MAX_PACKAGES = 20
+    DEPCONF_MAX_JS = 8
+
+    def _bundle_package_names(self, js_url: str, content: str) -> Set[str]:
+        """Paket adları: bundle'daki node_modules yolları + iç-paket import'ları +
+        (erişilebilirse) kaynak haritasının ``sources`` listesi."""
+        names = {m.group(1) for m in self._NODE_MODULES_RX.finditer(content)}
+        names |= {m.group(1) for m in self._INTERNAL_IMPORT_RX.finditer(content)}
+        sm = self._SOURCEMAP_RX.search(content[-4000:])
+        if sm and not sm.group(1).startswith("data:"):
+            map_url = urljoin(js_url, sm.group(1))
+            if urlparse(map_url).netloc == urlparse(js_url).netloc:
+                try:
+                    data = self.session.get(map_url, timeout=8).json()
+                    for src in (data.get("sources") or [])[:5000] if isinstance(data, dict) else []:
+                        m = self._NODE_MODULES_RX.search(str(src))
+                        if m:
+                            names.add(m.group(1))
+                except Exception as exc:  # noqa: BLE001 — harita yok/bozuk
+                    logger.debug(f"[JSAnalyzer] kaynak haritası okunamadı {map_url}: {exc!r}")
+        return {n.lower() for n in names if self._NPM_NAME_RX.match(n.lower())
+                and not n.startswith((".", "_"))}
+
+    def _npm_status(self, name: str) -> Optional[int]:
+        try:
+            return int(self.session.get(f"https://registry.npmjs.org/{name.replace('/', '%2f')}",
+                                        timeout=8).status_code)
+        except Exception as exc:  # noqa: BLE001 — registry erişilemezse karar yok
+            logger.debug(f"[JSAnalyzer] npm sorgusu başarısız {name}: {exc!r}")
+            return None
+
+    def _npm_scope_public(self, scope: str) -> Optional[bool]:
+        """Kapsamda (``@org``) public paket var mı → kapsam bir npm kuruluşuna ait."""
+        try:
+            r = self.session.get("https://registry.npmjs.org/-/v1/search",
+                                 params={"text": f"scope:{scope.lstrip('@')}", "size": 1}, timeout=8)
+            return int((r.json() or {}).get("total", 0)) > 0 if r.status_code == 200 else None
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(f"[JSAnalyzer] npm kapsam sorgusu başarısız {scope}: {exc!r}")
+            return None
+
     def _check_dependency_confusion(self, url: str) -> List[Dict[str, Any]]:
-        """
-        Dependency confusion — JS bundle'da iç paket adlarını tespit et, npm'de public mi kontrol et.
-        """
-        import re as _re
+        """Dependency confusion: bundle'dan sızan paket adı public npm'de YOKSA (404)
+        derleme ortamı public kayda düşerse saldırganın aynı adla yayınladığı paket
+        kurulabilir (geliştirici/CI makinesinde kod çalıştırma).
+
+        Eski sürüm kapsamlı (@org/x) paketlerde ad karşılaştırması hiç tutmuyordu ve
+        her kapsamlı 404'ü "ele geçirilebilir" sayıyordu; oysa @org kapsamına yalnız
+        o npm kuruluşu yayın yapabilir. Kapsam public pakete sahipse (kuruluş var)
+        rapor edilmez; public paketler (200) hiç rapor edilmez."""
         findings: List[Dict[str, Any]] = []
-
-        # Internal package naming patterns (e.g., @company/package, internal-utils)
-        # FP FIX: jenerik son-ekler (-lib/-utils/-sdk/-core/-common/-shared) MEŞRU
-        # public paketlerle eşleşiyordu (aws-sdk, date-utils …) → public npm'de var →
-        # sahte High "Dependency Confusion". Yalnız güçlü iç-paket işaretleri tutuldu
-        # (@scope/ + -internal/-private/-corp/-company).
-        # `\(?\s*`: `require('x')` CommonJS biçimi parantezli gelir; eski regex
-        # `require` sonrası doğrudan tırnak beklediğinden `(` yüzünden CommonJS
-        # import'larını HİÇ yakalamıyordu (yalnız ES `from 'x'`) — yarı-ölü kontrol (md10).
-        internal_pkg_re = _re.compile(
-            r"""(?:require|from)\s*\(?\s*['"]((?:@[a-z0-9_-]+/[a-z0-9_-]+)|(?:[a-z][a-z0-9_-]*-(?:internal|private|corp|company)))['"]""",
-            _re.IGNORECASE,
-        )
-
-        js_urls = list(self._visited_js)[:5]
-        for js_url in js_urls:
+        origin: Dict[str, str] = {}
+        for js_url in list(self._visited_js)[: self.DEPCONF_MAX_JS]:
             try:
-                resp = self.session.get(js_url, timeout=8)
-                content = resp.text or ""
+                content = self.session.get(js_url, timeout=8).text or ""
             except Exception:
                 continue
-
-            for m in internal_pkg_re.finditer(content):
-                pkg_name = m.group(1)
-                # Check if package exists on public npm registry
-                npm_url = f"https://registry.npmjs.org/{pkg_name}"
-                try:
-                    npm_resp = self.session.get(npm_url, timeout=6)
-                    if npm_resp.status_code == 200:
-                        npm_data = npm_resp.json()
-                        # If it exists publicly but seems like an internal name → possible confusion
-                        if npm_data.get("name") == pkg_name.split("/")[-1]:
-                            findings.append({
-                                "type": "Dependency Confusion Risk",
-                                "severity": "High",
-                                "url": js_url,
-                                "evidence": f"Package {pkg_name!r} found in bundle AND exists on public npm registry",
-                                "description": (
-                                    f"Package '{pkg_name}' appears internal but exists on public npm. "
-                                    "If internal registry is not configured, npm may resolve the public version."
-                                ),
-                            })
-                    elif npm_resp.status_code == 404:
-                        # Package doesn't exist publicly yet — attacker could register it
-                        findings.append({
-                            "type": "Dependency Confusion — Package Not on npm (Squattable)",
-                            "severity": "Medium",
-                            "url": js_url,
-                            "evidence": f"Internal package {pkg_name!r} not found on public npm (404) — registerable by attacker",
-                            "description": (
-                                f"'{pkg_name}' is used in bundle but not on public npm. "
-                                "An attacker registering this name could achieve RCE on developer machines."
-                            ),
-                        })
-                except Exception:
-                    pass
-
+            for name in self._bundle_package_names(js_url, content):
+                origin.setdefault(name, js_url)
+        scope_cache: Dict[str, Optional[bool]] = {}
+        for name in sorted(origin)[: self.DEPCONF_MAX_PACKAGES]:
+            if self._npm_status(name) != 404:
+                continue                     # public (ya da registry yanıt vermedi)
+            if name.startswith("@"):
+                scope = name.split("/", 1)[0]
+                if scope not in scope_cache:
+                    scope_cache[scope] = self._npm_scope_public(scope)
+                if scope_cache[scope] is not False:
+                    continue                 # kapsam bir kuruluşa ait / bilinmiyor
+                detail = (f"'{scope}' kapsamında public npm paketi yok — kapsam adı npm'de "
+                          "sahipsiz olabilir; saldırgan kuruluşu açıp bu adla paket yayınlayabilir")
+            else:
+                detail = "kapsamsız ad public npm'de kayıtlı değil — herkes bu adla paket yayınlayabilir"
+            findings.append({
+                "type": "Dependency Confusion — Private Package Name Unclaimed on npm",
+                "severity": "Medium",
+                "confidence": "medium",
+                "needs_manual_verification": True,
+                "url": origin[name],
+                "param": name,
+                "evidence": f"'{name}' sitenin JS paketinde/kaynak haritasında geçiyor; npm 404. {detail}",
+                "description": (
+                    f"İç paket '{name}' public npm'de yok. Derleme ortamı (CI, geliştirici) "
+                    "paketleri public kayıttan da çözüyorsa saldırganın yayınlayacağı daha "
+                    "yüksek sürüm kurulur. Paketin özel kayıttan (.npmrc kapsam eşlemesi) "
+                    "çözüldüğünü doğrulayın ya da adı npm'de sahiplenin."),
+            })
         return findings
 
     # ------------------------------------------------------------------

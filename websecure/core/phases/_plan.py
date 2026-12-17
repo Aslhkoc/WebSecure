@@ -95,6 +95,7 @@ from websecure.core.phases._offensive import (
     _runner_scanners_tls,
     _runner_scanners_ws_fuzz,
     _runner_server_injection,
+    _runner_web_cache,
     _runner_plugins,
     _runner_session_scanner,
     _runner_sqli,
@@ -387,10 +388,17 @@ def _offensive_phases(ctx) -> List[Phase]:
         ),
         Phase(
             id="server_injection",
-            title="XSLT / LDAP / EL / Deserialization / Type Juggling",
+            title="XSLT / LDAP / EL / XPath / Deserialization / Type Juggling / ReDoS / Log4Shell / ORM / CSV",
             enabled=_flag("server_injection", default=True),
             runner=lambda c: _safe(c, lambda: _runner_server_injection(c), "server_injection"),
             tags=["active", "injection", "deserialization", "auth", "a03", "a08"],
+        ),
+        Phase(
+            id="web_cache",
+            title="Host Header / Web Cache Poisoning / Cache Deception",
+            enabled=_flag("web_cache", default=True),
+            runner=lambda c: _safe(c, lambda: _runner_web_cache(c), "web_cache"),
+            tags=["active", "cache", "header", "a05"],
         ),
         Phase(
             id="plugins",

@@ -1219,17 +1219,50 @@ def _runner_server_injection(ctx) -> None:
         return
     cfg = getattr(ctx, "config", {}) or {}
     endpoints = [url] + [u for u in _param_targets(ctx) if u != url]
+    # ORM filtre sızıntısı / CSV dışa aktarım parametresiz uçlarda da aranır.
+    collections = _prioritize_urls([e for e in _ctx_endpoints(ctx)
+                                    if isinstance(e, str) and e and not is_static_asset(e)])[:40]
     try:
         mod.run(url, session=getattr(ctx, "session", None),
                 results=_ensure_results_bucket(ctx),
                 debug=bool(getattr(ctx, "debug", False)),
                 endpoints=endpoints,
+                collections=collections,
+                oast_domain=_setup_oast_domain(ctx),
                 forms=_ctx_forms(getattr(ctx, "results", {}) or {}),
                 timeout=float(_get(cfg, "timeouts.server_injection", 10.0)),
-                budget_seconds=float(_get(cfg, "offensive.server_injection.budget_seconds", 200.0)))
+                budget_seconds=float(_get(cfg, "offensive.server_injection.budget_seconds", 260.0)))
     except Exception as e:
         _logger.warning(f"[phases] server_injection runner error: {e}")
         _report_phase_error("server_injection", "phases._runner_server_injection", e)
+
+
+def _runner_web_cache(ctx) -> None:
+    """Host başlığı / web önbellek zehirleme / önbellek aldatma (Madde 4).
+
+    Kanıt yalnız temiz istekle (başka istemci, aynı benzersiz URL) alınır; aldatma
+    testi yalnız kimlikli oturumda koşar."""
+    mod = _opt_import("websecure.scanners.web_cache")
+    if not mod:
+        add_result("meta", {"stage": "web_cache", "status": "skipped:module-not-found"})
+        return
+    url = getattr(ctx, "url", "") or getattr(ctx, "base_url", "") or getattr(ctx, "target", "")
+    if not url:
+        add_result("meta", {"stage": "web_cache", "status": "skipped:no-url"})
+        return
+    cfg = getattr(ctx, "config", {}) or {}
+    endpoints = _prioritize_urls([e for e in _ctx_endpoints(ctx)
+                                  if isinstance(e, str) and e and not is_static_asset(e)])[:40]
+    try:
+        mod.run(url, session=getattr(ctx, "session", None),
+                results=_ensure_results_bucket(ctx),
+                debug=bool(getattr(ctx, "debug", False)),
+                endpoints=endpoints,
+                timeout=float(_get(cfg, "timeouts.web_cache", 10.0)),
+                budget_seconds=float(_get(cfg, "offensive.web_cache.budget_seconds", 150.0)))
+    except Exception as e:
+        _logger.warning(f"[phases] web_cache runner error: {e}")
+        _report_phase_error("web_cache", "phases._runner_web_cache", e)
 
 
 _PLUGIN_SEVERITIES = ("Critical", "High", "Medium", "Low", "Info")
