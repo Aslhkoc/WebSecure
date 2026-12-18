@@ -37,10 +37,7 @@
   },
   "settings": {
     "logging": {
-      "level": "INFO",
-      "json": false,
-      "file": "scan_pro.log",
-      "redact_sensitive": true
+      "level": "INFO"
     },
     "security": {
       "captcha": {
@@ -113,10 +110,6 @@
       "enabled": true,
       "baseline": "output/baseline.json"
     },
-    "sarif": {
-      "version": "2.1.0",
-      "fingerprints": true
-    },
     "junit": {
       "suite_name": "WebSecure"
     },
@@ -125,19 +118,6 @@
     },
     "public_surface": {
       "enabled": true
-    },
-    "artifacts": {
-      "enabled": true,
-      "paths": [
-        "/.well-known/security.txt",
-        "/robots.txt",
-        "/sitemap.xml",
-        "/apple-app-site-association",
-        "/.well-known/assetlinks.json",
-        "/ads.txt"
-      ],
-      "timeout": 12,
-      "parallelism": 6
     }
   },
   "integrations": {
@@ -226,10 +206,7 @@
     "wait_seconds": 90
   },
   "graphql": {
-    "endpoints": [],
-    "timeout": 20,
-    "verify": true,
-    "deep": true
+    "endpoints": []
   },
   "payloads": {
     "dedup": true,
@@ -380,9 +357,6 @@
     }
   },
   "network": {
-    "proxy_pool": [
-      "socks5h://127.0.0.1:9150"
-    ],
     "rate_limits": {
       "default_rps": 10.0,
       "burst": 5
@@ -413,13 +387,6 @@
     "egress": {
       "mode": "proxy_pool",
       "entries": [],
-      "dns": {
-        "strategy": "doh",
-        "endpoints": [
-          "https://cloudflare-dns.com/dns-query",
-          "https://dns.google/dns-query"
-        ]
-      },
       "required": true,
       "kill_switch": false,
       "ip_echo_endpoints": [

@@ -72,7 +72,11 @@ def run_reporting_and_integration(ctx) -> None:
             _all_findings2: List[Dict] = _canon_findings2(_get_gr2())
             import os as _os3
             _junit_path = _os3.path.join(_out_dir, "websecure.junit.xml")
-            _export_junit(apply_report_secret_policy(cfg, {"findings": _all_findings2}), _junit_path)
+            # Takım adı istenen-format yoluyla AYNI kaynaktan (reporting.junit.suite_name);
+            # eskiden bu her-zaman-açık yol config'i yok sayıp sabit adı yazıyordu.
+            _suite = str((_rep_cfg.get("junit") or {}).get("suite_name") or "WebSecure")
+            _export_junit(apply_report_secret_policy(cfg, {"findings": _all_findings2}), _junit_path,
+                          suite_name=_suite)
             _logger.info(f"[run_reporting] JUnit always-on yazıldı: {_junit_path}")
         except Exception as _junit_exc:
             _logger.debug(f"[run_reporting] JUnit always-on hatası: {_junit_exc!r}")

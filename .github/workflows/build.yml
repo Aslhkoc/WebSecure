@@ -71,7 +71,9 @@ jobs:
       - name: Install build dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller requests beautifulsoup4 lxml tldextract cryptography jinja2 cvss regex PyYAML jsonschema curl-cffi cloudscraper PySocks "httpx[http2]" rich reportlab
+          # Sürümler requirements.txt'den (kısıt dosyası) → exe, testlerin geçtiği
+          # sürümlerle paketlenir. playwright/weasyprint/anthropic bilerek yok (spec dışlar).
+          pip install -c requirements.txt pyinstaller==6.20.0 requests urllib3 beautifulsoup4 lxml tldextract cryptography cvss regex PyYAML jsonschema curl-cffi cloudscraper PySocks httpx h2 rich reportlab
       - name: Build standalone binary
         run: python build_exe.py
       - name: Stage artifact
@@ -110,7 +112,9 @@ jobs:
       - name: Install build dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller requests beautifulsoup4 lxml tldextract cryptography jinja2 cvss regex PyYAML jsonschema curl-cffi cloudscraper PySocks "httpx[http2]" rich reportlab
+          # Sürümler requirements.txt'den (kısıt dosyası) → exe, testlerin geçtiği
+          # sürümlerle paketlenir. playwright/weasyprint/anthropic bilerek yok (spec dışlar).
+          pip install -c requirements.txt pyinstaller==6.20.0 requests urllib3 beautifulsoup4 lxml tldextract cryptography cvss regex PyYAML jsonschema curl-cffi cloudscraper PySocks httpx h2 rich reportlab
       - name: Build standalone binary
         run: python build_exe.py
       - name: Stage artifact

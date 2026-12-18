@@ -215,26 +215,6 @@
               "items": {
                 "type": "string"
               }
-            },
-            "dns": {
-              "type": "object",
-              "additionalProperties": true,
-              "properties": {
-                "strategy": {
-                  "type": "string",
-                  "enum": [
-                    "system",
-                    "doh",
-                    "proxy"
-                  ]
-                },
-                "endpoints": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                }
-              }
             }
           }
         }
@@ -272,10 +252,6 @@
         },
         "output_dir": {
           "type": "string"
-        },
-        "sarif": {
-          "type": "object",
-          "additionalProperties": true
         },
         "html": {
           "type": "object",

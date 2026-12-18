@@ -149,7 +149,14 @@ class AntiBlockingHTTP:
 
 
 def build_http_client(cfg: Dict[str, Any]) -> AntiBlockingHTTP:
-    ab_cfg = ((cfg.get("anti_blocking") or {}).get("http") or {})
+    ab_cfg = dict((cfg.get("anti_blocking") or {}).get("http") or {})
+    # Ani istek kotası (burst) — hız (rps) ile AYNI öncelik: anti_blocking.http →
+    # network.rate_limits (bkz. _policy.configure_request_rate). Eskiden
+    # network.rate_limits.burst hiç okunmuyordu.
+    if ab_cfg.get("burst") in (None, ""):
+        _net_burst = ((cfg.get("network") or {}).get("rate_limits") or {}).get("burst")
+        if _net_burst not in (None, ""):
+            ab_cfg["burst"] = _net_burst
     # P4 fix: pass full cfg so hardened_session() can read top-level waf/tls/privacy keys.
     sess = hardened_session(cfg)
     return AntiBlockingHTTP(sess, ab_cfg)

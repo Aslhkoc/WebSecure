@@ -3,39 +3,51 @@
 #   pip install -r requirements.txt
 #   python install.py        # binary araçları (nuclei/ffuf/...) + Playwright tarayıcısını da kurar
 #   python -m websecure --setup   # harici araçları indirir/kontrol eder
+#
+# SÜRÜMLER SABİT (==): tüm testlerin + benchmark'ın geçtiği sürümler. Eskiden
+# ">=" idi → her kurulum / her exe derlemesi farklı (denenmemiş) sürüm çekebiliyordu.
+# TEK KAYNAK: install.py sürümleri buradan okur; CI exe derlemesi bu dosyayı
+# "-c requirements.txt" (kısıt dosyası) olarak kullanır → aynı sürümler paketlenir.
+# Kısıt dosyası "paket[ekstra]" kabul etmediği için ekstralar ayrı satırda yazılır
+# (httpx[http2] = httpx + h2). Sürüm yükseltme: yeni sürümü kur, preflight --gate
+# geçerse buradaki sayıyı değiştir.
 
 # --- Zorunlu temel ---
-requests>=2.32.0
-urllib3>=1.26.0          # http.py doğrudan import eder (requests ile gelir; açıkça beyan)
-beautifulsoup4>=4.12.2
-lxml>=5.2.2
-tldextract>=5.1.2
-cryptography>=42.0.0
-cvss>=3.2
-regex>=2024.4.16
-PyYAML>=6.0
-jsonschema>=4.0
+requests==2.32.5
+urllib3==2.7.0           # http.py doğrudan import eder (requests ile gelir; açıkça beyan)
+beautifulsoup4==4.13.4
+lxml==6.0.0
+tldextract==5.3.0
+cryptography==49.0.0; sys_platform != "darwin" or platform_machine != "x86_64"
+# 49.x Intel Mac için hazır paket (wheel) yayınlamıyor → orada Rust ile kaynaktan
+# derlemeye düşerdi; Intel Mac'e hazır paketi olan son sürüm verilir.
+cryptography==48.0.1; sys_platform == "darwin" and platform_machine == "x86_64"
+cvss==3.6
+regex==2025.7.34
+PyYAML==6.0.3
+jsonschema==4.25.1
 
 # --- WAF bypass / TLS parmak izi taklidi (Cloudflare vb. için kritik) ---
-curl-cffi>=0.6.0
-cloudscraper>=1.2.71
+curl-cffi==0.14.0
+cloudscraper==1.2.71
 
 # --- Proxy desteği ---
-PySocks>=1.7.1
+PySocks==1.7.1
 
 # --- Performans / HTTP/2 ---
-httpx[http2]>=0.27.0
+httpx==0.28.1
+h2==4.3.0              # httpx HTTP/2 desteği (httpx[http2] ekstrası)
 
 # --- Terminal UI / ilerleme çubuğu ---
-rich>=13.0
+rich==13.3.1
 
 # --- Opsiyonel: LLM doğrulama katmanı (core.llm_verifier, varsayılan kapalı).
 #     Kimlik: `ant auth login` ya da ANTHROPIC_API_KEY; API kredisi ayrı ücretlenir.
-anthropic>=2.20.0
+anthropic==2.20.0
 
 # --- Opsiyonel: DOM XSS (Playwright). Ayrıca tarayıcı indirir:
 #     playwright install chromium
-playwright>=1.46.0
+playwright==1.54.0
 
 # --- Opsiyonel: PDF raporu ---
 #  İki backend denenir (reporting.PDFReportBuilder fallback zinciri):
@@ -44,5 +56,5 @@ playwright>=1.46.0
 #    2) reportlab  — saf Python, sistem kütüphanesi GEREKTİRMEZ; Windows'ta
 #       weasyprint kurulamadığında gerçek PDF üretebilen tek backend.
 #  İkisi de yoksa HTML raporu otomatik kullanılır.
-weasyprint>=61.0
-reportlab>=4.0.0
+weasyprint==68.1
+reportlab==4.5.1

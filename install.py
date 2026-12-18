@@ -5,9 +5,11 @@ WebSecure Otomatik Kurulum Scripti
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import importlib
+from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # Renkli terminal çıktısı
@@ -57,42 +59,80 @@ def is_importable(module: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Sürümler: TEK KAYNAK requirements.txt (testlerin geçtiği sabit "==" sürümler)
+# ---------------------------------------------------------------------------
+
+REQUIREMENTS = Path(__file__).resolve().with_name("requirements.txt")
+_REQ_LINE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(==[^;#\s]+)\s*(;[^#]*)?")
+
+
+def load_pins(path: Path = REQUIREMENTS) -> dict[str, list[str]]:
+    """requirements.txt → {küçük-harf paket adı: ["==sürüm; işaret", ...]}.
+
+    Bir paketin birden çok satırı olabilir (ör. cryptography: Intel Mac'e ayrı
+    sürüm). İşaretler (; sys_platform ...) pip'e olduğu gibi verilir — pip
+    eşleşmeyen satırı kendisi atlar. Dosya yoksa/okunamazsa boş sözlük →
+    paketler sürümsüz kurulur (eski davranış), kurulum çökmez.
+    """
+    pins: dict[str, list[str]] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return pins
+    for line in text.splitlines():
+        m = _REQ_LINE.match(line.strip())
+        if m:
+            spec = m.group(2) + ((" " + m.group(3).strip()) if m.group(3) else "")
+            pins.setdefault(m.group(1).lower().replace("_", "-"), []).append(spec)
+    return pins
+
+
+def pip_specs(name: str, pins: dict[str, list[str]]) -> list[str]:
+    """'paket' ya da 'paket[ekstra]' → pip'e verilecek sabit sürümlü tanımlar."""
+    base = name.split("[", 1)[0]
+    found = pins.get(base.lower().replace("_", "-"))
+    return [name + spec for spec in found] if found else [name]
+
+
+# ---------------------------------------------------------------------------
 # Paket listesi
 # ---------------------------------------------------------------------------
 
-# (pip_name, import_name, zorunlu_mu, açıklama)
+# (paket adı, import_name, zorunlu_mu, açıklama) — sürüm requirements.txt'den gelir
 PACKAGES = [
     # --- Zorunlu temel ---
-    ("requests>=2.32.0",        "requests",        True,  "HTTP istemcisi"),
-    ("beautifulsoup4>=4.12.2",  "bs4",             True,  "HTML ayrıştırıcı"),
-    ("lxml>=5.2.2",             "lxml",            True,  "XML/HTML kütüphanesi"),
-    ("tldextract>=5.1.2",       "tldextract",      True,  "Alan adı ayrıştırıcı"),
-    ("cryptography>=42.0.0",    "cryptography",    True,  "RSA/AES (OAST şifreleme)"),
-    ("cvss>=3.2",               "cvss",            True,  "CVSS skorlama"),
-    ("regex>=2024.4.16",        "regex",           True,  "Gelişmiş regex"),
-    ("PyYAML>=6.0",             "yaml",            True,  "YAML tarama profilleri + exploit playbook'ları"),
-    ("jsonschema>=4.0",         "jsonschema",      False, "config.json şema doğrulama"),
+    ("requests",                "requests",        True,  "HTTP istemcisi"),
+    ("beautifulsoup4",          "bs4",             True,  "HTML ayrıştırıcı"),
+    ("lxml",                    "lxml",            True,  "XML/HTML kütüphanesi"),
+    ("tldextract",              "tldextract",      True,  "Alan adı ayrıştırıcı"),
+    ("cryptography",            "cryptography",    True,  "RSA/AES (OAST şifreleme)"),
+    ("cvss",                    "cvss",            True,  "CVSS skorlama"),
+    ("regex",                   "regex",           True,  "Gelişmiş regex"),
+    ("PyYAML",                  "yaml",            True,  "YAML tarama profilleri + exploit playbook'ları"),
+    ("jsonschema",              "jsonschema",      False, "config.json şema doğrulama"),
 
     # --- WAF Bypass (en kritik) ---
-    ("curl-cffi>=0.6.0",        "curl_cffi",       False, "TLS parmak izi taklidi (JA3/JA4) — Cloudflare bypass"),
-    ("cloudscraper>=1.2.71",    "cloudscraper",    False, "Cloudflare JS challenge bypass"),
+    ("curl-cffi",               "curl_cffi",       False, "TLS parmak izi taklidi (JA3/JA4) — Cloudflare bypass"),
+    ("cloudscraper",            "cloudscraper",    False, "Cloudflare JS challenge bypass"),
 
     # --- Proxy desteği ---
-    ("PySocks>=1.7.1",          "socks",           False, "SOCKS4/SOCKS5 proxy"),
-    ("requests[socks]>=2.32.0", "requests",        False, "requests SOCKS eklentisi"),
+    # (requests[socks] ekstrası = PySocks; ayrı satır gereksizdi — "requests" zaten
+    #  kurulu olduğundan o satır hiç çalışmıyordu.)
+    ("PySocks",                 "socks",           False, "SOCKS4/SOCKS5 proxy"),
 
     # --- Tarayıcı otomasyonu ---
-    ("playwright>=1.46.0",      "playwright",      False, "DOM XSS, JS crawl (Playwright)"),
+    ("playwright",              "playwright",      False, "DOM XSS, JS crawl (Playwright)"),
 
     # --- Raporlama ---
-    ("weasyprint>=61.0",        "weasyprint",      False, "PDF raporu (CSS tabanlı; Windows'ta GTK gerekir)"),
-    ("reportlab>=4.0.0",        "reportlab",       False, "PDF raporu (saf Python fallback — sistem kütüphanesi gerekmez)"),
+    ("weasyprint",              "weasyprint",      False, "PDF raporu (CSS tabanlı; Windows'ta GTK gerekir)"),
+    ("reportlab",               "reportlab",       False, "PDF raporu (saf Python fallback — sistem kütüphanesi gerekmez)"),
 
     # --- Performans ---
-    ("httpx[http2]>=0.27.0",    "httpx",           False, "HTTP/2 desteği"),
+    ("httpx",                   "httpx",           False, "Hızlı HTTP istemcisi"),
+    ("h2",                      "h2",              False, "HTTP/2 desteği (httpx eklentisi)"),
 
     # --- Terminal UI ---
-    ("rich>=13.0",              "rich",            False, "Renkli terminal UI / ilerleme çubuğu (yoksa düz metne düşer)"),
+    ("rich",                    "rich",            False, "Renkli terminal UI / ilerleme çubuğu (yoksa düz metne düşer)"),
 ]
 
 
@@ -114,9 +154,13 @@ def main():
     installed = []
     already_ok = []
 
+    pins = load_pins()
+    if not pins:
+        warn(f"{REQUIREMENTS.name} okunamadı — paketler sürümsüz (en yeni) kurulacak")
+
     title("Paketler kuruluyor...")
-    for pip_name, import_name, critical, desc in PACKAGES:
-        base_name = pip_name.split(">=")[0].split("[")[0]
+    for pkg_name, import_name, critical, desc in PACKAGES:
+        base_name = pkg_name.split("[")[0]
 
         if is_importable(import_name):
             already_ok.append(base_name)
@@ -124,7 +168,7 @@ def main():
             continue
 
         info(f"{base_name:<28} kuruluyor...  ({desc})")
-        success = pip_install(pip_name, quiet=True)
+        success = pip_install(*pip_specs(pkg_name, pins), quiet=True)
 
         if success and is_importable(import_name):
             installed.append(base_name)

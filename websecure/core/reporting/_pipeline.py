@@ -454,8 +454,16 @@ def _send_integrations(cfg: Dict, results: Dict, out_dir: str) -> None:
 
     requests = import_module("requests")
     data = _json.dumps(body, ensure_ascii=False).encode("utf-8")
+    # integrations.webhook.method eskiden okunmuyordu (hep POST). Gövde taşıyan
+    # yöntemlerle sınırlı; geçersiz değer → POST.
+    method = str(wh.get("method") or "POST").strip().upper()
+    if method not in _WEBHOOK_METHODS:
+        method = "POST"
     # Ağ hataları bastırılmaz; üst katmana yükselir.
-    requests.post(url, headers=headers, data=data, timeout=10)
+    requests.request(method, url, headers=headers, data=data, timeout=10)
+
+
+_WEBHOOK_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 
 _CONF_RANK = {"low": 1, "medium": 2, "high": 3}
