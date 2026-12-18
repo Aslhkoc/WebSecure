@@ -40,9 +40,10 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
         ],
     },
     "aws_waf": {
+        # x-amzn-requestid HER API Gateway/Lambda/ALB yanıtında, x-amz-cf-id HER
+        # CloudFront yanıtında var (cloudfront ayrı satıcı) → WAF kanıtı değil.
         "headers": [
-            ("x-amzn-requestid", r".+"),
-            ("x-amz-cf-id", r".+"),
+            ("server", r"awselb"),
         ],
         "body": [
             r"AWS WAF",
@@ -80,10 +81,10 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
             ("server", r"AkamaiGHost"),
             ("x-check-cacheable", r".+"),
         ],
+        # Çıplak "Access Denied" (S3'ün 403 XML'i dahil her yerde) ve "akamai"
+        # (akamaihd.net varlık bağlantıları) Akamai kanıtı değil → yalnız referans no.
         "body": [
-            r"Access Denied",
             r"Reference #\d+\.\w+\.\d+",
-            r"akamai",
         ],
         "cookies": ["ak_bmsc", "bm_sz"],
         "status": [403],
@@ -180,9 +181,9 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
         ],
     },
     "azure_waf": {
+        # x-ms-request-id HER Azure depolama/API yanıtında var → WAF kanıtı değil.
         "headers": [
             ("x-azure-ref", r".+"),
-            ("x-ms-request-id", r".+"),
             ("server", r"Microsoft-Azure-Application-Gateway"),
         ],
         "body": [
@@ -199,8 +200,9 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
         ],
     },
     "wordfence": {
+        # "Server: nginx" tek başına 0.35 puanla eşiği (0.30) aşıyordu → sıradan her
+        # nginx sitesi "WAF: wordfence" görünüyordu. Sunucu adı WAF kanıtı değil.
         "headers": [
-            ("server", r"nginx"),
             ("x-wf-blocked", r".+"),
         ],
         "body": [
@@ -219,7 +221,6 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
     },
     "nginx_waf": {
         "headers": [
-            ("server", r"nginx"),
             ("x-ngx-waf-blocked", r".+"),
         ],
         "body": [
@@ -592,6 +593,15 @@ _WAF_SIGNATURES: Dict[str, Dict] = {
 _PROBE_PAYLOAD = "?id=1'+OR+1=1--&cmd=cat+/etc/passwd&path=../../../../etc/passwd&<script>alert(1)</script>"
 
 
+def _probe_url(url: str) -> str:
+    """Yoklama URL'si. Hedefte zaten sorgu varsa '&' ile eklenir (eskiden
+    ``/p?a=1?id=…`` bozuk adresi üretiliyordu); parça (#…) atılır."""
+    base = url.split("#", 1)[0]
+    if "?" in base:
+        return base + "&" + _PROBE_PAYLOAD[1:]
+    return base.rstrip("/") + _PROBE_PAYLOAD
+
+
 @dataclass
 class WAFProfile:
     vendor: str = "unknown"
@@ -617,7 +627,7 @@ class WAFDetector:
         Send probe and analyze response.
         Returns WAFProfile with detected vendor and confidence.
         """
-        probe_url = url.rstrip("/") + _PROBE_PAYLOAD
+        probe_url = _probe_url(url)
         headers, body, status, cookies = self._send_probe(probe_url, session)
 
         best_vendor = "unknown"
@@ -632,8 +642,15 @@ class WAFDetector:
                 best_strategies = sig.get("bypass_strategies", [])
 
         if best_score < 0.25:
-            # Generic WAF detection (score for any anomalous response)
+            # Generic WAF detection: kötü niyetli yoklama engellendi AMA temiz istek
+            # engellenmedi. Temiz istek de aynı kodu alıyorsa (her şeye 403 veren S3
+            # kovası, bakımdaki 503 sitesi) bu WAF değil sitenin kendisidir — eskiden
+            # karşılaştırma yoktu → "generic WAF" yanlış algılanıyordu. Temiz istek
+            # ölçülemezse (0) eski davranış korunur.
+            clean_status = 0
             if status in (403, 406, 429, 503) and body:
+                clean_status = self._send_probe(url.split("#", 1)[0], session)[2]
+            if status in (403, 406, 429, 503) and body and clean_status != status:
                 best_vendor = "generic"
                 best_score = 0.30
                 best_strategies = ["chunked_encoding", "unicode_normalization",
@@ -644,6 +661,10 @@ class WAFDetector:
             confidence=round(min(best_score, 1.0), 2),
             bypass_strategies=best_strategies,
         )
+        if not profile.detected:
+            # Eşik altı skor (ör. yalnız 403 durum kodu = 0.1) satıcı ADI taşımamalı:
+            # rapora "vendor: cloudflare, detected: false" yazılıyordu.
+            profile.vendor, profile.bypass_strategies = "unknown", []
         if profile.detected:
             _logger.info(f"[WAFDetector] Detected: {best_vendor} (confidence={profile.confidence:.0%})")
         else:
@@ -678,10 +699,15 @@ class WAFDetector:
         score = 0.0
         headers_lower = {k.lower(): v.lower() for k, v in headers.items()}
 
-        # Header name presence
+        # Header name presence ("x-rb-" gibi '-' ile biten ad = önek: o önekle başlayan
+        # herhangi bir başlık; eskiden tam ad aranıyordu → hiç eşleşmiyordu)
         for h_name, h_pattern in sig.get("headers", []):
-            val = headers_lower.get(h_name.lower(), "")
-            if val and re.search(h_pattern, val, re.I):
+            name = h_name.lower()
+            if name.endswith("-"):
+                vals = [v for k, v in headers_lower.items() if k.startswith(name)]
+            else:
+                vals = [headers_lower.get(name, "")]
+            if any(v and re.search(h_pattern, v, re.I) for v in vals):
                 score += 0.35
 
         # Body patterns

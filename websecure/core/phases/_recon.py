@@ -54,8 +54,12 @@ def _detect_technologies(resp) -> set:
     cookies_str = " ".join(headers.get("set-cookie", "").lower().split())
 
     # --- Server header ---
-    server = headers.get("server", "")
-    if "apache" in server:       techs.add("apache")
+    # Değerler KÜÇÜK HARFE çevrilir: eskiden yalnız başlık ADLARI çevriliyordu →
+    # "Apache/2.4", "Microsoft-IIS/10.0", "PHP/8.2", "Jetty(9.4)", "Caddy" hiç
+    # tanınmıyordu (en yaygın Apache+PHP yığınında teknoloji listesi BOŞ kalıyordu).
+    server = headers.get("server", "").lower()
+    if "coyote" in server:       techs.add("tomcat"); techs.add("java")   # Apache-Coyote = Tomcat
+    elif "apache" in server:     techs.add("apache")
     if "nginx" in server:        techs.add("nginx")
     if "iis" in server:          techs.add("iis"); techs.add("windows")
     if "cloudflare" in server:   techs.add("cloudflare")
@@ -65,7 +69,7 @@ def _detect_technologies(resp) -> set:
     if "jetty" in server:        techs.add("jetty"); techs.add("java")
 
     # --- X-Powered-By ---
-    xpb = headers.get("x-powered-by", "")
+    xpb = headers.get("x-powered-by", "").lower()
     if "php" in xpb:             techs.add("php")
     if "asp.net" in xpb.lower(): techs.add("aspnet"); techs.add("iis")
     if "express" in xpb.lower(): techs.add("nodejs"); techs.add("express")
@@ -76,7 +80,11 @@ def _detect_technologies(resp) -> set:
     if "asp.net_sessionid" in cookies_str: techs.add("aspnet")
     if "laravel_session" in cookies_str:  techs.add("php"); techs.add("laravel")
     if "django" in cookies_str or "csrftoken" in cookies_str: techs.add("python"); techs.add("django")
-    if "flask" in cookies_str or "session=" in cookies_str:   techs.add("python"); techs.add("flask")
+    # Çerez ADI tam "session" olmalı: düz "session=" alt-dizesi laravel_session=,
+    # ci_session= (PHP) gibi çerezlerde de eşleşip Laravel/CodeIgniter sitelerini
+    # Python/Flask sanıyordu.
+    if "flask" in cookies_str or re.search(r"(?<![\w.-])session=", cookies_str):
+        techs.add("python"); techs.add("flask")
 
     # --- CMS/Framework specific headers ---
     if "x-drupal-cache" in headers or "x-drupal-dynamic-cache" in headers:
@@ -172,9 +180,10 @@ def _probe_attack_surface(sess, base_url: str) -> set:
             r = sess.post(urljoin(base_url, path),
                           json={"query": "{__typename}"}, timeout=6, allow_redirects=True)
             body = (r.text[:2000] or "").lower()
-            # A GraphQL server answers __typename or returns a GraphQL-style errors array
-            if "__typename" in body or ('"errors"' in body and "graphql" in body) \
-                    or '"data"' in body and "__typename" in body:
+            # A GraphQL server answers __typename ("__typename":"Query") or returns a
+            # GraphQL-style errors array. Yanıt, gönderdiğimiz isteği yansıtıyorsa
+            # ({"query": "{__typename}"}) eskiden GraphQL sanılıyordu → anahtar:değer şart.
+            if re.search(r'"__typename"\s*:\s*"', body) or ('"errors"' in body and "graphql" in body):
                 found.add("graphql")
                 break
         except Exception as exc:
@@ -346,8 +355,9 @@ def _phase_httpx_port_fallback(ctx, host: str) -> None:
     import socket as _socket
     import concurrent.futures as _cf
 
-    # Top-1000 en yaygın TCP portları
-    _TOP_PORTS = [
+    # En yaygın ~200 TCP portu (sıra korunarak tekrarsız: liste 7 portu iki kez
+    # içeriyordu → aynı açık port rapora İKİ kez yazılıyordu).
+    _TOP_PORTS = list(dict.fromkeys([
         21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445, 993, 995,
         1723, 3306, 3389, 5900, 8080, 8443, 8888, 8000, 8008, 8081, 8082,
         8083, 8084, 8085, 8086, 8087, 8088, 8089, 8090, 8443, 8888, 9090,
@@ -365,7 +375,7 @@ def _phase_httpx_port_fallback(ctx, host: str) -> None:
         5900, 5985, 5986, 6000, 6001, 6080, 6443, 6514, 7077, 7474,
         8161, 8888, 9042, 9060, 9092, 9418, 9999, 10250, 10255, 15672,
         18080, 18081, 25672, 32400, 49152, 49153, 49154, 49155,
-    ]
+    ]))
 
     # Servis tahmin tablosu (port → isim)
     _SVC = {

@@ -93,9 +93,18 @@ def _asset_matches(filename: str, os_name: str, arch: str) -> bool:
       nuclei   → linux_amd64
     """
     fname = filename.lower()
-    os_match   = any(alias in fname for alias in _OS_ALIASES.get(os_name, [os_name]))
-    arch_match = any(alias in fname for alias in _ARCH_ALIASES.get(arch, [arch]))
+    os_match   = any(_alias_in(alias, fname) for alias in _OS_ALIASES.get(os_name, [os_name]))
+    arch_match = any(_alias_in(alias, fname) for alias in _ARCH_ALIASES.get(arch, [arch]))
     return os_match and arch_match
+
+
+def _alias_in(alias: str, fname: str) -> bool:
+    """Takma ad dosya adında HARFLE bitişik olmadan geçiyor mu?
+
+    Düz alt-dize "win" takma adını "darWIN" içinde buluyordu → Windows'ta
+    ``amass_darwin_amd64.zip`` (alfabetik olarak windows'tan önce) seçilip macOS
+    ikilisi indiriliyordu. Rakam bitişikliği serbest ("win64", "x86_64")."""
+    return re.search(r"(?<![a-z])" + re.escape(alias) + r"(?![a-z])", fname) is not None
 
 
 def _download_go_binary(

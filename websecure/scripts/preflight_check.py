@@ -213,7 +213,7 @@ def count_silent_swallows() -> Optional[int]:
 # Yeni liste Madde 5 — geniş ``except Exception`` (BLE001) cırcırı: sayı yalnız
 # azalabilir. Yeni kodda beklenen istisnayı adıyla yakalayın (requests.RequestException,
 # ValueError …); geniş yakalama zorunluysa mevcut bir yeri daraltarak yer açın.
-BROAD_EXCEPT_BASELINE = 1373
+BROAD_EXCEPT_BASELINE = 1371
 
 
 def run_broad_except_ratchet() -> Optional[bool]:
@@ -295,9 +295,71 @@ def run_quiet_broad_ratchet() -> Optional[bool]:
     return False
 
 
+# Yeni liste Madde 6 — modül yükleme kapısı. tests/ herkese açık depoda olmadığından
+# CI'da pytest koşamaz; bu kapı test dosyası gerektirmeden her ``websecure.*`` modülünü
+# ayrı bir süreçte içe aktarır. Döngüsel içe aktarım (dosya bölme), silinen ad, yazım
+# hatası → kırmızı. Kurulu olmayan İSTEĞE BAĞLI dış paket (ModuleNotFoundError, ad
+# websecure.* değil) kırmızı sayılmaz, yalnız listelenir.
+_IMPORT_SMOKE_CODE = r"""
+import importlib, json, pkgutil, sys
+import websecure
+fail, optional, n = [], [], 0
+for m in pkgutil.walk_packages(websecure.__path__, "websecure."):
+    if ".tests" in m.name or m.name.endswith("__main__"):
+        continue
+    n += 1
+    try:
+        importlib.import_module(m.name)
+    except SystemExit:
+        pass
+    except ModuleNotFoundError as e:
+        if (e.name or "").split(".")[0] == "websecure":
+            fail.append([m.name, repr(e)[:200]])
+        else:
+            optional.append([m.name, e.name])
+    except BaseException as e:
+        fail.append([m.name, repr(e)[:200]])
+print(json.dumps({"n": n, "fail": fail, "optional": optional}))
+"""
+
+
+def run_import_smoke() -> Optional[bool]:
+    """Her ``websecure.*`` modülünü ayrı süreçte içe aktar; websecure kaynaklı hata → kırmızı."""
+    import json
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _IMPORT_SMOKE_CODE],
+            cwd=_REPO_ROOT, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=600,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log.error(f"[FAIL] import-smoke -> çalıştırılamadı: {exc!r}")
+        return False
+    last = (proc.stdout.strip().splitlines() or [""])[-1]
+    try:
+        data = json.loads(last)
+    except ValueError:
+        log.error(f"[FAIL] import-smoke -> çıktı okunamadı (rc={proc.returncode}): "
+                  f"{(proc.stderr or proc.stdout)[-400:]}")
+        return False
+    for mod, dep in data["optional"]:
+        log.info(f"         (isteğe bağlı paket yok: {dep} -> {mod} yüklenmedi)")
+    if data["fail"]:
+        log.error(f"[FAIL] import-smoke -> {len(data['fail'])}/{data['n']} modül yüklenemedi")
+        for mod, err in data["fail"][:15]:
+            print(f"         {mod}: {err}")
+        return False
+    opt = f" ({len(data['optional'])} isteğe bağlı paket eksik)" if data["optional"] else ""
+    log.info(f"[OK] {'import-smoke':10s} -> {data['n'] - len(data['optional'])}/{data['n']} "
+             f"modül yüklendi{opt}")
+    return True
+
+
 _EXTRA_CHECKS = (("silent-swallow", run_silent_swallow_ratchet),
                  ("quiet-broad", run_quiet_broad_ratchet),
-                 ("broad-except", run_broad_except_ratchet))
+                 ("broad-except", run_broad_except_ratchet),
+                 ("import-smoke", run_import_smoke))
 
 
 def _run_gates(title: str, gates: Sequence[Gate]) -> bool:

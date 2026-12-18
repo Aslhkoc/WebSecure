@@ -61,6 +61,31 @@ _SCORE_MIN_TRIALS = 3        # Bu kadar denemeden önce score güvenilir değil
 _UPDATER_TIMEOUT = 120       # Wordlist güncelleme zaman aşımı (sn)
 
 
+def _ordered_unique(items: Iterable[str], exclude: Optional[str] = None) -> List[str]:
+    """Sırayı koruyarak tekrarsızlaştır (boş ve ``exclude`` atlanır).
+
+    ``set`` sırası str hash tohumuna bağlıdır (her süreçte farklı) — kesilen
+    listelerde hangi yükün gönderildiğini rastgele yapar. Bu yardımcı belirlenimlidir.
+    """
+    out: List[str] = []
+    seen: Set[str] = set()
+    for it in items:
+        if it and it != exclude and it not in seen:
+            seen.add(it)
+            out.append(it)
+    return out
+
+
+def _round_robin(*tiers: List[str]) -> List[str]:
+    """Katmanları sırayla birer birer birleştir (a1, b1, c1, a2, b2, …); tekrarsız."""
+    merged: List[str] = []
+    for i in range(max((len(t) for t in tiers), default=0)):
+        for t in tiers:
+            if i < len(t):
+                merged.append(t[i])
+    return _ordered_unique(merged)
+
+
 # ============================================================================
 # 1. CMS Fingerprinter
 # ============================================================================
@@ -132,6 +157,19 @@ class CMSFingerprinter:
         "x-powered-by: express": "express",
     }
 
+    # Anahtar etiket içinde KELİME olarak geçmeli (harf/rakamla bitişik değil):
+    # düz alt-dize "ExpressionEngine"→express, "Rackspace"/"TrackJS"→rails,
+    # "image/webp"→magento ("mage/") gibi yanlış CMS'e özel yük gönderiyordu.
+    _KEY_RX: Dict[str, "re.Pattern[str]"] = {
+        key: re.compile(r"(?<![a-z0-9])" + re.escape(key) + r"(?![a-z0-9])")
+        for key in _CMS_MAP
+    }
+
+    def _matches(self, tag_lower: str) -> Iterable[str]:
+        for key, cms in self._CMS_MAP.items():
+            if self._KEY_RX[key].search(tag_lower):
+                yield cms
+
     def detect(self, tech_tags: Iterable[str]) -> Optional[str]:
         """
         Teknoloji etiket listesinden CMS/framework tespiti.
@@ -141,22 +179,17 @@ class CMSFingerprinter:
         str veya None — "wordpress", "drupal", "laravel" vb.
         """
         for tag in tech_tags:
-            tag_lower = (tag or "").lower()
-            for key, cms in self._CMS_MAP.items():
-                if key in tag_lower:
-                    logger.debug(f"[CMSFingerprint] Tespit: {cms!r} <- tag={tag!r}")
-                    return cms
+            for cms in self._matches((tag or "").lower()):
+                logger.debug(f"[CMSFingerprint] Tespit: {cms!r} <- tag={tag!r}")
+                return cms
         return None
 
     def detect_multiple(self, tech_tags: Iterable[str]) -> List[str]:
         """Birden fazla CMS/framework tespit et (sıralı, tekrarsız)."""
-        seen: Set[str] = set()
         result: List[str] = []
         for tag in tech_tags:
-            tag_lower = (tag or "").lower()
-            for key, cms in self._CMS_MAP.items():
-                if key in tag_lower and cms not in seen:
-                    seen.add(cms)
+            for cms in self._matches((tag or "").lower()):
+                if cms not in result:
                     result.append(cms)
         return result
 
@@ -485,13 +518,16 @@ class CommentInjectionMutation(MutationStrategy):
                      "INSERT", "UPDATE", "DELETE", "ORDER", "GROUP", "HAVING"]
     _JS_KEYWORDS = ["script", "alert", "eval", "onerror", "onload", "svg"]
 
+    _KW_RX = [(kw, re.compile(r"\b" + kw + r"\b", re.IGNORECASE)) for kw in _SQL_KEYWORDS]
+
     def apply(self, payload: str) -> List[str]:
         variants = []
         p = payload
-        # SQL comment: SELECT -> SE/**/LECT
-        for kw in self._SQL_KEYWORDS:
-            if kw in p.upper():
-                variants.append(re.sub(re.escape(kw), kw[:2] + "/**/" + kw[2:], p, flags=re.IGNORECASE, count=1))
+        # SQL comment: SELECT -> SE/**/LECT. Yalnız TAM anahtar kelime bölünür
+        # ("information_schema" içindeki "or" değil — tanımlayıcı bozulmasın).
+        for kw, rx in self._KW_RX:
+            if rx.search(p):
+                variants.append(rx.sub(kw[:2] + "/**/" + kw[2:], p, count=1))
                 break
         # MySQL hash comment
         variants.append(p.replace(" ", "/**/"))
@@ -508,7 +544,7 @@ class URLEncodingMutation(MutationStrategy):
         single = urllib.parse.quote(payload, safe="")
         double = urllib.parse.quote(single, safe="")
         partial = re.sub(r"[<>\"';&]", lambda m: urllib.parse.quote(m.group()), payload)
-        return list({single, double, partial} - {payload})[:3]
+        return _ordered_unique([single, double, partial], exclude=payload)[:3]
 
 
 class HTMLEntityMutation(MutationStrategy):
@@ -525,19 +561,20 @@ class HTMLEntityMutation(MutationStrategy):
     }
 
     def apply(self, payload: str) -> List[str]:
-        variants = set()
-        # Tek karakter encode
-        for char, entities in self._ENTITY_MAP.items():
-            if char in payload:
-                for ent in entities[:2]:
-                    variants.add(payload.replace(char, ent, 1))
-        # Tüm özel karakterleri encode
+        # Tüm özel karakterleri encode — en güçlü varyant önce.
         full = "".join(
             self._ENTITY_MAP.get(c, [c])[0] if c in self._ENTITY_MAP else c
             for c in payload
         )
-        variants.add(full)
-        return list(variants - {payload})[:4]
+        variants = [full]
+        # Tek karakter encode
+        for char, entities in self._ENTITY_MAP.items():
+            if char in payload:
+                for ent in entities[:2]:
+                    variants.append(payload.replace(char, ent, 1))
+        # Sıra korunur: küme kullanılsaydı (eskiden) hangi 4 varyantın seçildiği her
+        # süreçte rastgele değişirdi (str hash tohumu) → tarama tekrarlanamazdı.
+        return _ordered_unique(variants, exclude=payload)[:4]
 
 
 class WhitespaceMutation(MutationStrategy):
@@ -698,39 +735,6 @@ class PayloadMutationEngine:
 
         return result
 
-    def mutate_all(
-        self,
-        payloads: List[str],
-        max_per_payload: int = 5,
-        total_limit: Optional[int] = None,
-    ) -> List[str]:
-        """
-        Payload listesini toplu mutasyona uğrat.
-
-        Parametreler
-        ------------
-        payloads       : Base payload listesi
-        max_per_payload: Her payload için maksimum varyant
-        total_limit    : Toplam çıktı limiti
-
-        Döndürür
-        --------
-        List[str] — Orijinal + tüm mutantlar (dedup edilmiş)
-        """
-        all_payloads: List[str] = []
-        seen: Set[str] = set()
-
-        for payload in payloads:
-            variants = self.mutate(payload, max_variants=max_per_payload)
-            for v in variants:
-                if v not in seen:
-                    seen.add(v)
-                    all_payloads.append(v)
-            if total_limit and len(all_payloads) >= total_limit:
-                break
-
-        return all_payloads[:total_limit] if total_limit else all_payloads
-
 
 # ============================================================================
 # 4. Payload Scorer — Bayesian başarı geçmişi tabanlı sıralama
@@ -757,26 +761,32 @@ class PayloadScorer:
         self._db_path = db_path or _SCORE_DB_PATH
         self._db: Dict[str, Dict[str, float]] = {}
         self._dirty = False
+        # Tekil motor tarayıcı iş parçacıkları arasında paylaşılır: kayıt/kaydetme
+        # sırasında başka iş parçacığı sözlüğü değiştirirse json.dumps
+        # "dictionary changed size during iteration" ile çöker.
+        self._lock = threading.RLock()
         self._load()
 
     # ------------------------------------------------------------------
     # CRUD
     # ------------------------------------------------------------------
 
+    def _bump(self, payload: str, category: str, success: bool) -> None:
+        key = self._key(payload, category)
+        with self._lock:
+            entry = self._db.setdefault(key, {"s": 0.0, "t": 0.0})
+            if success:
+                entry["s"] += 1.0
+            entry["t"] += 1.0
+            self._dirty = True
+
     def record_success(self, payload: str, category: str) -> None:
         """Payload başarısını kaydet."""
-        key = self._key(payload, category)
-        entry = self._db.setdefault(key, {"s": 0.0, "t": 0.0})
-        entry["s"] += 1.0
-        entry["t"] += 1.0
-        self._dirty = True
+        self._bump(payload, category, True)
 
     def record_failure(self, payload: str, category: str) -> None:
         """Payload başarısızlığını kaydet."""
-        key = self._key(payload, category)
-        entry = self._db.setdefault(key, {"s": 0.0, "t": 0.0})
-        entry["t"] += 1.0
-        self._dirty = True
+        self._bump(payload, category, False)
 
     def score(self, payload: str, category: str) -> float:
         """
@@ -785,11 +795,12 @@ class PayloadScorer:
         Hiç denenmemiş payload için 0.5 (tarafsız prior) döner.
         """
         key = self._key(payload, category)
-        entry = self._db.get(key)
-        if entry is None or entry.get("t", 0) < _SCORE_MIN_TRIALS:
-            return 0.5  # Prior
-        s = entry.get("s", 0.0)
-        t = entry.get("t", 0.0)
+        with self._lock:
+            entry = self._db.get(key)
+            if entry is None or entry.get("t", 0) < _SCORE_MIN_TRIALS:
+                return 0.5  # Prior
+            s = entry.get("s", 0.0)
+            t = entry.get("t", 0.0)
         return (s + self._ALPHA) / (t + self._ALPHA + self._BETA)
 
     def rank(
@@ -822,25 +833,41 @@ class PayloadScorer:
     # ------------------------------------------------------------------
 
     def save(self) -> None:
-        if not self._dirty:
-            return
+        with self._lock:
+            if not self._dirty:
+                return
+            text = json.dumps(self._db, indent=2, ensure_ascii=False)
+            self._dirty = False
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._db_path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(self._db, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        tmp.write_text(text, encoding="utf-8")
         tmp.replace(self._db_path)
-        self._dirty = False
         logger.debug(f"[PayloadScorer] DB kaydedildi: {self._db_path}")
 
     def _load(self) -> None:
         if not self._db_path.exists():
             return
         try:
-            self._db = json.loads(self._db_path.read_text(encoding="utf-8"))
-        except Exception as exc:
+            data = json.loads(self._db_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
             logger.debug(f"[PayloadScorer] DB yükleme hatası: {exc!r}")
+            return
+        # Bozuk/elle düzenlenmiş dosya (liste, sayı, alanı eksik kayıt) score()'u
+        # AttributeError/TypeError ile çökertip tüm akıllı yük listesini düşürüyordu.
+        if not isinstance(data, dict):
+            logger.debug(f"[PayloadScorer] DB biçimi geçersiz ({type(data).__name__}), yok sayıldı")
+            return
+        clean: Dict[str, Dict[str, float]] = {}
+        for key, entry in data.items():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                s, t = float(entry.get("s", 0.0)), float(entry.get("t", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if 0.0 <= s <= t:
+                clean[str(key)] = {"s": s, "t": t}
+        self._db = clean
 
     @staticmethod
     def _key(payload: str, category: str) -> str:
@@ -1353,31 +1380,29 @@ class PayloadEngine:
         except Exception as exc:
             logger.debug(f"[PayloadEngine] Legacy wordlist yükleme hatası: {exc!r}")
 
-        # Dedup
-        seen: Set[str] = set()
-        unique: List[str] = []
-        for p in all_payloads:
-            if p and p not in seen:
-                seen.add(p)
-                unique.append(p)
-        all_payloads = unique
+        base = _ordered_unique(all_payloads)
 
-        # 5. Mutasyon
-        if apply_mutations and all_payloads:
-            all_payloads = self.mutator.mutate_all(
-                all_payloads,
-                max_per_payload=mutation_variants,
-                total_limit=limit * 3,
-            )
+        # 5-6. Mutasyon + encoding varyantları — temel yüklerle DÖNÜŞÜMLÜ birleşir.
+        # Eskiden: mutasyon her yükün ardına 4 varyant ekliyor, encoding sonra tüm
+        # listeyi kümeye çeviriyordu → sıra her süreçte rastgele, limit kesimi en
+        # önemli temel yüklerin çoğunu (20'nin 14-18'i) atıyordu: WAF'lı hedefte hem
+        # tespit düşüyor hem tarama tekrarlanamıyordu. Şimdi: temel / mutasyon /
+        # encoding katmanları sırayla birer birer dizilir; her biri adil pay alır,
+        # sonuç belirlenimli.
+        mutants: List[str] = []
+        if apply_mutations and base:
+            for p in base:
+                if len(mutants) >= limit:
+                    break
+                mutants.extend(self.mutator.mutate(p, max_variants=mutation_variants)[1:])
+        encoded: List[str] = []
+        if apply_encoding and base:
+            for p in base[:max(1, limit // 3)]:
+                encoded.extend(self.encoder.generate_list(p)[1:])
+        all_payloads = _round_robin(base, mutants[:limit], encoded[:limit]) \
+            if (mutants or encoded) else base
 
-        # 6. Encoding varyantları
-        if apply_encoding and all_payloads:
-            enc_payloads: List[str] = []
-            for p in all_payloads[:min(len(all_payloads), limit // 3)]:
-                enc_payloads.extend(self.encoder.generate_list(p))
-            all_payloads = list({*all_payloads, *enc_payloads})
-
-        # 7. Skor bazlı sıralama
+        # 7. Skor bazlı sıralama (kararlı sıralama: eşit skorda yukarıdaki sıra korunur)
         if rank_by_score and all_payloads:
             all_payloads = self.scorer.rank(all_payloads, category)
 
