@@ -149,13 +149,13 @@ def _activate_tor(cfg: dict) -> bool:
         try:
             from websecure.core.http import set_power_flags
             set_power_flags(tor_active=True)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.cli.interactive._activate_tor", _swallowed)
         try:
             from websecure.core.circuit_breaker import reset_circuit_breaker
             reset_circuit_breaker()  # cfg=None → picks up tolerant env defaults
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.cli.interactive._activate_tor", _swallowed)
         # KRİTİK gizlilik: yalnız proxied requests.Session Tor'dan geçiyordu; ham
         # socket.create_connection (TLS scanner ~12 probe, ws_fuzz, port kontrolü)
         # ve proxy'siz doğrudan requests çağrıları GERÇEK IP ile bağlanıyordu +

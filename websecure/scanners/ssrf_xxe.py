@@ -405,7 +405,8 @@ def _probe_xml_paths(base: str, session) -> List[str]:
     try:
         from websecure.core.fp_reducer import SoftNotFoundBaseline as _SNFB
         _bl = _SNFB.for_target(session, base)
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.ssrf_xxe._probe_xml_paths", _swallowed)
         _bl = None
     for path in _XML_PATHS:
         url = urljoin(base + "/", path.lstrip("/"))
@@ -524,7 +525,8 @@ class SSRFScanner(BaseScanner):
                 injected = self.inject_param(url, param, payload)
                 try:
                     resp = self.session.get(injected, timeout=8)
-                except Exception:
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "scanners.ssrf_xxe._scan_ldap_injection", _swallowed)
                     continue
                 text = resp.text or ""
                 for sig in ldap_error_sigs:
@@ -596,7 +598,8 @@ class SSRFScanner(BaseScanner):
                 injected = self.inject_param(url, param, payload)
                 try:
                     resp = self.session.get(injected, timeout=5, allow_redirects=False)
-                except Exception:
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "scanners.ssrf_xxe._scan_dns_rebinding", _swallowed)
                     continue
                 text = resp.text or ""
                 if resp.status_code in (200, 301, 302, 307):

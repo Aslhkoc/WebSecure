@@ -242,8 +242,8 @@ class Database:
         except Exception:
             try:
                 conn.rollback()
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "db.database.connection", _swallowed)
             raise
         finally:
             conn.close()

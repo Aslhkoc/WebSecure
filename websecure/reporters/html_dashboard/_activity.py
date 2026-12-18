@@ -2,6 +2,7 @@
 
 websecure.reporters.html_dashboard paketinin parçası (O3 bölme; çıktı HTML'i değişmedi)."""
 from __future__ import annotations
+import logging
 
 from websecure.reporters.html_dashboard._common import (
     _escape,
@@ -22,7 +23,8 @@ def _render_attack_attempts(results: dict) -> str:
         try:
             from websecure.core.http import snapshot_attack_attempts
             attempts = snapshot_attack_attempts()
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "reporters.html_dashboard._activity._render_attack_attempts", _swallowed)
             attempts = None
     if not isinstance(attempts, list) or not attempts:
         return ""

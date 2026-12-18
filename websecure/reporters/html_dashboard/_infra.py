@@ -82,7 +82,8 @@ def _parse_nmap_ssl_cert(text: str) -> dict:
                     try:
                         vals = name_obj.get_attributes_for_oid(oid)
                         return vals[0].value if vals else ""
-                    except Exception:
+                    except Exception as _swallowed:
+                        _logger.debug("%s yutuldu: %r", "reporters.html_dashboard._infra._attr", _swallowed)
                         return ""
                 from cryptography.x509.oid import NameOID as _NameOID
                 _icn = _attr(_c.issuer, _NameOID.COMMON_NAME)
@@ -101,8 +102,8 @@ def _parse_nmap_ssl_cert(text: str) -> dict:
                     _ks = _c.public_key().key_size
                     if _ks:
                         cert["key_bits"] = int(_ks)
-                except Exception:
-                    pass
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "reporters.html_dashboard._infra._parse_nmap_ssl_cert", _swallowed)
             except Exception as _pem_e:
                 _logger.debug(f"[reporters.html_dashboard] PEM decode skipped: {_pem_e!r}")
 

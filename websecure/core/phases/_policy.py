@@ -291,7 +291,8 @@ def _offensive_target_score(url: str) -> int:
         from websecure.core.utils.net import is_static_asset as _isa
         if _isa(u):
             score -= 80
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._policy._offensive_target_score", _swallowed)
         if low.split("?", 1)[0].endswith(
                 (".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
                  ".woff", ".woff2", ".ttf", ".map", ".webp", ".mp4", ".pdf")):
@@ -330,7 +331,8 @@ def _prioritize_offensive_targets(ctx) -> None:
     try:
         from websecure.core.http import tor_active as _tor_active
         _tor = bool(_tor_active())
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._policy._prioritize_offensive_targets", _swallowed)
         _tor = False
     _off = (cfg.get("offensive") or {}) if isinstance(cfg, dict) else {}
     try:
@@ -491,7 +493,8 @@ def _safe(ctx, fn: Callable[[], None], phase_id: str) -> None:
                         try:
                             from websecure.core.http import tor_active as _tor_active
                             _tor_on = bool(_tor_active())
-                        except Exception:
+                        except Exception as _swallowed:
+                            _logger.debug("%s yutuldu: %r", "core.phases._policy._safe", _swallowed)
                             _tor_on = False
                         if _tor_on:
                             phase_timeout = max(
@@ -503,10 +506,10 @@ def _safe(ctx, fn: Callable[[], None], phase_id: str) -> None:
                                 phase_timeout * _STEALTH_WATCHDOG_FACTOR,
                                 _STEALTH_OFFENSIVE_WATCHDOG_FLOOR,
                             )
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.phases._policy._safe", _swallowed)
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._policy._safe", _swallowed)
 
     # sqlmap: süre artık FİRM bütçeyle sınırlı (kullanıcı talebi 2026-06-15, bkz
     # _resolve_sqlmap_budget). ASIL tavan subprocess'tedir (wrapper.scan run_timeout);
@@ -517,8 +520,8 @@ def _safe(ctx, fn: Callable[[], None], phase_id: str) -> None:
     if phase_id == "sqlmap":
         try:
             phase_timeout = _resolve_sqlmap_budget(ctx) + 300
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._policy._safe", _swallowed)
 
     def _phase_fn():
         # Faz watchdog'unun SONLU süresini faz thread'ine ilan et → runner'lar
@@ -528,22 +531,23 @@ def _safe(ctx, fn: Callable[[], None], phase_id: str) -> None:
                 _PHASE_WATCHDOG_DEADLINE.value = _t.monotonic() + float(phase_timeout)
             else:
                 _PHASE_WATCHDOG_DEADLINE.value = None
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._policy._phase_fn", _swallowed)
         # Each phase thread sets its own active-phase context so that http.py's
         # idempotent-first policy uses the correct phase name (not a stale one
         # from a previously executed phase, e.g. "discovery").
         try:
             from websecure.core.http import set_active_phase as _set_ap
             _set_ap(phase_id)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._policy._phase_fn", _swallowed)
         # Hata yakalama bu thread'in içinde yapılır → thread-local, race-free.
         # BaseException (KeyboardInterrupt/SystemExit dahil) yakalanır ki main
         # thread'e sızıp taramayı bozmasın; yalnızca err dict'ine yazılır.
         try:
             fn()
         except BaseException as e:  # noqa: BLE001 — kasıtlı: faz hatasını izole et
+            _logger.debug("%s yutuldu: %r", "core.phases._policy._phase_fn", e)
             err["type"] = type(e).__name__
             err["error"] = str(e)
             err["trace"] = "".join(
@@ -575,12 +579,12 @@ def _safe(ctx, fn: Callable[[], None], phase_id: str) -> None:
         try:
             from websecure.core.http import mark_phase_abandoned as _mark_abandoned
             _mark_abandoned(phase_id)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._policy._safe", _swallowed)
         try:
             kill_phase_children(phase_id)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._policy._safe", _swallowed)
         if _SCAN_CANCEL.is_set():
             _logger.info("[phases] Phase '%s' cancelled by user (Ctrl+C)", phase_id)
         else:

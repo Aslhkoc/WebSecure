@@ -86,7 +86,8 @@ class _CallbackHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length).decode("utf-8", "ignore")
             try:
                 return json.loads(raw)
-            except Exception:
+            except ValueError as _swallowed:
+                logger.debug("%s yutuldu: %r", "core.xss_callback._parse_body", _swallowed)
                 return {k: v[0] if isinstance(v, list) and v else ""
                         for k, v in parse_qs(raw, keep_blank_values=True).items()}
         return {}
@@ -297,7 +298,8 @@ def parse_storage_str(raw: str) -> Dict[str, str]:
         decoded = unquote(raw)
         obj = json.loads(decoded)
         return {str(k): str(v) for k, v in obj.items()} if isinstance(obj, dict) else {}
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "core.xss_callback.parse_storage_str", _swallowed)
         return {}
 
 

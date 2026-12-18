@@ -150,7 +150,8 @@ def _ip_is_private(ip: str) -> bool:
     try:
         import ipaddress
         return ipaddress.ip_address(ip).is_private
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.nmap._ip_is_private", _swallowed)
         return False
 
 
@@ -162,7 +163,8 @@ def _cdn_vendor_for_ip(ip: str) -> Optional[str]:
         for cidr, vendor in _CDN_CIDRS:
             if addr in ipaddress.ip_network(cidr):
                 return vendor
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.nmap._cdn_vendor_for_ip", _swallowed)
         return None
     return None
 
@@ -191,10 +193,12 @@ def _resolve_aliases(host: str) -> Tuple[Optional[str], List[str]]:
         name, aliases, ips = _socket.gethostbyname_ex(host)
         all_names = [name] + list(aliases or [])
         return (ips[0] if ips else None), all_names
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.nmap._resolve_aliases", _swallowed)
         try:
             return _socket.gethostbyname(host), [host]
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "integrations.nmap._resolve_aliases", _swallowed)
             return None, [host]
 
 
@@ -202,7 +206,8 @@ def _crtsh_candidate_hosts(domain: str, timeout: float = 8.0) -> List[str]:
     """crt.sh sertifika şeffaflık kayıtlarından subdomain adayları topla."""
     try:
         import requests as _rq
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.nmap._crtsh_candidate_hosts", _swallowed)
         return []
     out: set = set()
     try:
@@ -231,7 +236,8 @@ def _verify_origin(ip: str, host: str, timeout: float = 6.0) -> Tuple[bool, int]
     """
     try:
         import requests as _rq
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.nmap._verify_origin", _swallowed)
         return False, 0
     for scheme in ("https", "http"):
         try:
@@ -244,7 +250,8 @@ def _verify_origin(ip: str, host: str, timeout: float = 6.0) -> Tuple[bool, int]
             )
             if r.status_code < 500 and (r.content or r.headers):
                 return True, r.status_code
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "integrations.nmap._verify_origin", _swallowed)
             continue
     return False, 0
 
@@ -391,7 +398,8 @@ def _npcap_allows_nonadmin() -> bool:
         return False
     try:
         import winreg
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.nmap._npcap_allows_nonadmin", _swallowed)
         return False
     # 64-bit Python WOW6432Node'u açıkça açar; 32-bit'te SOFTWARE\Npcap zaten
     # oraya yönlenir. İkisini de dene.
@@ -402,7 +410,8 @@ def _npcap_allows_nonadmin() -> bool:
                 return int(val) == 0
         except FileNotFoundError:
             continue
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "integrations.nmap._npcap_allows_nonadmin", _swallowed)
             continue
     return False
 
@@ -418,7 +427,8 @@ def _is_root() -> bool:
     try:
         import ctypes
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.nmap._is_root", _swallowed)
         return False
 
 
@@ -428,8 +438,8 @@ def _rm_xml(path: Optional[str]) -> None:
         return
     try:
         os.remove(path)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.nmap._rm_xml", _swallowed)
 
 
 def _run_nmap(binary: str, args: List[str], target: str,

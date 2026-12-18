@@ -414,8 +414,8 @@ def _probe_differential(
         finally:
             try:
                 sock.close()
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.request_smuggling._drain", _swallowed)
         return b"".join(chunks)
 
     _SMUGGLE_MARKERS = (b"Unrecognized method", b"GPOST", b"Invalid method")

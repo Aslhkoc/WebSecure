@@ -354,7 +354,8 @@ class HeaderScanner(BaseScanner):
             }
             try:
                 resp = self.session.get(url, headers=payload_headers, timeout=8)
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "scanners.infrastructure._test_hop_by_hop", _swallowed)
                 continue
             text = resp.text or ""
 
@@ -375,8 +376,8 @@ class HeaderScanner(BaseScanner):
                             ),
                         )
                         return
-                except Exception:
-                    pass
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "scanners.infrastructure._test_hop_by_hop", _swallowed)
 
             # Cache poisoning: yalnız Connection-strip DİREKTİFİ yanıtı değiştirdiyse.
             # FP FIX: eski kontrol düz GET ile karşılaştırıyordu → garbage header'ın
@@ -393,8 +394,8 @@ class HeaderScanner(BaseScanner):
                         evidence=f"Response differs by {abs(len(text)-len(control.text or ''))} bytes when {drop_hdr} is marked hop-by-hop (vs same header without Connection-strip)",
                     )
                     return
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "scanners.infrastructure._test_hop_by_hop", _swallowed)
 
 # ============================================================================
 # SECTION 2: TLS SCANNER (formerly tls.py)
@@ -511,6 +512,7 @@ class PySSLCertChecker:
                     ver = ss.version()
                     alpn = ss.selected_alpn_protocol()
         except Exception as e:
+            _logger.debug("%s yutuldu: %r", "scanners.infrastructure.check", e)
             # Hata durumunda hemen pes etme, alternatif yöntemi dene
             problems.append(f"Socket connection error: {e}")
 
@@ -526,8 +528,10 @@ class PySSLCertChecker:
                         # Convert PEM cert to DER bytes for _extract_cert_details
                         der = _pem_cert.public_bytes(_CryptoEncoding.DER)
                     except Exception as ex:
+                        _logger.debug("%s yutuldu: %r", "scanners.infrastructure.check", ex)
                         problems.append(f"PEM parsing error: {ex}")
             except Exception as e:
+                _logger.debug("%s yutuldu: %r", "scanners.infrastructure.check", e)
                 problems.append(f"Alternative cert fetch failed: {e}")
 
         # Detayları çıkar

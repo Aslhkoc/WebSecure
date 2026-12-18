@@ -267,7 +267,8 @@ class APIServer:
             repo = TenantRepository(self._db)
             tenant = repo.get_by_api_key(api_key)
             return tenant.id if tenant else None
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "api.server.resolve_tenant", _swallowed)
             # DB yoksa key'i tenant_id olarak kullan
             return api_key if api_key else None
 
@@ -295,6 +296,7 @@ class APIServer:
             )
             return _ok([self._to_dict(s) for s in scans])
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._list_scans", exc)
             return _err(503, f"DB hatası: {exc}")
 
     def _create_scan(self, ctx: Dict) -> Tuple[int, Any]:
@@ -314,6 +316,7 @@ class APIServer:
             ScanRepository(self._db).create(scan)
             return _created(self._to_dict(scan))
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._create_scan", exc)
             return _err(503, f"DB hatası: {exc}")
 
     def _get_scan(self, ctx: Dict) -> Tuple[int, Any]:
@@ -325,6 +328,7 @@ class APIServer:
                 return _err(404, f"Tarama bulunamadı: {scan_id}")
             return _ok(self._to_dict(scan))
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._get_scan", exc)
             return _err(503, f"DB hatası: {exc}")
 
     def _scan_findings(self, ctx: Dict) -> Tuple[int, Any]:
@@ -335,6 +339,7 @@ class APIServer:
             findings = FindingRepository(self._db).list_by_scan(scan_id, include_fp)
             return _ok([self._to_dict(f) for f in findings])
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._scan_findings", exc)
             return _err(503, f"DB hatası: {exc}")
 
     def _scan_score(self, ctx: Dict) -> Tuple[int, Any]:
@@ -354,6 +359,7 @@ class APIServer:
             snap = calc.calculate(scan_id, target, [self._to_dict(f) for f in findings])
             return _ok(snap.to_dict())
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._scan_score", exc)
             return _err(503, f"Skor hatası: {exc}")
 
     def _search_findings(self, ctx: Dict) -> Tuple[int, Any]:
@@ -372,6 +378,7 @@ class APIServer:
             )
             return _ok([self._to_dict(f) for f in findings])
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._search_findings", exc)
             return _err(503, f"DB hatası: {exc}")
 
     def _mark_fp(self, ctx: Dict) -> Tuple[int, Any]:
@@ -384,6 +391,7 @@ class APIServer:
                 return _err(404, f"Bulgu bulunamadı: {finding_id}")
             return _ok({"finding_id": finding_id, "false_positive": is_fp})
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._mark_fp", exc)
             return _err(503, f"DB hatası: {exc}")
 
     def _score_trend(self, ctx: Dict) -> Tuple[int, Any]:
@@ -402,6 +410,7 @@ class APIServer:
                 return _err(400, "target veya project_id gerekli")
             return _ok(trend.to_dict())
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._score_trend", exc)
             return _err(503, f"Trend hatası: {exc}")
 
     def _fp_rules(self, ctx: Dict) -> Tuple[int, Any]:
@@ -412,6 +421,7 @@ class APIServer:
             rules = learner.list_rules(tenant_id=tenant_id)
             return _ok([r.to_dict() for r in rules])
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._fp_rules", exc)
             return _err(503, f"FP hatası: {exc}")
 
     def _list_plugins(self, ctx: Dict) -> Tuple[int, Any]:
@@ -430,6 +440,7 @@ class APIServer:
                 for p in plugins
             ])
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._list_plugins", exc)
             return _err(503, f"Plugin hatası: {exc}")
 
     def _run_plugin(self, ctx: Dict) -> Tuple[int, Any]:
@@ -443,6 +454,7 @@ class APIServer:
             findings = get_marketplace().run(plugin_name, target, options)
             return _ok({"plugin": plugin_name, "target": target, "findings": findings})
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._run_plugin", exc)
             return _err(503, f"Plugin çalıştırma hatası: {exc}")
 
     def _correlate(self, ctx: Dict) -> Tuple[int, Any]:
@@ -458,6 +470,7 @@ class APIServer:
             report = engine.report(matches)
             return _ok(report)
         except Exception as exc:
+            logger.debug("%s yutuldu: %r", "api.server._correlate", exc)
             return _err(503, f"Korelasyon hatası: {exc}")
 
     # ------------------------------------------------------------------
@@ -470,7 +483,8 @@ class APIServer:
         from dataclasses import asdict
         try:
             return asdict(obj)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "api.server._to_dict", _swallowed)
             return vars(obj)
 
     # ------------------------------------------------------------------

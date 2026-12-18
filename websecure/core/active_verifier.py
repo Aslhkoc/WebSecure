@@ -319,11 +319,13 @@ class Requester:
     def _wrap(variant: str, r: Any, poc: str) -> Sent:
         try:
             text = r.text or ""
-        except Exception:  # noqa: BLE001
+        except Exception as _swallowed:  # noqa: BLE001
+            _logger.debug("%s yutuldu: %r", "core.active_verifier._wrap", _swallowed)
             text = ""
         try:
             headers = {str(k).lower(): str(v) for k, v in (r.headers or {}).items()}
-        except Exception:  # noqa: BLE001
+        except Exception as _swallowed:  # noqa: BLE001
+            _logger.debug("%s yutuldu: %r", "core.active_verifier._wrap", _swallowed)
             headers = {}
         return Sent(variant, int(getattr(r, "status_code", 0) or 0), text, headers, poc)
 
@@ -591,7 +593,8 @@ class SQLiVerifier(Verifier):
         try:
             from websecure.core.response_analyzer import SQLErrorDetector
             return set(SQLErrorDetector.extract_fingerprints(text or ""))
-        except Exception:  # noqa: BLE001
+        except Exception as _swallowed:  # noqa: BLE001
+            _logger.debug("%s yutuldu: %r", "core.active_verifier._errors", _swallowed)
             return set()
 
     def replay_signal(self, finding: Dict[str, Any], base: Optional[Sent], s: Sent) -> bool:
@@ -863,7 +866,8 @@ class SensitiveFileVerifier(_ResourceVerifier):
             from websecure.scanners.passive_recon import (file_content_signature,
                                                           looks_like_html_shell)
             return file_content_signature, looks_like_html_shell
-        except Exception:  # noqa: BLE001 — imza tablosu yoksa yalnız kontrol+sır kanıtı
+        except Exception as _swallowed:  # noqa: BLE001 — imza tablosu yoksa yalnız kontrol+sır kanıtı
+            _logger.debug("%s yutuldu: %r", "core.active_verifier._checks", _swallowed)
             return (lambda f, c: None), (lambda c, ct: "<html" in (c or "")[:2048].lower())
 
     def verify(self, point: InjectionPoint, finding: Dict[str, Any],

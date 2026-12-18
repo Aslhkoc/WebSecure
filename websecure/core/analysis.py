@@ -59,7 +59,8 @@ def html_input_name(tag: Any) -> str:
     alanlarına hiç yük gitmez."""
     try:
         return str(tag.get("name") or tag.get("id") or "").strip()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.analysis.html_input_name", _swallowed)
         return ""
 
 

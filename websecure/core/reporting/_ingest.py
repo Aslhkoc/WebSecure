@@ -2,6 +2,7 @@
 
 websecure.core.reporting paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
+import logging
 
 import os
 import pathlib
@@ -51,6 +52,7 @@ def add_session(user: str, cookies: dict, headers: Optional[dict] = None, origin
             if r.status_code < 400:
                 verified = True
         except Exception as exc:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._ingest.add_session", exc)
             log_warn(f"[reporting] Session liveness check failed for {origin_url}: {exc!r}")
             
     entry = {
@@ -103,8 +105,8 @@ def reset() -> None:
     try:
         from websecure.core.http import clear_attack_attempts
         clear_attack_attempts()
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._ingest.reset", _swallowed)
 
 
 # add_result -> learned.txt geri-besleme döngüsü için "öğrenilebilir" enjeksiyon
@@ -163,6 +165,7 @@ def _attach_runtime_telemetry(results: Dict[str, Any]) -> None:
         if attempts:
             results["attack_attempts"] = attempts
     except Exception as exc:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._ingest._attach_runtime_telemetry", exc)
         log_warn(f"[reporting] attack-attempt telemetry flush skipped: {exc!r}")
 
 
@@ -241,10 +244,10 @@ def _hoist_injection_evidence(it: Dict[str, Any]) -> None:
                 elif _pl:
                     rl += ["", f"[*] Gönderilen payload: {_pl}"]
                 it["request"] = "\n".join(rl)
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as _swallowed:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._ingest._hoist_injection_evidence", _swallowed)
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._ingest._hoist_injection_evidence", _swallowed)
 
 
 def add_result(bucket: str, item: Any) -> None:
@@ -297,6 +300,7 @@ def add_result(bucket: str, item: Any) -> None:
             if _auth_sev and not _sev_exempt and not (_would_inflate and not _has_locus):
                 it["severity"] = _auth_sev
         except Exception as _cv_exc:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._ingest.add_result", _cv_exc)
             log_warn(f"[reporting] CVSS severity resolution skipped: {_cv_exc!r}")
 
         # İÇERİKSİZ junk bulguları (severity var ama url/payload/evidence yok) Info'ya
@@ -372,8 +376,8 @@ def add_result(bucket: str, item: Any) -> None:
                 and safe_it.get("verified") is not False):
             from websecure.core.payloads import record_learned_payload as _rlp
             _rlp(bucket, _pl)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._ingest.add_result", _swallowed)
 
 # _console_alert backward compat alias
 def _console_alert(bucket, item):  # noqa: E302
@@ -408,6 +412,7 @@ def _save_evidence_artifact(item: Dict[str, Any], suffix: str, content: str) -> 
         item["evidence_files"].append(path)
             
     except Exception as e:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._ingest._save_evidence_artifact", e)
         log_err(f"Failed to save evidence artifact: {e}")
 
 

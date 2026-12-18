@@ -233,8 +233,8 @@ class _BaseOSAT:
         if obj is not None:
             try:
                 await obj.aclose()
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.oast.aclose", _swallowed)
 
 class GenericOSATClient(_BaseOSAT, IOSATClient):
     async def new_token(self) -> str:
@@ -467,8 +467,8 @@ def _close_loop(loop, client=None) -> None:
         _logger.debug("[OAST] istemci kapatma hatası: %r", exc)
     try:
         loop.run_until_complete(loop.shutdown_asyncgens())
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.oast._close_loop", _swallowed)
     loop.close()
 
 
@@ -481,7 +481,8 @@ def poll_events_sync(client: IOSATClient, tokens: Sequence[str], timeout: Option
             coro = asyncio.wait_for(coro, timeout)
         try:
             return loop.run_until_complete(coro)
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.oast._run", _swallowed)
             return []
         finally:
             _close_loop(loop, client)

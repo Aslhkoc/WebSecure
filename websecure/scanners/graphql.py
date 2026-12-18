@@ -866,7 +866,8 @@ class GraphQLInjectionProbe:
         try:
             qt = (schema_j.get("data") or {}).get("__schema", {}).get("queryType") or {}
             fields = (qt.get("fields") or [])[:10]
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.graphql.run", _swallowed)
             fields = []
 
         if not fields:

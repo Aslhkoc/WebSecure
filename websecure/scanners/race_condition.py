@@ -99,8 +99,8 @@ def _authed_session(base: Any = None) -> Any:
                 _v = bh.get(_h)
                 if _v:
                     s.headers[_h] = _v
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.race_condition._authed_session", _swallowed)
     return s
 
 
@@ -629,8 +629,8 @@ class GateTechniqueExploiter(BaseScanner):
             finally:
                 try:
                     sock.close()
-                except Exception:
-                    pass
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "scanners.race_condition._fire", _swallowed)
 
         threads = [ContextThread(target=_fire, args=(s,)) for s in sockets]
         for t in threads:
@@ -752,7 +752,8 @@ class RaceAuthBypassProber(BaseScanner):
                 r_check = self.session.get(url, timeout=4)
                 if not self.path_exists(r_check):  # soft-404 baseline: catch-all hedefte hayalet-endpoint race testini önler
                     continue
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.race_condition._probe_session_race", _swallowed)
                 continue
 
             session_ids: List[str] = []
@@ -817,7 +818,8 @@ class RaceDoubleSpendProber(BaseScanner):
                 r_check = self.session.get(url, timeout=3)
                 if not self.path_exists(r_check):  # soft-404 baseline: catch-all hedefte hayalet-endpoint race testini önler
                     continue
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.race_condition.run", _swallowed)
                 continue
 
             finding = self._probe_parallel(url, payload, n_threads)
@@ -975,7 +977,8 @@ class HTTP2ConcurrentStreamProber(BaseScanner):
                 r_check = self.session.get(url, timeout=4)
                 if not self.path_exists(r_check):  # soft-404 baseline: catch-all hedefte hayalet-endpoint race testini önler
                     continue
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.race_condition.run", _swallowed)
                 continue
 
             finding = self._race_http2(url)
@@ -1542,7 +1545,8 @@ class InventoryRaceProber(BaseScanner):
                 r_check = self.session.get(url, timeout=3)
                 if not self.path_exists(r_check):  # soft-404 baseline: catch-all hedefte hayalet-endpoint race testini önler
                     continue
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.race_condition.run", _swallowed)
                 continue
 
             finding = self._probe_inventory_race(url, payload)

@@ -164,8 +164,8 @@ def _cookies_samesite_none(resp) -> bool:
         raw_cookies = resp.raw.headers.getlist("set-cookie")
         if raw_cookies:
             return any("samesite=none" in v.lower() for v in raw_cookies)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.clickjacking._cookies_samesite_none", _swallowed)
     sc = resp.headers.get("Set-Cookie", "")
     return "samesite=none" in sc.lower()
 

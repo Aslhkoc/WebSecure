@@ -236,7 +236,8 @@ def _runner_browser_crawler(ctx) -> None:
                 u for u in (result.endpoints + result.api_endpoints + result.spa_routes)
                 if _same_site(u, url) and not _is_junk(u) and not _is_stream(u)
             }
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._discovery._runner_browser_crawler", _swallowed)
             new_urls = set(result.endpoints + result.api_endpoints + result.spa_routes)
         ctx_results = _results_dict(ctx)
         _merge_endpoints(ctx_results, sorted(new_urls))

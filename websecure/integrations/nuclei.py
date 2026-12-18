@@ -498,8 +498,8 @@ class NucleiWrapper(ToolIntegration):
         finally:
             try:
                 os.remove(output_file)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "integrations.nuclei.scan", _swallowed)
 
     # ------------------------------------------------------------------
     # Komut oluşturucu

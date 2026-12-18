@@ -906,8 +906,8 @@ class LiveMonitor:
             url = mask_known_secrets(url)
             param = mask_known_secrets(param)
             payload = mask_known_secrets(payload)
-        except Exception:  # noqa: BLE001 — maskeleme asla isteği/izlemeyi kesmesin
-            pass
+        except Exception as _swallowed:  # noqa: BLE001 — maskeleme asla isteği/izlemeyi kesmesin
+            _logger.debug("%s yutuldu: %r", "core.live_monitor.log_request", _swallowed)
         with self._lock:
             self._counters["requests"] += 1
             n = self._counters["requests"]

@@ -625,8 +625,8 @@ def _enable_dpi_awareness() -> None:
     try:
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.monitor_window._enable_dpi_awareness", _swallowed)
 
 
 def run(events_path: Path) -> None:

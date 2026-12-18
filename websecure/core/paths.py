@@ -35,6 +35,7 @@ Ortam değişkeni override'ları
 - ``WEBSECURE_CONFIG`` : kullanılacak config.json yolunu zorlar.
 """
 from __future__ import annotations
+import logging
 
 import os
 import sys
@@ -235,6 +236,6 @@ def ensure(path: Path) -> Path:
     """
     try:
         path.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.paths.ensure", _swallowed)
     return path

@@ -177,7 +177,8 @@ try:
     _ICANN_EXTRACT = _tldextract_mod.TLDExtract(
         suffix_list_urls=(), include_psl_private_domains=False
     )
-except Exception:  # pragma: no cover - tldextract yoksa
+except Exception as _swallowed:  # pragma: no cover - tldextract yoksa
+    logger.debug("%s yutuldu: %r", "scanners.subdomain_takeover.<module>", _swallowed)
     _PSL_EXTRACT = None
     _ICANN_EXTRACT = None
 

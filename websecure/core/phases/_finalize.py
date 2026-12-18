@@ -32,7 +32,8 @@ def run_reporting_and_integration(ctx) -> None:
     try:
         from websecure.core import paths as _ws_paths
         _default_out = str(_ws_paths.output_dir()) if _ws_paths.is_frozen() else "output"
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._finalize.run_reporting_and_integration", _swallowed)
         _default_out = "output"
     _out_dir = str(_rep_cfg.get("output_dir") or cfg.get("output_dir") or _default_out)
     try:

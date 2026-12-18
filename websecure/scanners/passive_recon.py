@@ -175,7 +175,8 @@ try:
     from websecure.scanners.js_analyzer import classify_client_secret as _classify_secret
     from websecure.scanners.js_analyzer import redact_secret as _redact_secret
     from websecure.scanners.js_analyzer import secret_finding_type as _secret_finding_type
-except Exception:  # pragma: no cover - defensive
+except Exception as _swallowed:  # pragma: no cover - defensive
+    logger.debug("%s yutuldu: %r", "scanners.passive_recon.<module>", _swallowed)
     _JS_SECRET_PATTERNS = None
 
     def _classify_secret(secret_type: str, value: str):

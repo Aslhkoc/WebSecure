@@ -56,7 +56,8 @@ class WAFBypassScanner:
             from websecure.scanners.base import BaseScanner
             # Compose rather than inherit to avoid circular import risk
             self._base = BaseScanner(session=session, results=results, debug=debug)
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.waf_bypass._scanner.__init__", _swallowed)
             self._base = None
 
         self.session = (self._base.session if self._base else None) or session

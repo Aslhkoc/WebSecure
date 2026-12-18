@@ -146,7 +146,8 @@ def _target_reachability_gate(session, base_url, cfg, results) -> bool:
     try:
         from urllib3.util.retry import Retry as _Retry  # noqa: PLC0415
         _no_retry = _Retry(total=0, connect=0, read=0, redirect=0, status=0)
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "main._target_reachability_gate", _swallowed)
         _no_retry = 0
     _saved = []
     for _scheme in ("http://", "https://"):
@@ -154,8 +155,8 @@ def _target_reachability_gate(session, base_url, cfg, results) -> bool:
             _ad = session.get_adapter(_scheme)
             _saved.append((_ad, _ad.max_retries))
             _ad.max_retries = _no_retry
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "main._target_reachability_gate", _swallowed)
 
     alive = False
     last_err = ""
@@ -170,13 +171,14 @@ def _target_reachability_gate(session, base_url, cfg, results) -> bool:
                     alive = True
                     break
             except Exception as exc:
+                _logger.debug("%s yutuldu: %r", "main._target_reachability_gate", exc)
                 last_err = f"{type(exc).__name__}: {str(exc)[:120]}"
     finally:
         for _ad, _orig in _saved:
             try:
                 _ad.max_retries = _orig
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "main._target_reachability_gate", _swallowed)
 
     if alive:
         return True
@@ -202,7 +204,8 @@ def _target_reachability_gate(session, base_url, cfg, results) -> bool:
 
     try:
         _interactive = bool(sys.stdin) and sys.stdin.isatty()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "main._target_reachability_gate", _swallowed)
         _interactive = False
 
     if _interactive:
@@ -362,7 +365,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     try:
         from websecure.cli.commands import subcommand_names
         _subs = ", ".join(sorted(subcommand_names()))
-    except Exception:  # noqa: BLE001 — yardım metni opsiyonel
+    except Exception as _swallowed:  # noqa: BLE001 — yardım metni opsiyonel
+        _logger.debug("%s yutuldu: %r", "main._build_arg_parser", _swallowed)
         _subs = ""
     p = argparse.ArgumentParser(
         description="WebSecure hedef seçimi",
@@ -636,7 +640,8 @@ def _select_profile(cfg: dict, args) -> tuple[str, dict]:
             from websecure.core.profiles import normalize_profile_name as _norm_prof  # noqa: PLC0415
             _valid_profiles = set(_get_reg().list())
             profile = _norm_prof(profile)  # 'bugbounty'/'api-only'/'default' → kayıtlı ad
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "main._select_profile", _swallowed)
             _valid_profiles = {"aggressive", "stealth"}
         if profile not in _valid_profiles:
             print(f"[!] Bilinmeyen profil '{profile}'. Geçerli profiller: "
@@ -675,8 +680,8 @@ def main() -> None:
     for _stream in (sys.stdout, sys.stderr):
         try:
             _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "main.main", _swallowed)
 
     _print_banner()
     cfg = load_config()
@@ -849,8 +854,8 @@ def _abort_unreachable_scan(driver, session):
         _logger.debug(f"[gate] driver kapatma: {_q_exc!r}")
     try:
         getattr(session, "close", lambda: None)()
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "main._abort_unreachable_scan", _swallowed)
     try:
         from websecure.core.http import signal_scan_over as _sso  # noqa: PLC0415
         _sso()
@@ -1327,7 +1332,8 @@ def _correlate_cve(url, results, session, config):
     try:
         cve_cfg = ((config.get("offensive") or {}).get("cve") or {}) \
             if isinstance(config, dict) else {}
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "main._correlate_cve", _swallowed)
         cve_cfg = {}
     if not cve_cfg.get("enabled", True):
         return
@@ -1349,7 +1355,8 @@ def _correlate_cve(url, results, session, config):
     try:
         import os as _os
         cache_dir = _os.path.join(_os.path.expanduser("~"), ".websecure", "cve_cache")
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "main._correlate_cve", _swallowed)
         cache_dir = None
 
     try:
@@ -1532,7 +1539,8 @@ def _verify_and_exploit_cve(url, results, session, cfg):
     try:
         cve_cfg = ((cfg.get("offensive") or {}).get("cve") or {}) \
             if isinstance(cfg, dict) else {}
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "main._verify_and_exploit_cve", _swallowed)
         cve_cfg = {}
     if not cve_cfg.get("verify", True):
         return
@@ -1550,7 +1558,8 @@ def _verify_and_exploit_cve(url, results, session, cfg):
     try:
         _profile = str((cfg.get("scan") or {}).get("profile", "normal")) \
             if isinstance(cfg, dict) else "normal"
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "main._verify_and_exploit_cve", _swallowed)
         _profile = "normal"
     verifier = CVEVerifier(
         nuclei_wrapper=wrapper, active=active,
@@ -1594,7 +1603,8 @@ def _verify_and_exploit_cve(url, results, session, cfg):
     try:
         exploitation_on = bool((cfg.get("exploitation") or {}).get("enabled")) \
             if isinstance(cfg, dict) else False
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "main._verify_and_exploit_cve", _swallowed)
         exploitation_on = False
     if exploitation_on and confirmed:
         exploitable = []
@@ -1843,7 +1853,8 @@ if __name__ == "__main__":
                 # noinspection PyBroadException
                 try:
                     _bucket_data = get_bucket_results()
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "main.<module>", _swallowed)
                     _bucket_data = {}
                 _payload = dict(_res)
                 if _bucket_data:

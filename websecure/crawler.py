@@ -82,7 +82,8 @@ _JS_KEY_PATTERNS = [
 # js_analyzer leaf (yalnız core.reporting import eder) → cycle yok; yine de guard'lı.
 try:
     from websecure.scanners.js_analyzer import _SECRET_PATTERNS as _CANON_SECRET_PATTERNS
-except Exception:
+except Exception as _swallowed:
+    logger.debug("%s yutuldu: %r", "crawler.<module>", _swallowed)
     _CANON_SECRET_PATTERNS = None
 
 
@@ -430,20 +431,22 @@ class WebCrawler:
         modules can't be imported, the crawl simply relies on its deadline."""
         try:
             from websecure.core.http import scan_is_over as _over
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "crawler._scan_over_probe", _swallowed)
             def _over() -> bool:  # type: ignore[misc]
                 return False
         try:
             from websecure.core.phases import _SCAN_CANCEL as _cancel
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "crawler._scan_over_probe", _swallowed)
             _cancel = None
 
         def _probe() -> bool:
             try:
                 if _over():
                     return True
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "crawler._probe", _swallowed)
             return bool(_cancel is not None and _cancel.is_set())
 
         return _probe
@@ -688,7 +691,8 @@ class WebCrawler:
                             try:
                                 from websecure.core.analysis import infer_form_method as _ifm
                                 _form_method = _ifm(_form_action, inputs, _raw_method or "GET")
-                            except Exception:
+                            except Exception as _swallowed:
+                                logger.debug("%s yutuldu: %r", "crawler._analyze_content", _swallowed)
                                 _form_method = _raw_method or "GET"
                             forms_data.append({
                                 "action": _form_action,
@@ -911,7 +915,8 @@ def make_queue_governor(start_url: str):
                 if "{" in tm:  # dinamik placeholder içeriyor → bucketle
                     key = tm
                     cap = template_sample_cap(tm, _WS_PER_BUCKET_MAX)
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "crawler._allow", _swallowed)
                 key = None
         if key is not None:
             cur = buckets.get(key, 0)
@@ -991,7 +996,8 @@ class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
             # yayıncıya/ürüne girme" sorunu kökten çözülür, gerçek route'lar korunur.
             try:
                 from websecure.core.crawler import _url_template as _tmpl
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "crawler.discover", _swallowed)
                 _tmpl = lambda u: u  # noqa: E731
             _tmpl_counts: dict = {}
             _queued_set: set = set()
@@ -1044,7 +1050,8 @@ class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
                         try:
                             page.wait_for_load_state("networkidle", timeout=timeout_ms)
                             time.sleep(3) # Explicit fallback for heavy SPAs
-                        except Exception:
+                        except Exception as _swallowed:
+                            logger.debug("%s yutuldu: %r", "crawler.discover", _swallowed)
                             time.sleep(5) # Hard wait if state fails
                             page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
                         if not _same_host(page.url, start_url):
@@ -1136,7 +1143,8 @@ class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
                                             el.get_attribute("class") or "",
                                             el.get_attribute("href") or "",
                                         ])).lower()
-                                    except Exception:
+                                    except Exception as _swallowed:
+                                        logger.debug("%s yutuldu: %r", "crawler.discover", _swallowed)
                                         continue
                                     score = 2 if any(k in blob for k in _TRIGGER_KW) else 1
                                     scored.append((score, el))
@@ -1158,9 +1166,10 @@ class _PlaywrightStrategy(_BrowserDiscoveryStrategy):
                                             try:
                                                 page.keyboard.press("Escape")  # modali kapat
                                                 time.sleep(0.3)
-                                            except Exception:
-                                                pass
-                                    except Exception:
+                                            except Exception as _swallowed:
+                                                logger.debug("%s yutuldu: %r", "crawler.discover", _swallowed)
+                                    except Exception as _swallowed:
+                                        logger.debug("%s yutuldu: %r", "crawler.discover", _swallowed)
                                         continue
                                 if revealed:
                                     logger.info(

@@ -220,7 +220,8 @@ class CVEVerifier:
         if callable(checker):
             try:
                 return bool(checker())
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.cve_verifier._nuclei_available", _swallowed)
                 return False
         return True
 

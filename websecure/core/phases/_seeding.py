@@ -391,7 +391,8 @@ def _seed_parameterized_endpoints(ctx) -> None:
     def _fingerprint(resp) -> tuple:
         try:
             body = (resp.text or "").replace(_PARAM_CANARY, "")
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._seeding._fingerprint", _swallowed)
             body = ""
         return (int(getattr(resp, "status_code", 0) or 0), len(body))
 

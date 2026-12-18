@@ -136,7 +136,8 @@ class _UploadRCEExecutor(_ExecutorBase):
                         f"<{_ws_marker_ref}>(.*?)</{_ws_marker_ref}>", resp.text, re.DOTALL
                     )
                     return ws_m.group(1).strip() if ws_m else resp.text[:500]
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.chain_reactor._exec_upload._shell_inject", _swallowed)
                     return ""
 
             runner = WebShellCommandRunner(
@@ -297,6 +298,7 @@ class _UploadRCEExecutor(_ExecutorBase):
                             f"[ChainExploitRunner] Shell discovered via LFI: {direct}"
                         )
                         return direct
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.chain_reactor._exec_upload._discover_shell_via_lfi", _swallowed)
                     continue
         return None

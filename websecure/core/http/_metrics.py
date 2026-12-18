@@ -2,6 +2,7 @@
 
 websecure.core.http paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
+import logging
 
 import contextvars
 import random
@@ -84,8 +85,8 @@ def note_status_location(url: str, code: int) -> None:
                 HTTP_STATUS_LOCATIONS[path] = slot
             slot[cls] = int(slot.get(cls, 0)) + 1
             slot["last"] = int(code or 0)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.http._metrics.note_status_location", _swallowed)
 
 
 # ---------- Structural Metrics (phase + latency histogram + 403/429 trend) ----------

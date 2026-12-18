@@ -359,17 +359,20 @@ class OpenAPIImporter:
                     try:
                         import yaml
                         data = yaml.safe_load(r.text)
-                    except Exception:
+                    except Exception as _swallowed:
+                        _logger.debug("%s yutuldu: %r", "core.crawler.discover", _swallowed)
                         continue
                 else:
                     try:
                         data = r.json()
-                    except Exception:
+                    except Exception as _swallowed:
+                        _logger.debug("%s yutuldu: %r", "core.crawler.discover", _swallowed)
                         continue
                 if isinstance(data, dict) and "paths" in data:
                     _logger.info(f"[OpenAPIImporter] Spec found at {base + path}")
                     return data
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.crawler.discover", _swallowed)
                 continue
         return None
 
@@ -610,7 +613,8 @@ class APIVersionScanner:
                             source=f"version_scan:{r.status_code}",
                         ))
                         _logger.debug(f"[APIVersionScanner] {url} -> {r.status_code}")
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.crawler.scan", _swallowed)
                     continue
 
         _logger.info(f"[APIVersionScanner] {len(found)} endpoints discovered")
@@ -675,8 +679,8 @@ class ParameterMiner:
                 names.append(wl)
                 if len(names) >= 300:   # tavan: çekirdek + ~210 ek ad
                     break
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.crawler._resolve_wordlist", _swallowed)
         cls._WL_CACHE = names
         return names
 
@@ -736,7 +740,8 @@ class ParameterMiner:
             else:
                 r = session.post(url, data=params, timeout=8, allow_redirects=False)
             return len(r.content), r.status_code
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.crawler._request", _swallowed)
             return None
 
 

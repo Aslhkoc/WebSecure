@@ -66,7 +66,8 @@ def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
         try:
             from websecure.core.utils import apply_active_profile
             return apply_active_profile
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.scan_profile._get_apply_active_profile", _swallowed)
             return lambda c: c
 
     # Profil secenekleri: (numara, profil_id, etiket, aciklama)
@@ -88,7 +89,8 @@ def _offer_scan_profile_and_confirm(cfg: dict) -> tuple[str, dict]:
         extra_profiles = [
             name for name in registry.list() if name not in builtin_ids
         ]
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.scan_profile._offer_scan_profile_and_confirm", _swallowed)
         extra_profiles = []
 
     while True:

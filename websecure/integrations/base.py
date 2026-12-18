@@ -59,7 +59,8 @@ def _no_timeout_factor() -> int:
         f = int(os.environ.get("WEBSECURE_NOTIMEOUT_FACTOR", "") or
                 _NO_TIMEOUT_SUBPROC_FACTOR_DEFAULT)
         return f if f >= 1 else _NO_TIMEOUT_SUBPROC_FACTOR_DEFAULT
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.base._no_timeout_factor", _swallowed)
         return _NO_TIMEOUT_SUBPROC_FACTOR_DEFAULT
 
 
@@ -79,7 +80,8 @@ def effective_timeout(default):
         return None  # caller explicitly wants no subprocess timeout
     try:
         return max(default, default * _no_timeout_factor())
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.base.effective_timeout", _swallowed)
         return default
 
 
@@ -104,7 +106,8 @@ def _content_discovery_tor_cap() -> int:
         c = int(os.environ.get("WEBSECURE_TOR_DISCOVERY_CAP", "") or
                 _CONTENT_DISCOVERY_TOR_CAP_DEFAULT)
         return c if c >= 60 else _CONTENT_DISCOVERY_TOR_CAP_DEFAULT
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.base._content_discovery_tor_cap", _swallowed)
         return _CONTENT_DISCOVERY_TOR_CAP_DEFAULT
 
 
@@ -138,7 +141,8 @@ def content_discovery_timeout(default):
         return eff
     try:
         return max(60, min(int(eff), _content_discovery_tor_cap()))
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.base.content_discovery_timeout", _swallowed)
         return eff
 
 

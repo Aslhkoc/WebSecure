@@ -172,7 +172,8 @@ def is_junk_url(url: str) -> bool:
         return True
     try:
         path = urlparse(url).path or ""
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.utils.net.is_junk_url", _swallowed)
         return True
     if _TEMPLATE_SEG_RE.search(path) or _TEMPLATE_EXPR_RE.search(path):
         return True
@@ -220,7 +221,8 @@ def is_streaming_endpoint(url: str) -> bool:
         return False
     try:
         p = urlparse(url)
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.utils.net.is_streaming_endpoint", _swallowed)
         return False
     path = (p.path or "").lower()
     query = (p.query or "").lower()
@@ -245,7 +247,8 @@ def same_origin(url_a: str, url_b: str) -> bool:
         pa_port = pa.port or (443 if pa.scheme == "https" else 80)
         pb_port = pb.port or (443 if pb.scheme == "https" else 80)
         return (pa.scheme, pa.hostname, pa_port) == (pb.scheme, pb.hostname, pb_port)
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.utils.net.same_origin", _swallowed)
         return False
 
 # Bilinen çok-parçalı second-level domain'ler (eTLD+1 sezgiseli için).
@@ -317,7 +320,8 @@ def same_site(url_a: str, url_b: str) -> bool:
             return False
         rd_a = registrable_domain(ha)
         return bool(rd_a) and rd_a == registrable_domain(hb)
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.utils.net.same_site", _swallowed)
         return False
 
 
@@ -350,7 +354,8 @@ def is_tenant_backend_host(url: str) -> bool:
     eşleşmez (bkz. ``_TENANT_BACKEND_PATTERNS``)."""
     try:
         host = (urlparse(url).hostname or "").rstrip(".").lower()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.utils.net.is_tenant_backend_host", _swallowed)
         return False
     return bool(host) and any(p.match(host) for p in _TENANT_BACKEND_PATTERNS)
 
@@ -364,7 +369,8 @@ def host_matches(url: str, patterns) -> bool:
     tanınmayan ama yazılı yetki verilen kendi host'lar içindir."""
     try:
         host = (urlparse(url).hostname or "").rstrip(".").lower()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.utils.net.host_matches", _swallowed)
         return False
     if not host:
         return False
@@ -458,7 +464,8 @@ def validate_url(url: str) -> Tuple[bool, Optional[str], Optional[str]]:
         if p.scheme and p.netloc:
             return True, url, p.scheme
         return False, None, None
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.utils.net.validate_url", _swallowed)
         return False, None, None
 
 
@@ -530,5 +537,6 @@ def tor_dns_active() -> bool:
     try:
         from websecure.core.egress import is_global_tor_socket_active
         return is_global_tor_socket_active()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.utils.net.tor_dns_active", _swallowed)
         return False

@@ -184,7 +184,8 @@ class ScheduleEntry:
         try:
             nxt = datetime.fromisoformat(self.next_run)
             return datetime.now() >= nxt
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "cli.scheduler.is_due", _swallowed)
             return False
 
     def record_run(self, success: bool, duration_s: float, finding_count: int) -> None:

@@ -450,7 +450,8 @@ class CorrelationEngine:
         try:
             from dataclasses import asdict
             return asdict(finding)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "core.correlation_engine._finding_to_dict", _swallowed)
             return vars(finding)
 
 

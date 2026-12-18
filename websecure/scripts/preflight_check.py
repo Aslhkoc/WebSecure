@@ -184,15 +184,15 @@ def _run_gate(gate: Gate) -> Optional[bool]:
 # AŞAMAZ. Yeni sessiz yutma eklemek yerine `logger.debug(..., exc_info=True)` /
 # anlamlı işlem ekleyin. Mevcut yutmayı gerçekten azaltınca bu tabanı DÜŞÜRÜN
 # (asla yükseltmeyin — tek yön cırcırı).
-SILENT_SWALLOW_BASELINE = 151
+SILENT_SWALLOW_BASELINE = 0
 
 
-def count_silent_swallows() -> Optional[int]:
-    """`websecure` genelinde S110+S112 (sessiz yutma) sayısı; ruff yoksa None."""
+def _count_ruff_rules(rules: Sequence[str]) -> Optional[int]:
+    """`websecure` genelinde verilen ruff kurallarının ihlal sayısı; ruff yoksa None."""
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "ruff", "check", "websecure",
-             "--select", "S110,S112", "--output-format", "concise",
+             "--select", ",".join(rules), "--output-format", "concise",
              "--no-cache", "-q"],
             cwd=_REPO_ROOT, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=300,
@@ -202,7 +202,32 @@ def count_silent_swallows() -> Optional[int]:
     if proc.returncode not in (0, 1):  # ruff: 0=temiz, 1=ihlal bulundu (ikisi de beklenir)
         return None
     return sum(1 for ln in proc.stdout.splitlines()
-               if " S110 " in ln or " S112 " in ln)
+               if any(f" {r} " in ln for r in rules))
+
+
+def count_silent_swallows() -> Optional[int]:
+    """`websecure` genelinde S110+S112 (sessiz yutma) sayısı; ruff yoksa None."""
+    return _count_ruff_rules(("S110", "S112"))
+
+
+# Yeni liste Madde 5 — geniş ``except Exception`` (BLE001) cırcırı: sayı yalnız
+# azalabilir. Yeni kodda beklenen istisnayı adıyla yakalayın (requests.RequestException,
+# ValueError …); geniş yakalama zorunluysa mevcut bir yeri daraltarak yer açın.
+BROAD_EXCEPT_BASELINE = 1373
+
+
+def run_broad_except_ratchet() -> Optional[bool]:
+    n = _count_ruff_rules(("BLE001",))
+    if n is None:
+        log.warning("[SKIP] broad-except -> ruff yok/sayılamadı")
+        return None
+    if n <= BROAD_EXCEPT_BASELINE:
+        extra = "" if n == BROAD_EXCEPT_BASELINE else f" (taban {BROAD_EXCEPT_BASELINE}'e düşürülebilir)"
+        log.info(f"[OK] {'broad-except':10s} -> {n} <= {BROAD_EXCEPT_BASELINE}{extra}")
+        return True
+    log.error(f"[FAIL] broad-except -> {n} > {BROAD_EXCEPT_BASELINE}: +{n - BROAD_EXCEPT_BASELINE} "
+              f"yeni 'except Exception'. Beklenen istisnayı adıyla yakalayın.")
+    return False
 
 
 def run_silent_swallow_ratchet() -> Optional[bool]:
@@ -223,7 +248,56 @@ def run_silent_swallow_ratchet() -> Optional[bool]:
     return False
 
 
-_EXTRA_CHECKS = (("silent-swallow", run_silent_swallow_ratchet),)
+# Yeni liste Madde 5 — kayıtsız geniş except cırcırı. ``except Exception`` gövdesi
+# hiçbir iz bırakmadan varsayılan döndürüyor/atıyorsa (log yok, raise yok) hata
+# sessiz yutmayla aynıdır: S110/S112 bunu görmez (gövde ``pass`` değil). Taban 0.
+QUIET_BROAD_BASELINE = 0
+_SURFACE_CALLS = frozenset({"debug", "info", "warning", "warn", "error", "exception",
+                            "critical", "log", "print", "add_result", "report_finding",
+                            "_report_phase_error"})
+
+
+def quiet_broad_handlers() -> List[Tuple[str, int]]:
+    """``websecure`` altında gövdesinde log/raise olmayan ``except Exception`` yerleri."""
+    import ast
+    out: List[Tuple[str, int]] = []
+    for path in sorted((_REPO_ROOT / "websecure").rglob("*.py")):
+        if "tests" in path.relative_to(_REPO_ROOT).parts:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.ExceptHandler) and node.type is not None
+                    and ast.unparse(node.type) in ("Exception", "BaseException")):
+                continue
+            inner = [n for s in node.body for n in ast.walk(s)]
+            if any(isinstance(n, ast.Raise) for n in inner):
+                continue
+            if any(isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] in _SURFACE_CALLS
+                   for n in inner):
+                continue
+            out.append((str(path), node.lineno))
+    return out
+
+
+def run_quiet_broad_ratchet() -> Optional[bool]:
+    """Kayıtsız geniş except cırcırı: sayı tabanı aşarsa kırmızı."""
+    found = quiet_broad_handlers()
+    if len(found) <= QUIET_BROAD_BASELINE:
+        log.info(f"[OK] {'quiet-broad':10s} -> {len(found)} <= {QUIET_BROAD_BASELINE}")
+        return True
+    log.error(f"[FAIL] quiet-broad -> {len(found)} > {QUIET_BROAD_BASELINE}: iz bırakmayan "
+              f"'except Exception' (log/raise yok). logger.debug(...) ekleyin ya da daraltın.")
+    for p, ln in found[:10]:
+        print(f"         {Path(p).relative_to(_REPO_ROOT)}:{ln}")
+    return False
+
+
+_EXTRA_CHECKS = (("silent-swallow", run_silent_swallow_ratchet),
+                 ("quiet-broad", run_quiet_broad_ratchet),
+                 ("broad-except", run_broad_except_ratchet))
 
 
 def _run_gates(title: str, gates: Sequence[Gate]) -> bool:

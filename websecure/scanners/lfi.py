@@ -110,8 +110,8 @@ def _lfi_param_from_url(url: str) -> str:
         for k, v in parse_qsl(urlparse(str(url)).query, keep_blank_values=True):
             if _LFI_VALUE_MARK_RE.search(v or ""):
                 return k
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.lfi._lfi_param_from_url", _swallowed)
     return ""
 
 _SENSITIVE_FILES = [
@@ -138,7 +138,8 @@ def _augment_sensitive_files() -> None:
     try:
         from websecure.core.payloads import load_external_payloads
         extra = load_external_payloads("lfi")
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.lfi._augment_sensitive_files", _swallowed)
         return
     seen = set(_SENSITIVE_FILES)
     for line in extra or []:
@@ -744,7 +745,8 @@ class PHPWrapperProber(_LFIProberBase):
                         # Attempt base64 decode
                         try:
                             decoded = base64.b64decode(body[:4096]).decode("utf-8", errors="replace")
-                        except Exception:
+                        except Exception as _swallowed:
+                            logger.debug("%s yutuldu: %r", "scanners.lfi.run", _swallowed)
                             decoded = ""
                         is_php_source = "<?php" in decoded or "<?=" in decoded
                         if is_php_source:

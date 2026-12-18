@@ -59,7 +59,8 @@ def _collapse_path_slashes(url: Optional[str]) -> Optional[str]:
         new_path = _re.sub(r"/{2,}", "/", parts.path)
         return urlunsplit((parts.scheme, parts.netloc, new_path,
                            parts.query, parts.fragment))
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "integrations.ffuf._collapse_path_slashes", _swallowed)
         return url
 
 

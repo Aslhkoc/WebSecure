@@ -25,6 +25,7 @@ SOLID
 - LSP  : Tüm Question tipleri BaseQuestion'dan türer.
 """
 from __future__ import annotations
+import logging
 
 import json
 import sys
@@ -197,7 +198,8 @@ def _available_profiles() -> List[str]:
     try:
         from websecure.core.profiles import get_registry
         names = get_registry().list()
-    except Exception:
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "cli.wizard._available_profiles", _swallowed)
         names = []
     return names or ["aggressive", "stealth"]
 

@@ -364,7 +364,8 @@ class SSTIScanner(BaseScanner):
                 injected = self.inject_param(url, param, payload)
                 try:
                     resp = self.session.get(injected, timeout=8)
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "scanners.ssti._scan_ssi_esi", _swallowed)
                     continue
                 text = resp.text or ""
 
@@ -472,7 +473,8 @@ class SSTIScanner(BaseScanner):
                 injected = self.inject_param(url, param, payload)
                 try:
                     resp = self.session.get(injected, timeout=10)
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "scanners.ssti._scan_llm_prompt_injection", _swallowed)
                     continue
                 if _llm_confirmed(resp.text or "", payload):
                     _hidden = canary not in payload
@@ -496,7 +498,8 @@ class SSTIScanner(BaseScanner):
             for payload in prompt_payloads[:3]:
                 try:
                     resp = self.session.get(url, headers={hdr: payload}, timeout=10)
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "scanners.ssti._scan_llm_prompt_injection", _swallowed)
                     continue
                 if _llm_confirmed(resp.text or "", payload):
                     self.report_finding(

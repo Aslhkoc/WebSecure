@@ -376,8 +376,8 @@ class DOMXSSScanner(BaseScanner):
             try:
                 if canary in msg.text:
                     console_hits.append(f"console.{msg.type}: {msg.text[:120]}")
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "scanners.dom_xss.on_console", _swallowed)
 
         page.on("console", on_console)
         try:
@@ -418,8 +418,8 @@ class DOMXSSScanner(BaseScanner):
         finally:
             try:
                 page.remove_listener("console", on_console)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "scanners.dom_xss._test_postmessage", _swallowed)
 
     @staticmethod
     async def _leave_same_document(page, url: str) -> None:
@@ -432,7 +432,8 @@ class DOMXSSScanner(BaseScanner):
         """
         try:
             cur = page.url or ""
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "scanners.dom_xss._leave_same_document", _swallowed)
             return
         if "#" in url and cur.split("#")[0] == url.split("#")[0]:
             try:
@@ -575,7 +576,8 @@ class DOMXSSScanner(BaseScanner):
                 try:
                     resp = self.session.get(test_url, timeout=8)
                     body = resp.text or ""
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "scanners.dom_xss._test_dom_clobbering_http", _swallowed)
                     continue
                 if payload[:30].lower() in body.lower():
                     for sink in sink_patterns:
@@ -1048,8 +1050,8 @@ class PostMessageInterceptionProber(BaseScanner):
             ext = path_lower.rsplit(".", 1)[-1] if "." in path_lower.rsplit("/", 1)[-1] else ""
             if f".{ext}" in cls._API_EXTENSIONS:
                 return False
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "scanners.dom_xss._is_html_candidate", _swallowed)
         return True
 
     async def _async_run(self, endpoints: List[str]) -> None:

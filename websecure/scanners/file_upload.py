@@ -464,8 +464,8 @@ class FileUploadScanner(BaseScanner):
                                 evidence=f"Formula reflected in CSV export response (Content-Type: {ct})",
                             )
                             return
-                except Exception:
-                    pass
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "scanners.file_upload._test_csv_formula_injection", _swallowed)
 
     def _discover_forms(self, endpoints: List[str], base_url: str) -> List[Dict]:
         upload_forms: List[Dict] = []

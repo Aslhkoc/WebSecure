@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import logging
 import sys, json
 from pathlib import Path
 
@@ -30,6 +31,7 @@ def main() -> None:
     try:
         import jsonschema
     except Exception as e:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "scripts.validate_config.main", e)
         die("jsonschema not installed (pip install jsonschema): %s" % (e,))
 
     # validate

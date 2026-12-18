@@ -70,7 +70,8 @@ def _location_path(resp: Any) -> str:
     loc = ""
     try:
         loc = str((getattr(resp, "headers", None) or {}).get("Location", "") or "")
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.bypass_403._location_path", _swallowed)
         return ""
     if not loc:
         return ""
@@ -433,7 +434,8 @@ class HeaderInjectionBypass(BaseScanner):
             try:
                 cache[root_url] = self.session.get(root_url, timeout=7, verify=False,
                                                    allow_redirects=False).text or ""
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.bypass_403._differs_from_root", _swallowed)
                 cache[root_url] = None
         root_body = cache[root_url]
         if root_body is None:

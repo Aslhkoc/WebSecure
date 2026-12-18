@@ -153,8 +153,8 @@ class _AdaptiveAdmissionGate:
     def record(self, response_ms: float, is_error: bool, status: int) -> None:
         try:
             self.ctrl.record(float(response_ms), bool(is_error), int(status or 0))
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._policy.record", _swallowed)
         # AIMD may have grown current → wake any waiters so they re-check.
         with self._cond:
             self._cond.notify_all()
@@ -162,7 +162,8 @@ class _AdaptiveAdmissionGate:
     def snapshot(self) -> Dict[str, Any]:
         try:
             snap = dict(self.ctrl.snapshot())
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._policy.snapshot", _swallowed)
             snap = {}
         snap["in_flight"] = self._in_flight
         return snap
@@ -173,7 +174,8 @@ def _configure_adaptive(cfg: dict) -> None:
     global _ADAPTIVE_GATE
     try:
         ac = ((cfg or {}).get("concurrency") or {}).get("adaptive") or {}
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._policy._configure_adaptive", _swallowed)
         ac = {}
     if isinstance(ac, dict):
         for key in ("enabled", "initial", "min", "max", "low_ms", "high_ms",
@@ -204,8 +206,8 @@ def _get_adaptive_gate():
                 )
                 try:
                     ctrl.ERROR_RATE = float(_ADAPTIVE_CFG["error_rate"])
-                except Exception:
-                    pass
+                except (KeyError, TypeError, ValueError) as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.http._policy._get_adaptive_gate", _swallowed)
                 _ADAPTIVE_GATE = _AdaptiveAdmissionGate(
                     ctrl, _ADAPTIVE_CFG.get("max_wait_s", 120.0)
                 )
@@ -394,8 +396,8 @@ def _bounded_sleep(seconds: float, *, cap: float = _MAX_BLOCK_SLEEP) -> None:
         try:
             if is_phase_abandoned(ACTIVE_PHASE.get()):
                 return
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._policy._bounded_sleep", _swallowed)
         step = min(1.0, total - slept)
         time.sleep(step)
         slept += step

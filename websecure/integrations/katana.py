@@ -61,7 +61,8 @@ class KatanaEndpoint:
     def domain(self) -> str:
         try:
             return urlparse(self.url).netloc
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "integrations.katana.domain", _swallowed)
             return ""
 
 
@@ -210,8 +211,8 @@ class KatanaWrapper(ToolIntegration):
                 proc.kill()
                 try:
                     proc.communicate(timeout=5)
-                except Exception:
-                    pass
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "integrations.katana.run", _swallowed)
             finally:
                 _unreg(proc)
 

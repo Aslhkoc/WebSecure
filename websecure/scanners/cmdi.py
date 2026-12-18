@@ -417,10 +417,10 @@ class CmdiScanner(BaseScanner):
                     if _r is not None:
                         try:
                             base_text += (_r.text or "")
-                        except Exception:
-                            pass
-            except Exception:
-                pass
+                        except Exception as _swallowed:
+                            logger.debug("%s yutuldu: %r", "scanners.cmdi._scan_forms", _swallowed)
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.cmdi._scan_forms", _swallowed)
             for inp in fuzzable:
                 p_name = inp["name"]
                 if self._should_skip_param(p_name, "rce", str(base_data.get(p_name, ""))):
@@ -434,14 +434,16 @@ class CmdiScanner(BaseScanner):
                     try:
                         responses = self.submit_form_variants(action, data, method, timeout=REQUEST_TIMEOUT,
                                                               form=_captured)
-                    except Exception:
+                    except Exception as _swallowed:
+                        logger.debug("%s yutuldu: %r", "scanners.cmdi._scan_forms", _swallowed)
                         responses = []
                     for strat, r in responses:
                         if r is None:
                             continue
                         try:
                             atk = strip_reflections(r.text or "", payload)
-                        except Exception:
+                        except Exception as _swallowed:
+                            logger.debug("%s yutuldu: %r", "scanners.cmdi._scan_forms", _swallowed)
                             continue
                         for pattern, description in _CMDI_SUCCESS_PATTERNS:
                             if re.search(pattern, atk, re.I | re.S) and not re.search(pattern, base_text, re.I | re.S):

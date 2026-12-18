@@ -36,8 +36,8 @@ def validate_config(cfg: dict, schema_path: Optional[str] = None) -> List[str]:
         try:
             from websecure.core.paths import config_schema_file as _schema_file
             candidates.append(_schema_file())
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.utils.config.validate_config", _swallowed)
         # Default: project root (two levels up from websecure/core/utils/)
         candidates.append(Path(__file__).parent.parent.parent.parent / "config.schema.json")
         candidates.append(Path(__file__).parent.parent.parent / "config.schema.json")
@@ -55,6 +55,7 @@ def validate_config(cfg: dict, schema_path: Optional[str] = None) -> List[str]:
                     msg = f"[Config] Schema validation warning at '{'.'.join(str(p) for p in error.path)}': {error.message}"
                     warnings.append(msg)
             except Exception as exc:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "core.utils.config.validate_config", exc)
                 warnings.append(f"[Config] Could not run jsonschema validation: {exc}")
         else:
             # jsonschema available but no schema file — fall through to manual checks
@@ -122,8 +123,8 @@ def _resolve_config_path(path: str) -> Path:
         resolved = _config_file()
         if resolved.exists():
             return resolved
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.utils.config._resolve_config_path", _swallowed)
     return p  # bulunamadıysa orijinali döndür, caller handle eder
 
 

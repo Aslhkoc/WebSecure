@@ -293,7 +293,8 @@ class AuthManager:
                 if vr.status_code == 200 and _looks_authenticated(vr.text or "", indicator):
                     self._landing_url = self._landing(vr, login_url)
                     return True
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.auth_manager._form_login", _swallowed)
                 continue
 
         _logger.warning("[AuthManager] Form login: no success indicator found.")
@@ -464,7 +465,8 @@ class AuthManager:
                 resp = self._session.get(url, timeout=10, allow_redirects=True)
                 if resp.status_code in (200, 201) and _looks_authenticated(resp.text or "", indicator):
                     return True
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.auth_manager._verify_auth", _swallowed)
                 continue
         # Accept if any 200 received (non-form auth cannot easily detect auth success from body)
         try:

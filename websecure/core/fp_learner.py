@@ -347,7 +347,8 @@ class FPLearner:
             domain = re.escape(parsed.netloc)
             path = re.escape(parsed.path.rstrip("/"))
             return f"{domain}{path}" if domain else path
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "core.fp_learner._make_url_pattern", _swallowed)
             return re.escape(url[:100])
 
     @staticmethod

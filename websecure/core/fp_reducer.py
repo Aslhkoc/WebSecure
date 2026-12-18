@@ -99,7 +99,8 @@ class SoftNotFoundBaseline:
             return None
         try:
             st = int(getattr(r, "status_code", 0) or 0)
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.fp_reducer._probe_one", _swallowed)
             return None
         if st in (0, 404, 410):
             return None
@@ -107,7 +108,8 @@ class SoftNotFoundBaseline:
         loc = ""
         try:
             loc = (getattr(r, "headers", {}) or {}).get("Location", "") or ""
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.fp_reducer._probe_one", _swallowed)
             loc = ""
         return _NotFoundSample(st, len(body), body[:512], loc)
 
@@ -116,7 +118,8 @@ class SoftNotFoundBaseline:
         """First path segment when the path is UNDER it (``/api/x`` → ``api``), else ''."""
         try:
             segs = [s for s in (urlparse(url or "").path or "").split("/") if s]
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.fp_reducer._first_segment", _swallowed)
             return ""
         return segs[0] if len(segs) >= 2 else ""
 
@@ -167,7 +170,8 @@ class SoftNotFoundBaseline:
             return False
         try:
             st = int(getattr(resp, "status_code", 0) or 0)
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.fp_reducer.matches_baseline", _swallowed)
             return False
         body = getattr(resp, "text", "") or ""
         ln = len(body)
@@ -175,7 +179,8 @@ class SoftNotFoundBaseline:
         loc = ""
         try:
             loc = (getattr(resp, "headers", {}) or {}).get("Location", "") or ""
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.fp_reducer.matches_baseline", _swallowed)
             loc = ""
         for s in samples:
             if st != s.status:
@@ -214,7 +219,8 @@ class SoftNotFoundBaseline:
         """True if ``resp`` represents a real resource (not 404/soft-404/catch-all)."""
         try:
             st = int(getattr(resp, "status_code", 0) or 0)
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.fp_reducer.is_genuine_hit", _swallowed)
             return False
         if st in (0, 404, 410):
             return False
@@ -228,8 +234,8 @@ class SoftNotFoundBaseline:
             p = urlparse(url or "")
             if p.scheme and p.netloc:
                 return f"{p.scheme}://{p.netloc}"
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.fp_reducer._origin", _swallowed)
         return ""
 
     @classmethod

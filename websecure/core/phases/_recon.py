@@ -147,7 +147,8 @@ def _probe_attack_surface(sess, base_url: str) -> set:
     found: set = set()
     try:
         from urllib.parse import urljoin
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._recon._probe_attack_surface", _swallowed)
         return found
 
     # --- REST / OpenAPI ---
@@ -396,9 +397,11 @@ def _phase_httpx_port_fallback(ctx, host: str) -> None:
                 try:
                     data = s.recv(1024)
                     return data.decode("utf-8", errors="replace")[:200].strip()
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.phases._recon._grab_banner", _swallowed)
                     return ""
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._recon._grab_banner", _swallowed)
             return ""
 
     def _probe_port(port: int):
@@ -408,7 +411,8 @@ def _phase_httpx_port_fallback(ctx, host: str) -> None:
                 pass
         except (ConnectionRefusedError, _socket.timeout, OSError):
             return None
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._recon._probe_port", _swallowed)
             return None
 
         svc = _SVC.get(port, "unknown")
@@ -545,7 +549,8 @@ def run_portscan(ctx):
         )
         if _private and nmap_mode == "aggressive":
             nmap_mode = "deep"  # iç ağda aggressive çok gürültülü
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._recon.run_portscan", _swallowed)
         resolved_ip = None
 
     _tor_proxy = cfg.get("_tor_proxy")
@@ -579,6 +584,7 @@ def run_portscan(ctx):
     try:
         scan_res = nmap.scan(_scan_target, mode=nmap_mode, ports=ports_arg, extra_args=extra_args, proxy=_tor_proxy)
     except Exception as e:
+        _logger.debug("%s yutuldu: %r", "core.phases._recon.run_portscan", e)
         return _mk_result("portscan", "failed", {"error": str(e)})
 
     port_records = []

@@ -2,6 +2,7 @@
 
 websecure.core.reporting paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
+import logging
 
 import json
 import os
@@ -48,6 +49,7 @@ def verify_and_score(findings: List[Dict], oast_events: List[Dict],
         from websecure.core.fp_learner import get_fp_learner
         findings = get_fp_learner().filter_findings(findings)
     except Exception as _fp_exc:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._gates.verify_and_score", _fp_exc)
         log_warn(f"[reporting] FPLearner unavailable or error: {_fp_exc!r}")
 
     # 1. Deduplicate
@@ -112,6 +114,7 @@ def verify_and_score(findings: List[Dict], oast_events: List[Dict],
     try:
         unique = score_findings(unique, auth_required=auth_required, waf_detected=waf_detected)
     except Exception as exc:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._gates.verify_and_score", exc)
         log_warn(f"[reporting] CVSS scoring skipped: {exc!r}")
 
     # 5. Sort: Critical (9+) -> High (7+) -> Medium (4+) -> Low -> Info
@@ -157,7 +160,8 @@ def reconcile_behavioral_waf(results: Dict[str, Any]) -> None:
         total = int(_HM.get("total", 0) or 0)
         ban403 = int(_HM.get("ban_403", 0) or 0)
         thr429 = int(_HM.get("throttle_429", 0) or 0)
-    except Exception:
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._gates.reconcile_behavioral_waf", _swallowed)
         # Sayaçlara erişilemiyorsa results içindeki metrics'ten dene
         _m = (results.get("metrics") or {})
         _c = (_m.get("counters") if isinstance(_m, dict) else {}) or {}

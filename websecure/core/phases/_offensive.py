@@ -92,7 +92,8 @@ def _runner_oast_active(ctx) -> None:
     _unlimited = False
     try:
         _unlimited = bool(_nt())
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._offensive._runner_oast_active", _swallowed)
         _unlimited = False
     if _unlimited:
         # no_timeout'ta bile FİRM tavan (Tor 1800s / doğrudan 1200s) — eskiden inf
@@ -570,7 +571,8 @@ def _runner_graphql(ctx) -> None:
             (_pc == 200 and ("data" in _txt or "errors" in _txt))
             or (_pc == 400 and "graphql" in _txt.lower())
         )
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._offensive._runner_graphql", _swallowed)
         _is_gql = False
     if not _is_gql:
         add_result("offensive", {
@@ -618,6 +620,7 @@ def _runner_graphql(ctx) -> None:
                         })
                     })
             except BaseException as e:  # noqa: BLE001 — kasıtlı: probe hatasını izole et
+                _logger.debug("%s yutuldu: %r", "core.phases._offensive._runner", e)
                 errors.append({
                     "name": f"graphql::{label}",
                     "error": f"{type(e).__name__}: {e}",
@@ -1052,7 +1055,8 @@ def _runner_cmdi(ctx) -> None:
     _eps = results.get("endpoints", [url]) if results else [url]
     try:
         _eps = _prioritize_urls(_eps)[:40] or [url]
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._offensive._runner_cmdi", _swallowed)
         _eps = list(_eps)[:40] or [url]
     _forms = _ctx_forms(results)
     try:
@@ -1165,7 +1169,8 @@ def _runner_session_scanner(ctx) -> None:
             try:
                 from websecure.core.auth_flow import scan_credentials as _scan_creds
                 _creds = _scan_creds(_cfg)
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.phases._offensive._runner_session_scanner", _swallowed)
                 _creds = {}
             if _creds.get("username") and _creds.get("password"):
                 _run_kw["credentials"] = {"username": _creds["username"],
@@ -1383,8 +1388,8 @@ def _known_waf_state(ctx) -> Dict[str, Any]:
                     confidence = max(confidence, float(entry.get("confidence") or 0.0))
                 except (TypeError, ValueError):
                     pass
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._offensive._known_waf_state", _swallowed)
 
     # 3) Davranışsal sinyal: 403/429 seli = WAF bloğu (imza kaçsa bile)
     try:
@@ -1394,8 +1399,8 @@ def _known_waf_state(ctx) -> Dict[str, Any]:
                    + int(_M.get("ban_403", 0) or 0))
         if blocked >= 5:
             detected = True
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._offensive._known_waf_state", _swallowed)
 
     if not vendor or vendor.lower() in ("unknown", "none", ""):
         vendor = "unknown"
@@ -1478,7 +1483,8 @@ def _runner_exploit_orchestrator(ctx) -> None:
         try:
             from websecure.core.reporting import get_global_results as _get_gr
             _buckets = _get_gr()
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._offensive._runner_exploit_orchestrator", _swallowed)
             _buckets = results
         for _bk, bucket_items in (_buckets or {}).items():
             if _bk in ("meta", "errors"):

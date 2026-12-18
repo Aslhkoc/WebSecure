@@ -120,7 +120,8 @@ class BaseScanner:
             from websecure.core.payloads import _load_cfg
             cfg = _load_cfg()
             return int((cfg.get("scan") or {}).get("max_workers", 8))
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._resolve_max_workers", _swallowed)
             return 8
 
     # ------------------------------------------------------------------
@@ -213,7 +214,8 @@ class BaseScanner:
         """
         try:
             st = int(getattr(resp, "status_code", 0) or 0)
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base.path_exists", _swallowed)
             return False
         if st in (404, 410) or st == 0:
             return False
@@ -248,7 +250,8 @@ class BaseScanner:
             if not final or final == asked or cls._LOGIN_PATH_RE.search(asked or ""):
                 return False
             return bool(cls._PASSWORD_INPUT_RE.search((getattr(resp, "text", "") or "")[:20000]))
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._is_auth_wall", _swallowed)
             return False
 
     def run(self, target: str, **kwargs) -> Any:
@@ -360,8 +363,8 @@ class BaseScanner:
                     self.logger.warning(
                         f"[{self.name.upper()}] EXTRACTED DATA:\n{_summary}"
                     )
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base.report_finding", _swallowed)
 
     _SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
@@ -412,14 +415,16 @@ class BaseScanner:
                 try:
                     from ..core.http import get_last_exchange
                     ex = get_last_exchange()
-                except Exception:
+                except Exception as _swallowed:
+                    logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._attach_exchange_evidence", _swallowed)
                     ex = None
                 if isinstance(ex, dict):
                     same_endpoint = False
                     try:
                         fp, ep = urlparse(url), urlparse(str(ex.get("url", "")))
                         same_endpoint = (fp.netloc == ep.netloc and fp.path == ep.path)
-                    except Exception:
+                    except Exception as _swallowed:
+                        logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._attach_exchange_evidence", _swallowed)
                         same_endpoint = False
                     payload_seen = bool(payload) and (
                         payload in str(ex.get("url", ""))
@@ -437,7 +442,8 @@ class BaseScanner:
         """Build a readable HTTP request showing the exact injection point."""
         try:
             p = urlparse(url)
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._reconstruct_request", _swallowed)
             return f"{method} {url}"
         path = p.path or "/"
         query = f"?{p.query}" if p.query else ""
@@ -480,7 +486,8 @@ class BaseScanner:
             tech = set(self.results.get("tech_stack", [])) or None
             ctx = analyze_input_context(name=param_name, value=value, source="param")
             return should_skip_payload_category(ctx.context, attack_category, tech_stack=tech)
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._should_skip_param", _swallowed)
             return False
 
 
@@ -723,8 +730,8 @@ class BaseScanner:
                            + int(_M.get("ban_403", 0) or 0))
                 if blocked >= 5:
                     return True
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._waf_detected", _swallowed)
             # Circuit-breaker trips capture BOTH 403/429 floods AND silent blocking
             # (connection resets/timeouts trip it via consecutive errors) — so a
             # target that drops us without a clear 403 still escalates to bypass.
@@ -733,10 +740,11 @@ class BaseScanner:
                 cb = get_circuit_breaker()
                 if hasattr(cb, "get_trip_log") and cb.get_trip_log():
                     return True
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._waf_detected", _swallowed)
             return False
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._waf_detected", _swallowed)
             return False
 
     def _apply_creative_waf_bypass(self, category: str, payloads: List[str]) -> List[str]:
@@ -767,8 +775,8 @@ class BaseScanner:
                     if pg and pg not in seen:
                         seen.add(pg)
                         out.append(pg)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._apply_creative_waf_bypass", _swallowed)
         # AdaptiveMutationEngine combines the generic tricks (case/comment/whitespace/
         # URL/double-URL/hex/concat) + UNICODE CONFUSABLES (Cyrillic look-alikes that
         # visually match but differ at byte level) + the full core.mutator.Mutator
@@ -787,7 +795,8 @@ class BaseScanner:
                     continue
                 try:
                     variants = engine.mutate(base, category=category)
-                except Exception:
+                except Exception as _swallowed:
+                    logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._apply_creative_waf_bypass", _swallowed)
                     variants = []
                 for v in variants:
                     if not v or v in seen:
@@ -801,7 +810,8 @@ class BaseScanner:
             strat_names = [s for s in groups if s != "_plain"]
             try:
                 ranked = _ggs().rank_strategies(strat_names)
-            except Exception:
+            except Exception as _swallowed:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.base._apply_creative_waf_bypass", _swallowed)
                 ranked = strat_names
             ordered = ranked + [s for s in groups if s not in ranked]
             for strat in ordered:

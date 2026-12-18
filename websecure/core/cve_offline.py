@@ -484,7 +484,8 @@ class OfflineCVEBuilder:
                         summary["updated"].append(y)
                     else:
                         summary["skipped"].append(y)
-                except Exception as exc:        # tek yıl başarısız → diğerleri sürer
+                except Exception as exc:  # tek yıl başarısız → diğerleri sürer
+                    _logger.debug("%s yutuldu: %r", "core.cve_offline.update", exc)
                     conn.rollback()
                     summary["failed"].append(y)
                     self.progress(f"{y}: HATA {type(exc).__name__}: {exc}")
@@ -492,6 +493,7 @@ class OfflineCVEBuilder:
                 try:
                     summary["osv"] = self._update_osv(conn)
                 except Exception as exc:
+                    _logger.debug("%s yutuldu: %r", "core.cve_offline.update", exc)
                     conn.rollback()
                     summary["osv"] = f"hata: {type(exc).__name__}"
                     self.progress(f"OSV npm: HATA {type(exc).__name__}: {exc}")

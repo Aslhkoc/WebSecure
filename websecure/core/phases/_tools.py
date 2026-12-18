@@ -200,8 +200,8 @@ def run_sqlmap_scan(ctx) -> None:
             finally:
                 try:
                     _os.unlink(_url_file)
-                except Exception:
-                    pass
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.phases._tools.run_sqlmap_scan", _swallowed)
 
     # Report
     if findings:
@@ -251,8 +251,8 @@ def run_sqlmap_scan(ctx) -> None:
                 _reason = "circuit breaker devreye girdi — hedef taramayı throttle/blok etti"
             elif _self_discover and _tested_params == 0:
                 _reason = "test edilebilir parametre/form yok (statik/parametresiz yüzey)"
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._tools.run_sqlmap_scan", _swallowed)
         _summary_msg = (
             f"sqlmap bitti: {_tested_targets} hedef, {_tested_params} parametre denendi, "
             f"DBMS={_dbms}, süre={_elapsed}s — 0 onaylı SQLi ({_reason})"
@@ -465,7 +465,8 @@ def _ffuf_budgeted_wordlist(sources, tor_active: bool, max_words_override: int =
         # Direkt bağlantıda content_discovery_timeout == effective_timeout (tam güç).
         from websecure.integrations.base import content_discovery_timeout as _cdt
         budget = int(_cdt(600) or 600)
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._tools._ffuf_budgeted_wordlist", _swallowed)
         budget = 600
     rate = 2.5 if tor_active else 40.0
     max_words = int(budget * rate * 0.7)
@@ -498,9 +499,11 @@ def _ffuf_budgeted_wordlist(sources, tor_active: bool, max_words_override: int =
                             written += 1
                             if written >= max_words:
                                 break
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.phases._tools._ffuf_budgeted_wordlist", _swallowed)
                     continue
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._tools._ffuf_budgeted_wordlist", _swallowed)
         return None
     if written == 0:
         try:
@@ -532,8 +535,8 @@ def _ffuf_realistic_rate(session, url: str, threads: int, tor_active: bool) -> f
             _t0 = _t.monotonic()
             session.get(base, timeout=15, allow_redirects=False)
             lat.append(max(0.02, _t.monotonic() - _t0))
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._tools._ffuf_realistic_rate", _swallowed)
     if lat:
         avg = sum(lat) / len(lat)
     else:
@@ -552,7 +555,8 @@ def _header_fuzz_baseline(session, url: str) -> tuple:
     try:
         r = session.get(url, timeout=15, allow_redirects=False)
         return int(getattr(r, "status_code", 0) or 0), len(getattr(r, "text", "") or "")
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._tools._header_fuzz_baseline", _swallowed)
         return 0, -1
 
 
@@ -589,16 +593,18 @@ def _sensitive_file_is_genuine(session, url: str, baseline) -> bool:
     HTML uygulama kabuğu DEĞİL. Gerçek açık config/yedek (gerçek içerik) KORUNUR."""
     try:
         r = session.get(url, timeout=15, allow_redirects=False)
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._tools._sensitive_file_is_genuine", _swallowed)
         return False
     try:
         if baseline is not None and not baseline.is_genuine_hit(r):
             return False
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._tools._sensitive_file_is_genuine", _swallowed)
     try:
         ct = (r.headers.get("Content-Type", "") or "").lower()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._tools._sensitive_file_is_genuine", _swallowed)
         ct = ""
     body = (getattr(r, "text", "") or "")[:2048].lower()
     if "text/html" in ct or "application/xhtml" in ct:
@@ -819,7 +825,8 @@ def run_ffuf_scan(ctx) -> None:
                 try:
                     from websecure.core.fp_reducer import SoftNotFoundBaseline as _SNB
                     _sf_baseline = _SNB.for_target(_sf_session, url)
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.phases._tools.run_ffuf_scan", _swallowed)
                     _sf_baseline = None
                 _SF_VERIFY_CAP = 80
                 _sf_checked = 0
@@ -1156,7 +1163,8 @@ def _confirmed_param_slots() -> set:
     try:
         from websecure.core.reporting import get_global_results
         buckets = get_global_results()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._tools._confirmed_param_slots", _swallowed)
         return slots
     for items in buckets.values():
         if not isinstance(items, list):
@@ -1249,7 +1257,8 @@ def run_polyglot_probe(ctx) -> None:
                     candidates.append((ep, k))
                     if len(candidates) >= max_params:
                         break
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.phases._tools.run_polyglot_probe", _swallowed)
                 continue
             if len(candidates) >= max_params:
                 break
@@ -1270,7 +1279,8 @@ def run_polyglot_probe(ctx) -> None:
                     b_resp = session.get(pr._replace(query=urlencode(bq)).geturl(),
                                          timeout=_to, allow_redirects=False)
                     base_status = b_resp.status_code
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.phases._tools.run_polyglot_probe", _swallowed)
                     base_status = None
 
                 hit = None
@@ -1279,7 +1289,8 @@ def run_polyglot_probe(ctx) -> None:
                     try:
                         r = session.get(pr._replace(query=urlencode(q)).geturl(),
                                         timeout=_to, allow_redirects=False)
-                    except Exception:
+                    except Exception as _swallowed:
+                        _logger.debug("%s yutuldu: %r", "core.phases._tools.run_polyglot_probe", _swallowed)
                         continue
                     # 1) error-reactive (en guclu sinyal)
                     if r.status_code >= 500 and (base_status is None or base_status < 500):

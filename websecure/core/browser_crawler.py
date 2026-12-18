@@ -95,20 +95,22 @@ def _infer_form_methods(forms, page_url: str) -> None:
     """
     try:
         from websecure.core.analysis import infer_form_method as _ifm
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.browser_crawler._infer_form_methods", _swallowed)
         return
     for f in (forms or []):
         if not isinstance(f, dict):
             continue
         try:
             f["method"] = _ifm(f.get("action") or page_url, f.get("inputs"), f.get("method"))
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.browser_crawler._infer_form_methods", _swallowed)
 
 
 try:
     from websecure.core.utils.net import same_site as _same_site
-except Exception:  # pragma: no cover - import güvenliği
+except Exception as _swallowed:  # pragma: no cover - import güvenliği
+    _logger.debug("%s yutuldu: %r", "core.browser_crawler.<module>", _swallowed)
     _same_site = None
 
 from websecure.core.utils.net import host_matches as _host_matches
@@ -118,7 +120,8 @@ from websecure.core.form_parser import classify_input_context as _classify_input
 
 try:
     from websecure.core.utils.net import is_junk_url as _is_junk_url
-except Exception:  # pragma: no cover - import güvenliği
+except Exception as _swallowed:  # pragma: no cover - import güvenliği
+    _logger.debug("%s yutuldu: %r", "core.browser_crawler.<module>", _swallowed)
     def _is_junk_url(_u: str) -> bool:  # type: ignore
         return False
 
@@ -127,7 +130,8 @@ except Exception:  # pragma: no cover - import güvenliği
 # scanners paketi yoksa) devreye giren yerel fallback'tir. [[plan_dedup_konsolidasyon]]
 try:
     from websecure.scanners.js_analyzer import _SECRET_PATTERNS as _JS_SECRET_PATTERNS
-except Exception:  # pragma: no cover - tek kaynak yoksa yerel fallback'e düşer
+except Exception as _swallowed:  # pragma: no cover - tek kaynak yoksa yerel fallback'e düşer
+    _logger.debug("%s yutuldu: %r", "core.browser_crawler.<module>", _swallowed)
     _JS_SECRET_PATTERNS = None
 
 
@@ -142,7 +146,8 @@ def _in_scope(url: str, base_url: str) -> bool:
         return _same_site(url, base_url)
     try:
         return urlparse(url).netloc == urlparse(base_url).netloc
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.browser_crawler._in_scope", _swallowed)
         return False
 
 
@@ -351,8 +356,8 @@ class BrowserCrawler:
             from websecure.core.http import no_timeout_enabled as _nt
             if _nt():
                 base = 900.0
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.browser_crawler.overall_budget_seconds", _swallowed)
         return base
 
 
@@ -581,7 +586,8 @@ class BrowserCrawler:
                     and len(self._submission_requests) < self._MAX_SUBMISSION_RECORDS:
                 try:
                     _sub_body = request.post_data
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.browser_crawler._on_request", _swallowed)
                     _sub_body = None
                 self._submission_requests.append({
                     "url": url, "method": method,
@@ -670,8 +676,8 @@ class BrowserCrawler:
                         await page.wait_for_selector(
                             "form, input, textarea", timeout=6000, state="attached")
                         await page.wait_for_timeout(400)  # kardeş alanlar da render olsun
-                    except Exception:
-                        pass  # gerçekten form yoksa sorun değil, keşfe devam
+                    except Exception as _swallowed:
+                        _logger.debug("%s yutuldu: %r", "core.browser_crawler._crawl_pages", _swallowed)  # gerçekten form yoksa sorun değil, keşfe devam
 
                 # Extract links
                 links = await page.evaluate("""
@@ -901,7 +907,8 @@ class BrowserCrawler:
                 if btn:
                     await btn.click(timeout=2500)
                     return
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.browser_crawler._submit_form_handle", _swallowed)
                 continue
         try:
             await form.evaluate("f => f.requestSubmit ? f.requestSubmit() : f.submit()")

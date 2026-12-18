@@ -285,7 +285,8 @@ def _renders_as_html(resp: Any) -> bool:
     """Tarayıcı bu yanıtı işaretleme (HTML/XHTML/SVG) olarak mı işler?"""
     try:
         ct = str(resp.headers.get("Content-Type") or "").lower()
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.xss._renders_as_html", _swallowed)
         return True
     return not ct or any(t in ct for t in _HTML_RENDERED_CT)
 
@@ -1008,7 +1009,8 @@ class XSSScanner(BaseScanner):
                     continue
                 try:
                     _rtext = res.text
-                except Exception:
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "scanners.xss.probe", _swallowed)
                     continue
                 form_context = _detect_reflection_context(_rtext, payload)
                 reflection = self._verify_xss_reflection(_rtext, payload, form_context)
@@ -1371,7 +1373,8 @@ class PrototypePollutionXSSProber:
         # kendi JS'i) bu PP değil — gürültü. Bir kez çek.
         try:
             base_text = session.get(url, timeout=timeout).text or ""
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.xss.probe", _swallowed)
             base_text = ""
         for payload in self._PAYLOADS:
             key, _, val = payload.partition("=")

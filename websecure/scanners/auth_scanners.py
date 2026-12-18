@@ -98,6 +98,7 @@ class AuthMatrixScanner(BaseScanner):
                         "response_length": len(resp.text),
                     }
                 except Exception as e:
+                    _logger.debug("%s yutuldu: %r", "scanners.auth_scanners.run", e)
                     endpoint_results[role_name] = {"status": 0, "meaning": "error", "error": str(e)}
 
             matrix[endpoint] = endpoint_results
@@ -398,12 +399,14 @@ class OAuth2AttackSurface(BaseScanner):
                 return isinstance(j, dict) and bool(
                     j.get("authorization_endpoint") or j.get("token_endpoint")
                 )
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "scanners.auth_scanners._looks_like_oauth_endpoint", _swallowed)
                 return False
         try:
             loc = (r.headers.get("location") or "").lower()
             body = (getattr(r, "text", "") or "").lower()[:2000]
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "scanners.auth_scanners._looks_like_oauth_endpoint", _swallowed)
             return False
         if any(m in loc for m in self._OAUTH_MARKERS) or any(m in body for m in self._OAUTH_MARKERS):
             return True
@@ -413,8 +416,8 @@ class OAuth2AttackSurface(BaseScanner):
                 r.headers.get("www-authenticate", "").lower()
             ):
                 return True
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "scanners.auth_scanners._looks_like_oauth_endpoint", _swallowed)
         return False
 
     def _discover_oauth_endpoints(self, base: str) -> List[str]:
@@ -531,7 +534,8 @@ class OAuth2AttackSurface(BaseScanner):
                 return results
             try:
                 cfg = r.json()
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "scanners.auth_scanners._check_oidc_config", _swallowed)
                 return results
 
             # Implicit flow still supported?
@@ -1598,7 +1602,8 @@ class BOLAIDORChain(BaseScanner):
         # Baseline: victim accessing own resource
         try:
             baseline = self.session.get(endpoint, headers=victim_hdrs, timeout=8)
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "scanners.auth_scanners._fuzz_numeric_id", _swallowed)
             return results
         for fuzz_id in test_ids:
             if fuzz_id <= 0:
@@ -1702,7 +1707,8 @@ class BOLAIDORChain(BaseScanner):
                 _c2 = self.session.get(endpoint, headers=hdrs, timeout=8)
                 if _c2.status_code == 200 and (_c2.text or "") != ctrl_body:
                     ctrl_noise = max(1, abs(len(_c2.text or "") - len(ctrl_body)))
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "scanners.auth_scanners._probe_query_params", _swallowed)
             ctrl_body = None
 
         for id_param in self._ID_PARAMS[:3]:

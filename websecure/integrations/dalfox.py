@@ -272,8 +272,8 @@ class DalfoxWrapper(ToolIntegration):
                     logger.debug("[dalfox] Faz terk edildi — kalan %d doğrulama atlanıyor",
                                  len(xss_findings))
                     break
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "integrations.dalfox.verify_xss_findings", _swallowed)
 
             url = finding.get("url", "")
             if not url:
@@ -409,7 +409,8 @@ class DalfoxWrapper(ToolIntegration):
                 evidence=data.get("evidence") or data.get("poc") or "",
                 raw=data,
             )
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "integrations.dalfox._parse_finding", _swallowed)
             return None
 
     # ------------------------------------------------------------------ #

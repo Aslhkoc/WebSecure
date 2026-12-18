@@ -102,7 +102,8 @@ _LEAF_RX = re.compile(r"(\[|\.)[A-Za-z0-9_$]+(\]?)$")
 def _resp_text(resp) -> str:
     try:
         return resp.text if hasattr(resp, "text") else resp.content.decode("utf-8", "replace")
-    except Exception:  # noqa: BLE001 — okunamayan gövde = boş
+    except Exception as _swallowed:  # noqa: BLE001 — okunamayan gövde = boş
+        logger.debug("%s yutuldu: %r", "scanners.prototype_pollution._resp_text", _swallowed)
         return ""
 
 

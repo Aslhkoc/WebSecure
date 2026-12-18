@@ -666,7 +666,8 @@ class ServerInjectionScanner(BaseScanner):
         jar = getattr(self.session, "cookies", None)
         try:
             before = {(c.domain, c.path, c.name): c for c in jar} if jar is not None else {}
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.server_injection._login_request", _swallowed)
             before = {}
         resp = self._request("POST", action, **kw)
         if resp is None or jar is None:
@@ -795,7 +796,8 @@ class ServerInjectionScanner(BaseScanner):
         jar = getattr(self.session, "cookies", None)
         try:
             cookies = {c.name: c.value for c in jar} if jar is not None else {}
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.server_injection._cookie_unit", _swallowed)
             cookies = {}
         serial = {k: v for k, v in cookies.items()
                   if classify_serialized(v or "") and not _SKIP_SERIAL_NAMES.search(k)}

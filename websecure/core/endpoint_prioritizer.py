@@ -166,7 +166,8 @@ class EndpointPrioritizer:
     ) -> Optional[PrioritizedEndpoint]:
         try:
             parsed = urlparse(url)
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.endpoint_prioritizer._score", _swallowed)
             return None
 
         params = parse_qsl(parsed.query, keep_blank_values=True)

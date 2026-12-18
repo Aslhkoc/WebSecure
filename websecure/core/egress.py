@@ -119,7 +119,8 @@ def _ws_is_local_host(host) -> bool:
             return ip.is_loopback or ip.is_private or ip.is_link_local
         except ValueError:
             return False  # hostname → treat as remote, route via Tor (rdns)
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.egress._ws_is_local_host", _swallowed)
         return False
 
 
@@ -191,8 +192,8 @@ def enable_global_tor_socket(host: str = "127.0.0.1", port: int = 9050) -> bool:
             if host_ is not None and not _ws_is_local_host(host_):
                 _port = a[0] if a else (kw.get("port") or 0)
                 return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", (host_, _port))]
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.egress._ws_getaddrinfo", _swallowed)
         return orig_gai(host_, *a, **kw)
 
     try:

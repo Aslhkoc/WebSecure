@@ -204,7 +204,8 @@ class _SQLiATOExecutor(_ExecutorBase):
                 ):
                     accessible.append(f"{base}{path}")
                     _logger.info(f"[ChainExploitRunner] Admin panel accessible: {base}{path}")
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.chain_reactor._exec_sqli._probe_admin_panels", _swallowed)
                 continue
         return accessible
 

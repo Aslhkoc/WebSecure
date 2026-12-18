@@ -61,7 +61,8 @@ def _text(resp: Any) -> str:
 def _header(resp: Any, name: str) -> str:
     try:
         return str((getattr(resp, "headers", None) or {}).get(name, "") or "")
-    except Exception:  # noqa: BLE001 — sahte/eksik başlık nesnesi
+    except Exception as _swallowed:  # noqa: BLE001 — sahte/eksik başlık nesnesi
+        logger.debug("%s yutuldu: %r", "scanners.web_cache._header", _swallowed)
         return ""
 
 

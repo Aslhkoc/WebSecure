@@ -2,6 +2,7 @@
 
 websecure.reporters.html_dashboard paketinin parçası (O3 bölme; çıktı HTML'i değişmedi)."""
 from __future__ import annotations
+import logging
 
 from datetime import datetime
 from datetime import timezone
@@ -87,8 +88,8 @@ def _derive_target_from_results(results: dict) -> str:
                             _p = _up(str(_u))
                             if _p.scheme and _p.hostname:
                                 return f"{_p.scheme}://{_p.hostname}"
-                        except Exception:
-                            pass
+                        except Exception as _swallowed:
+                            logging.getLogger(__name__).debug("%s yutuldu: %r", "reporters.html_dashboard._context._derive_target_from_results", _swallowed)
     return ""
 
 
@@ -99,7 +100,8 @@ def _prepare_meta(results):
     # (reporting çok geç-yüklenen modülleri çeker; döngüsel import riskini önler).
     try:
         from websecure.core.reporting import _is_countable_finding as _is_countable
-    except Exception:
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "reporters.html_dashboard._context._prepare_meta", _swallowed)
         def _is_countable(_item):  # pragma: no cover — reporting yoksa eski davranış
             return True
 

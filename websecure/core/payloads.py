@@ -169,7 +169,8 @@ def _bundled_wordlists_root() -> Path:
     try:
         from websecure.core.paths import wordlists_dir
         return wordlists_dir()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.payloads._bundled_wordlists_root", _swallowed)
         return _get_package_root() / "websecure" / "wordlists"
 
 
@@ -251,6 +252,7 @@ def _run(cmd: str, cwd: Path | None = None, timeout: int = 120) -> tuple[int, st
     except subprocess.TimeoutExpired:
         return 124, f"Timeout expired after {timeout}s"
     except Exception as e:
+        _logger.debug("%s yutuldu: %r", "core.payloads._run", e)
         return 1, str(e)
 
 def sync_wordlists(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
@@ -270,6 +272,7 @@ def sync_wordlists(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
             try:
                 code, out = _run("git pull --ff-only", cwd=root, timeout=60)
             except Exception as exc:
+                _logger.debug("%s yutuldu: %r", "core.payloads.sync_wordlists", exc)
                 code, out = 1, f"Skipped pull due to error: {exc}"
             report[name] = {"action": "pull", "code": code, "out": (out or "")[-2000:]}
         elif (not root.exists() or not any(root.iterdir() if root.exists() else [])) and url:
@@ -423,7 +426,8 @@ def load_external_payloads(
     if items:
         try:
             learned = load_learned_payloads(category)
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.payloads.load_external_payloads", _swallowed)
             learned = []
         if learned:
             items = list(learned) + items
@@ -482,12 +486,13 @@ def _learned_file_path() -> Path:
             if not pp.is_absolute():
                 pp = _get_package_root() / pp
             return pp
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.payloads._learned_file_path", _swallowed)
     try:
         from websecure.core.paths import user_data_dir
         return user_data_dir() / "learned.txt"
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.payloads._learned_file_path", _swallowed)
         return _bundled_wordlists_root() / "learned.txt"
 
 
@@ -667,8 +672,8 @@ def get_payloads(
     try:
         from websecure.core.reporting import note_payload_usage as _note_payload
         _note_payload(category, len(items), items[0] if items else "")
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.payloads.get_payloads", _swallowed)
 
     # Cache token'lı formu tuttu; dönüşte canlı OOB domain ile çöz.
     return [substitute_oob(s) for s in items] if _resolve_oob else items

@@ -69,7 +69,8 @@ def _driver_alive(driver) -> bool:
     try:
         _ = driver.current_url  # ölü/çökmüş sürücüde exception fırlatır
         return True
-    except Exception:
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.utils.system._driver_alive", _swallowed)
         return False
 
 
@@ -102,8 +103,8 @@ def quit_driver(driver, force: bool = False) -> None:
         return
     try:
         driver.quit()
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.utils.system.quit_driver", _swallowed)
     if driver is _SHARED_DRIVER:
         _SHARED_DRIVER = None
     # Kayıttan düş (ölü/eşleşen ref'leri temizle)
@@ -128,8 +129,8 @@ def reap_drivers() -> int:
         try:
             d.quit()
             n += 1
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.utils.system.reap_drivers", _swallowed)
     return n
 
 
@@ -290,8 +291,8 @@ def setup_webdriver(proxy: str = None, shared: bool = True):
                     # Yarım kalan chromedriver process'ini temizle (orphan bırakma).
                     try:
                         service.stop()
-                    except Exception:
-                        pass
+                    except Exception as _swallowed:
+                        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.utils.system.setup_webdriver", _swallowed)
                     raw = str(exc).strip()
                     first = raw.splitlines()[0] if raw else type(exc).__name__
                     if _is_transient(exc) and retry < _retries - 1:

@@ -32,7 +32,8 @@ def _current_phase_tag() -> str:
     try:
         from websecure.core.http import ACTIVE_PHASE
         return ACTIVE_PHASE.get() or ""
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._procs._current_phase_tag", _swallowed)
         return ""
 
 
@@ -58,8 +59,8 @@ def _terminate_procs(procs) -> int:
             if p.poll() is None:
                 p.terminate()
                 killed += 1
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._procs._terminate_procs", _swallowed)
     if procs:
         import time as _time
         _time.sleep(0.5)
@@ -67,8 +68,8 @@ def _terminate_procs(procs) -> int:
             try:
                 if p.poll() is None:
                     p.kill()
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.phases._procs._terminate_procs", _swallowed)
     return killed
 
 

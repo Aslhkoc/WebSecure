@@ -2,6 +2,7 @@
 
 websecure.core.http paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
+import logging
 
 import subprocess as _subp
 from typing import Any
@@ -36,8 +37,8 @@ def _resolve_curl_bin(val: str) -> str:
             cand = _wr() / cleaned
             if cand.exists():
                 return str(cand)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.http._curl._resolve_curl_bin", _swallowed)
     return val
 
 

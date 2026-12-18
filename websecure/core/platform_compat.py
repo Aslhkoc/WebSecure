@@ -13,6 +13,7 @@ Responsibilities (SRP):
 Import this module instead of repeating `sys.platform == "win32"` checks.
 """
 from __future__ import annotations
+import logging
 
 import os
 import sys
@@ -171,8 +172,8 @@ def extract_binary_from_archive(
         if sys.platform != "win32":
             try:
                 p.chmod(0o755)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "core.platform_compat._make_executable", _swallowed)
 
     # ── ZIP ──────────────────────────────────────────────────────────────────
     if archive_str.endswith(".zip"):
@@ -193,7 +194,8 @@ def extract_binary_from_archive(
                         dest_path.write_bytes(src.read())
                     _make_executable(dest_path)
                     return True
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.platform_compat.extract_binary_from_archive", _swallowed)
             return False
 
     # ── TAR.GZ / TGZ ─────────────────────────────────────────────────────────
@@ -215,7 +217,8 @@ def extract_binary_from_archive(
                         dest_path.write_bytes(f.read())
                         _make_executable(dest_path)
                         return True
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.platform_compat.extract_binary_from_archive", _swallowed)
             return False
 
     return False

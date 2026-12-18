@@ -204,7 +204,8 @@ class WAFRateLimitAnalyzer:
                 if r.status_code == 429 and blocked_at is None:
                     blocked_at = i
                     break
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.waf_fingerprint.analyze", _swallowed)
                 times.append(self.timeout * 1000.0)
                 statuses.append(0)
 

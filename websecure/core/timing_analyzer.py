@@ -249,7 +249,8 @@ class TimingAnalyzer:
                 t_elapsed = time.time() - t0
             except _requests.exceptions.Timeout:
                 t_elapsed = probe_timeout
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.timing_analyzer.probe", _swallowed)
                 continue
 
             probe_times.append(t_elapsed)
@@ -301,7 +302,8 @@ class TimingAnalyzer:
         try:
             self.session.get(url, timeout=timeout)
             return time.time() - t0
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.timing_analyzer._time_benign", _swallowed)
             return None
 
     def _compute_confidence(

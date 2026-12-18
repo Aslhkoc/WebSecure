@@ -585,7 +585,8 @@ class JWTKeyConfusionExploiter(BaseScanner):
 
         try:
             header, payload, _ = _jwt_decode_parts(_token)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.jwt.run", _swallowed)
             return results
 
         if header.get("alg", "").upper() not in ("RS256", "RS384", "RS512", "ES256", "ES384", "ES512"):
@@ -714,7 +715,8 @@ class JWTAlgNoneBypass(BaseScanner):
             return results
         try:
             header, payload, _ = _jwt_decode_parts(_token)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.jwt.run", _swallowed)
             return results
 
         test_endpoints = kwargs.get("endpoints") or ["/api/me", "/api/admin", "/dashboard", "/api/profile"]
@@ -790,7 +792,8 @@ class JWTKidSQLInjector(BaseScanner):
             return results
         try:
             header, payload, _ = _jwt_decode_parts(_token)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.jwt.run", _swallowed)
             return results
 
         test_eps = kwargs.get("endpoints") or ["/api/me", "/api/user", "/dashboard"]
@@ -842,7 +845,8 @@ class JWTJKUSSRFProber(BaseScanner):
             return results
         try:
             header, payload, _ = _jwt_decode_parts(_token)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.jwt.run", _swallowed)
             return results
 
         evil_jwks = oob_url or f"https://{_OOB_HOST}/jwks.json"

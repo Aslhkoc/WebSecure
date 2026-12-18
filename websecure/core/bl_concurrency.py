@@ -92,8 +92,8 @@ def _emit(cb: Optional[Callable[[str, Dict[str, Any]], None]], evt: str, data: D
             # Bu thread'de çalışan döngü yok → ayrı döngüde tamamla (çökme yok).
             try:
                 asyncio.run(ret)
-            except Exception:
-                pass  # event callback awaitable'ı sürülemedi — zararsız, atla
+            except Exception as _swallowed:
+                logging.getLogger(__name__).debug("%s yutuldu: %r", "core.bl_concurrency._emit", _swallowed)  # event callback awaitable'ı sürülemedi — zararsız, atla
 
 
 # =======================
@@ -269,6 +269,7 @@ class ThreadEngine(RaceEngine):
                     if spec.debug:
                         bodies.append((txt or "")[:_BODY_SAMPLE])
                 except Exception as _werr:
+                    logging.getLogger(__name__).debug("%s yutuldu: %r", "core.bl_concurrency.worker", _werr)
                     errors.append(f"{type(_werr).__name__}: {_werr!r}"[:200])
                 finally:
                     rg.release()

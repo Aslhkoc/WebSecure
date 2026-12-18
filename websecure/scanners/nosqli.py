@@ -38,7 +38,8 @@ def _answers_html(resp: Any) -> bool:
     """Yanıt bir HTML sayfası mı (JSON API değil)? İçerik türü ya da gövde başı."""
     try:
         ctype = str((resp.headers or {}).get("Content-Type", "") or "").lower()
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.nosqli._answers_html", _swallowed)
         ctype = ""
     if "html" in ctype:
         return True
@@ -263,7 +264,8 @@ class NoSQLiScanner(BaseScanner):
                 base_resp = self.session.get(action, params=base_data, timeout=5)
             if base_resp.status_code in (404, 405):
                 return
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.nosqli._fuzz_form", _swallowed)
             return
 
         def _submit(field_name: str, value: Any):
@@ -750,7 +752,8 @@ class NoSQLiJSInjectionProber:
                         continue
                     try:
                         result = fut.result()
-                    except Exception:
+                    except Exception as _swallowed:
+                        logger.debug("%s yutuldu: %r", "scanners.nosqli.probe", _swallowed)
                         continue
                     if result:
                         findings.append(result)

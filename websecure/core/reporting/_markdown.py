@@ -2,6 +2,7 @@
 
 websecure.core.reporting paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
+import logging
 
 import json
 import re
@@ -821,7 +822,8 @@ def _e_table_discovery(results: Dict[str, Any]) -> str:
     def _sort_key(r):
         try:
             return int(r["status"])
-        except Exception:
+        except (KeyError, TypeError, ValueError) as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._markdown._sort_key", _swallowed)
             return 999
 
     all_items.sort(key=_sort_key)

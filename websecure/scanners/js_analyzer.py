@@ -55,7 +55,8 @@ def _decode_jwt_claims(token: str) -> Optional[Dict[str, Any]]:
             raw = _b64.urlsafe_b64decode(seg + pad)
             obj = _json.loads(raw.decode("utf-8", "replace"))
             return obj if isinstance(obj, dict) else None
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.js_analyzer._b64url", _swallowed)
             return None
 
     header = _b64url(parts[0])
@@ -421,7 +422,8 @@ class JSAnalyzer:
             try:
                 if not same_site(url, base_url) or is_junk_url(url):
                     continue
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.js_analyzer.attack_surface_urls", _swallowed)
                 continue
             if url not in seen:
                 seen.add(url)
@@ -454,7 +456,8 @@ class JSAnalyzer:
         try:
             resp = self.session.get(url, timeout=10)
             html = resp.text or ""
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "scanners.js_analyzer._check_sri_missing", _swallowed)
             return findings
 
         # <script src="https://cdn...." > or <link href="https://cdn...." >
@@ -560,7 +563,8 @@ class JSAnalyzer:
         for js_url in list(self._visited_js)[: self.DEPCONF_MAX_JS]:
             try:
                 content = self.session.get(js_url, timeout=8).text or ""
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.js_analyzer._check_dependency_confusion", _swallowed)
                 continue
             for name in self._bundle_package_names(js_url, content):
                 origin.setdefault(name, js_url)

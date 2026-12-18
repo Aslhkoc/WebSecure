@@ -223,8 +223,8 @@ def _note_tor_egress_down(reason: str = "") -> None:
     _logger.warning(msg)
     try:
         print("\033[33m" + msg + "\033[0m", flush=True)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._lifecycle._note_tor_egress_down", _swallowed)
 
 
 def _note_tor_egress_up() -> None:
@@ -237,8 +237,8 @@ def _note_tor_egress_up() -> None:
     _logger.info(msg)
     try:
         print("\033[32m" + msg + "\033[0m", flush=True)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._lifecycle._note_tor_egress_up", _swallowed)
 
 
 def _looks_like_proxy_error(exc: BaseException) -> bool:
@@ -247,8 +247,8 @@ def _looks_like_proxy_error(exc: BaseException) -> bool:
         import requests as _rq
         if isinstance(exc, _rq.exceptions.ProxyError):
             return True
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._lifecycle._looks_like_proxy_error", _swallowed)
     txt = f"{type(exc).__name__} {exc}".lower()
     return any(k in txt for k in ("proxy", "socks", "sock_connect", "tor"))
 
@@ -333,12 +333,13 @@ def _decide_target_unreachable(consec: int) -> None:
     _logger.warning(msg)
     try:
         print("\033[33m\n" + msg + "\033[0m", flush=True)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._lifecycle._decide_target_unreachable", _swallowed)
 
     try:
         interactive = bool(_sys.stdin) and _sys.stdin.isatty()
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._lifecycle._decide_target_unreachable", _swallowed)
         interactive = False
 
     stop = True
@@ -354,8 +355,8 @@ def _decide_target_unreachable(consec: int) -> None:
         try:
             print("  [i] Etkilesimsiz: hedef erisilemez - tarama durduruluyor "
                   "(bos ogutme onlendi).", flush=True)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._lifecycle._decide_target_unreachable", _swallowed)
 
     if stop:
         with _TARGET_DOWN_LOCK:
@@ -365,8 +366,8 @@ def _decide_target_unreachable(consec: int) -> None:
         try:
             print("  [i] Tarama durduruldu (hedef erisilemez). "
                   "O ana kadarki bulgular raporlanacak.\n", flush=True)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._lifecycle._decide_target_unreachable", _swallowed)
     else:
         # Devam: sayaci sifirla, esigi ikiye katla (tekrar tekrar sormamak icin).
         with _TARGET_DOWN_LOCK:
@@ -378,5 +379,5 @@ def _decide_target_unreachable(consec: int) -> None:
         try:
             print("  [i] Devam ediliyor. Hedef yine yanit vermezse tekrar sorulacak.\n",
                   flush=True)
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._lifecycle._decide_target_unreachable", _swallowed)

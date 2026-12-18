@@ -212,8 +212,8 @@ def _ensure_go_binary(tool_key: str) -> bool:
             from websecure.integrations.httpx_runner import find_go_httpx
             if find_go_httpx():
                 return True
-        except Exception:
-            pass  # doğrulama yapılamadı → güvenli yol: Go httpx'i indir
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.startup._ensure_go_binary", _swallowed)  # doğrulama yapılamadı → güvenli yol: Go httpx'i indir
         return _download_go_binary(tool_key)
 
     # 1. PATH
@@ -695,7 +695,8 @@ def setup_all(cfg: dict | None = None) -> dict[str, bool]:
     ]:
         try:
             ok = fn()
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.startup.setup_all", _swallowed)
             ok = False
         name = label.split()[0].lower()
         status = "✓" if ok else "!"

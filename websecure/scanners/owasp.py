@@ -48,6 +48,7 @@ def _safe_get(session, url: str, *, timeout: int = 7, allow_redirects: bool = Tr
             r = session.get(url, timeout=timeout, allow_redirects=allow_redirects, verify=verify, headers=headers or {})
         return r
     except Exception as _e:
+        _logger.debug("%s yutuldu: %r", "scanners.owasp._safe_get", _e)
         return _Dummy(url, _e)
 
 
@@ -60,6 +61,7 @@ def _try_get(session, url: str, *, timeout: int = 7, allow_redirects: bool = Tru
         return session.get(url, timeout=timeout, allow_redirects=allow_redirects,
                            verify=getattr(session, "verify", True), headers=headers or {})
     except Exception as _e:
+        _logger.debug("%s yutuldu: %r", "scanners.owasp._try_get", _e)
         return _Dummy(url, _e)
 
 
@@ -354,8 +356,8 @@ def _read_head(resp, limit: int) -> bytes:
         chunk = raw if isinstance(raw, bytes) else str(getattr(resp, "text", "") or "").encode("utf-8", "replace")
     try:
         resp.close()
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "scanners.owasp._read_head", _swallowed)
     return chunk[:limit]
 
 def check_backup_files(url: str, results: Dict[str, Any], session, debug: bool = False):
@@ -719,9 +721,9 @@ def run_nuclei_signatures(
         proc.terminate()
         try:
             proc.wait(timeout=2)
-        except Exception:
+        except Exception as _swallowed:
             # terminate sonrası bekleyememe durumunda işlem üst katmana zaten görünür
-            pass
+            _logger.debug("%s yutuldu: %r", "scanners.owasp.run_nuclei_signatures", _swallowed)
 
     if debug and stderr:
         results[bucket].append({"stderr": stderr[:4000]})
@@ -773,6 +775,7 @@ def _hx_safe_req(session, method: str, url: str, *, timeout: int = 7, allow_redi
         verify = getattr(session, "verify", True)
         return meth(url, timeout=timeout, allow_redirects=allow_redirects, verify=verify, headers=headers or {})
     except Exception as _e:
+        _logger.debug("%s yutuldu: %r", "scanners.owasp._hx_safe_req", _e)
         class _Dummy:
             def __init__(self, url, err):
                 self.status_code = 0

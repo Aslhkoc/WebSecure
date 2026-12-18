@@ -136,8 +136,8 @@ def _offensive_phases(ctx) -> List[Phase]:
             from websecure.core.http import no_timeout_enabled as _nt_full
             if _nt_full():
                 base_enabled = True
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._plan._offensive_phases", _swallowed)
     # [Smart Tactics] "Avcı" Modu ve Derinlemesine Analiz
     detected_techs = getattr(ctx, "technologies", []) or []
     
@@ -764,7 +764,8 @@ def run_plan_if_needed(ctx: Any):
     try:
         from websecure.core.http import no_timeout_enabled as _nt_enabled
         _no_timeout_mode = bool(_nt_enabled())
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.phases._plan.run_plan_if_needed", _swallowed)
         _no_timeout_mode = False
     if _no_timeout_mode:
         _global_deadline = float("inf")
@@ -945,8 +946,8 @@ def run_plan_if_needed(ctx: Any):
                 _cur = getattr(ctx, "results", {}).get("endpoints") or []
                 _merged = list(dict.fromkeys(list(_full) + list(_cur)))
                 ctx.results["endpoints"] = _merged
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.phases._plan.run_plan_if_needed", _swallowed)
     finally:
         # Background'ı finalizer'lardan ÖNCE join et (bulgular tam olmalı).
         if _bg_pool is not None:

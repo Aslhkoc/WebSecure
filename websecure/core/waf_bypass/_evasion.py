@@ -119,6 +119,7 @@ class HTTP2MultiplexingEvasion:
                 "error": None,
             }
         except Exception as e:
+            _logger.debug("%s yutuldu: %r", "core.waf_bypass._evasion._send_one", e)
             return {"payload": payload, "status": 0, "body": "", "error": str(e)}
 
 

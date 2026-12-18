@@ -94,7 +94,8 @@ class _CloudSSRFExecutor(_ExecutorBase):
 
             try:
                 creds = _json.loads(r2.text)
-            except Exception:
+            except (TypeError, ValueError) as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.chain_reactor._exec_cloud._probe_aws_metadata", _swallowed)
                 return None
 
             # Also grab instance identity for evidence

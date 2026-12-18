@@ -113,6 +113,7 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
     try:
         reconcile_behavioral_waf(results)
     except Exception as _waf_rec_exc:
+        _logger.debug("%s yutuldu: %r", "core.reporting._pipeline.perform_reporting", _waf_rec_exc)
         log_warn(f"[reporting] behavioral WAF reconcile skipped: {_waf_rec_exc!r}")
 
     # ---- OWASP Top 10 Mapping + Compliance + Remediation ----
@@ -152,8 +153,10 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
                 written["compliance"] = _comp_path
                 print(f"\n\033[92m[+] Uyumluluk Raporu: {_comp_path}\033[0m")
             except Exception as _cw_exc:
+                _logger.debug("%s yutuldu: %r", "core.reporting._pipeline.perform_reporting", _cw_exc)
                 log_warn(f"[reporting] Uyumluluk rapor dosyası yazılamadı: {_cw_exc!r}")
     except Exception as _oc_exc:
+        _logger.debug("%s yutuldu: %r", "core.reporting._pipeline.perform_reporting", _oc_exc)
         log_warn(f"[reporting] OWASP/Compliance/Remediation enrichment failed: {_oc_exc!r}")
 
     # Charts
@@ -203,6 +206,7 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
                         "düşürüldü, %d kaldı.", str(_min_sev), _dropped, len(_kept),
                     )
     except Exception as _sf_exc:
+        _logger.debug("%s yutuldu: %r", "core.reporting._pipeline.perform_reporting", _sf_exc)
         log_warn(f"[reporting] Severity filtresi atlandı: {_sf_exc!r}")
     results = _filter_by_confidence(cfg, results)
 
@@ -257,6 +261,7 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
             # render_html_dashboard is defined in this module (merged from html_dashboard)
             html = render_html_dashboard(results)
         except Exception as exc:
+            _logger.debug("%s yutuldu: %r", "core.reporting._pipeline.perform_reporting", exc)
             log_warn(f"[reporting] HTML dashboard render failed, falling back to markdown: {exc!r}")
             # Fallback to legacy markdown conversion if module missing
             if md is None:
@@ -308,6 +313,7 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
                 written["pdf"] = pdf_path
                 print(f"\n\033[92m[+] PDF Raporu: {pdf_path}\033[0m")
         except Exception as _pdf_exc:
+            _logger.debug("%s yutuldu: %r", "core.reporting._pipeline.perform_reporting", _pdf_exc)
             log_warn(f"[reporting] PDF raporu üretilemedi: {_pdf_exc!r}")
 
     # Ek rapor: auth-kapsam deltası (401/403/429) + public-surface + egress sağlığı
@@ -317,6 +323,7 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
         try:
             written.update(finalize_addendum(results, cfg).get("written", {}))
         except Exception as _add_exc:
+            _logger.debug("%s yutuldu: %r", "core.reporting._pipeline.perform_reporting", _add_exc)
             log_warn(f"[reporting] Ek rapor (addendum) atlandı: {_add_exc!r}")
 
     # Delta (optional) + Vulnerability Trend Analysis
@@ -344,6 +351,7 @@ def perform_reporting(session, cfg: Dict, results: Dict, **_kw) -> Dict:
                 _json_dump(os.path.join(out_dir, "trend.json"), trend)
                 written["trend"] = os.path.join(out_dir, "trend.json")
         except Exception as _trend_exc:
+            _logger.debug("%s yutuldu: %r", "core.reporting._pipeline.perform_reporting", _trend_exc)
             log_warn(f"[reporting] VulnerabilityTrendAnalyzer failed: {_trend_exc!r}")
 
     # Integrations & CI
@@ -483,5 +491,6 @@ def _filter_by_confidence(cfg, results):
         log_info("[reporting] Güven filtresi (min=%s): %d bulgu rapordan düşürüldü, %d kaldı.",
                  _min, _dropped, len(_kept))
     except Exception as _cf_exc:
+        _logger.debug("%s yutuldu: %r", "core.reporting._pipeline._filter_by_confidence", _cf_exc)
         log_warn(f"[reporting] Güven filtresi atlandı: {_cf_exc!r}")
     return results

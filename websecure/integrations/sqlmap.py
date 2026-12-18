@@ -256,8 +256,8 @@ class SQLMapWrapper(ToolIntegration):
                     assert proc.stdout is not None
                     for _ln in proc.stdout:
                         _q.put(_ln)
-                except Exception:
-                    pass
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "integrations.sqlmap._reader", _swallowed)
                 finally:
                     _q.put(None)  # sentinel: stdout kapandı
 
@@ -272,8 +272,8 @@ class SQLMapWrapper(ToolIntegration):
                     _timed_out = True
                     try:
                         proc.kill()
-                    except Exception:
-                        pass
+                    except Exception as _swallowed:
+                        logger.debug("%s yutuldu: %r", "integrations.sqlmap.scan", _swallowed)
                     logger.warning(
                         "[SQLMap] Firm bütçe doldu (%ds) — durduruldu; o ana kadarki çıktı korundu",
                         int(_subproc_timeout),
@@ -298,8 +298,8 @@ class SQLMapWrapper(ToolIntegration):
                     _echoed += 1
             try:
                 proc.wait(timeout=10)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "integrations.sqlmap.scan", _swallowed)
             _unreg(proc)
 
             stdout = "".join(_lines)
@@ -344,12 +344,12 @@ class SQLMapWrapper(ToolIntegration):
         finally:
             try:
                 shutil.rmtree(out_dir)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "integrations.sqlmap.scan", _swallowed)
             try:
                 os.remove(csv_path)
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "integrations.sqlmap.scan", _swallowed)
 
 
 def _parse_sqlmap_csv(csv_path: str, target: str) -> List[Dict[str, Any]]:

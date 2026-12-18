@@ -67,13 +67,15 @@ def _record_exchange(method, url, kwargs, resp, elapsed_ms) -> None:
                    "Set-Cookie", "WWW-Authenticate", "X-Powered-By"):
             try:
                 _v = _rh.get(_h)
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.http._exchange._record_exchange", _swallowed)
                 _v = None
             if _v:
                 _hdrs[_h] = str(_v)[:300]
         try:
             _body = resp.text or ""
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._exchange._record_exchange", _swallowed)
             _body = ""
         _params = kwargs.get("params")
         _data = kwargs.get("data")
@@ -110,8 +112,8 @@ def _record_exchange(method, url, kwargs, resp, elapsed_ms) -> None:
                     _strat, blocked=(_st in _WBS),
                     status_code=_st, response_time_ms=float(elapsed_ms),
                 )
-        except Exception:
-            pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._exchange._record_exchange", _swallowed)
 
         # Attack-attempt telemetry — record WHICH payload was tried at WHICH input
         # and WHAT came back, so the report can show a per-location log of attempts
@@ -141,10 +143,10 @@ def _record_exchange(method, url, kwargs, resp, elapsed_ms) -> None:
             # path-based payloads (403-bypass variants, traversal) — no param
             if not _did_at and _looks_like_attack_value(_ep_at.path):
                 record_attack_attempt(method, _endpoint_at, "(path)", _ep_at.path, _status_at, _snip_at)
-        except Exception:
-            pass
-    except Exception:
-        pass
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.http._exchange._record_exchange", _swallowed)
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._exchange._record_exchange", _swallowed)
 _ATTEMPTS_LOCK = threading.Lock()
 _ATTEMPTS: Dict[tuple, dict] = {}
 _ATTEMPTS_MAX_KEYS = 600
@@ -164,7 +166,8 @@ _ATTEMPT_BLOCK_STATUS = frozenset({401, 403, 406, 419, 429, 503})
 def _looks_like_attack_value(v) -> bool:
     try:
         s = str(v)
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._exchange._looks_like_attack_value", _swallowed)
         return False
     return len(s) >= 2 and bool(_ATTACK_MARK_RE.search(s))
 
@@ -220,8 +223,8 @@ def record_attack_attempt(method, endpoint, param, payload, status, snippet="") 
                             break
                     else:
                         rec["samples"].pop(0)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._exchange.record_attack_attempt", _swallowed)
 
 
 def snapshot_attack_attempts() -> list:
@@ -235,7 +238,8 @@ def snapshot_attack_attempts() -> list:
             } for r in _ATTEMPTS.values()]
         out.sort(key=lambda r: r["total"], reverse=True)
         return out
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.http._exchange.snapshot_attack_attempts", _swallowed)
         return []
 
 

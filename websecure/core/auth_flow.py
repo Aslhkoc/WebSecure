@@ -50,7 +50,8 @@ def _import_attr(mod: str, name: str) -> Optional[Any]:
             try:
                 module = __import__(m, fromlist=[name])
                 return getattr(module, name, None) if hasattr(module, name) else None
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "core.auth_flow._import_attr", _swallowed)
                 continue
     return None
 
@@ -63,7 +64,8 @@ _has_selenium = all(v is not None for v in (By, WebDriverWait, EC))
 def _safe_get_cookies(driver) -> list:
     try:
         return driver.get_cookies() if hasattr(driver, "get_cookies") else []
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "core.auth_flow._safe_get_cookies", _swallowed)
         return []
 
 # -----------------------------------------------------------------------------
@@ -684,7 +686,8 @@ def _refresh_token(session: requests.Session, cfg: Dict[str, Any]) -> bool:
 def _path_of(u: str) -> str:
     try:
         return (urlparse(str(u)).path or "/").rstrip("/") or "/"
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "core.auth_flow._path_of", _swallowed)
         return ""
 
 
@@ -769,7 +772,8 @@ class SessionReauthGuard:
         if self._marker is not None:
             try:
                 return bool(self._marker.search(resp.text or ""))
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "core.auth_flow._signals_logout", _swallowed)
                 return False
         return False
 
@@ -784,7 +788,8 @@ class SessionReauthGuard:
             r = self._orig("GET", self.check_url, allow_redirects=True, timeout=15)
             ok = (200 <= int(r.status_code) < 300 and not self._is_login_path(str(r.url))
                   and not any(self._is_login_path(getattr(h, "url", "")) for h in r.history))
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "core.auth_flow._session_alive", _swallowed)
             ok = False
         self._checked_at, self._checked_ok = now, ok
         return ok
@@ -800,7 +805,8 @@ class SessionReauthGuard:
             try:
                 with auth_phase():
                     refreshed = _refresh_token(self._session, self._cfg)
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "core.auth_flow._recover", _swallowed)
                 refreshed = False
             finally:
                 self._local.busy = False
@@ -1423,7 +1429,8 @@ def playwright_login(cfg: Dict[str, Any], session_path: str = "session.json") ->
                     if page.locator(sel).count() > 0:
                         page.fill(sel, username)
                         break
-                except Exception:
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "core.auth_flow.playwright_login", _swallowed)
                     continue
 
             # Şifre alanını doldur
@@ -1436,16 +1443,19 @@ def playwright_login(cfg: Dict[str, Any], session_path: str = "session.json") ->
                     if page.locator(sel).count() > 0:
                         page.fill(sel, password)
                         break
-                except Exception:
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "core.auth_flow.playwright_login", _swallowed)
                     continue
 
             # Formu submit et
             try:
                 page.locator('button[type="submit"]').first.click()
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "core.auth_flow.playwright_login", _swallowed)
                 try:
                     page.locator('input[type="submit"]').first.click()
-                except Exception:
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "core.auth_flow.playwright_login", _swallowed)
                     page.keyboard.press("Enter")
 
             page.wait_for_timeout(2000)
@@ -1686,7 +1696,8 @@ class LoginAuditor:
         try:
             with open(self.wordlist_path, 'r', encoding='utf-8', errors='ignore') as f:
                 passwords = [l.strip() for l in f if l.strip()]
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "core.auth_flow.run_audit", _swallowed)
             passwords = ["admin", "123456", "password", "admin123"] # Fallback
             
         # Limit
@@ -1792,7 +1803,8 @@ class LoginAuditor:
                 return self.session.post(form['url'], data=data, headers=headers, allow_redirects=False)
             else:
                 return self.session.get(form['url'], params=data, headers=headers, allow_redirects=False)
-        except Exception:
+        except Exception as _swallowed:
+            logger.debug("%s yutuldu: %r", "core.auth_flow._attempt", _swallowed)
             # dummy obj
             class Dummy:
                 status_code = 999

@@ -46,7 +46,8 @@ try:
     _PSL_EXTRACT = _tldextract_mod.TLDExtract(
         suffix_list_urls=(), include_psl_private_domains=True
     )
-except Exception:  # pragma: no cover - tldextract yoksa
+except Exception as _swallowed:  # pragma: no cover - tldextract yoksa
+    logger.debug("%s yutuldu: %r", "scanners.subdomain.<module>", _swallowed)
     _PSL_EXTRACT = None
 
 

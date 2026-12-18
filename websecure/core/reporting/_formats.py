@@ -2,6 +2,7 @@
 
 websecure.core.reporting paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
+import logging
 
 import hashlib
 import json
@@ -354,8 +355,8 @@ def build_summary(results: Dict[str, Any], proofs_index: Dict[str, Any]) -> Dict
         _http_total = int(_HM.get("total", 0) or _http_total)
         _http_403 = int(_HM.get("ban_403", 0) or _http_403)
         _http_429 = int(_HM.get("throttle_429", 0) or _http_429)
-    except Exception:
-        pass
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._formats.build_summary", _swallowed)
 
     return {
         "http": {

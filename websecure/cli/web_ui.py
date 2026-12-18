@@ -403,7 +403,8 @@ class _DashboardHandler(JSONRequestHandler):
                         tool=f.get("tool","websecure"),
                     ))
                 sarif = findings_to_sarif(tool_findings)
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "cli.web_ui.do_GET", _swallowed)
                 sarif = {"$schema": "sarif-2.1.0.json", "runs": []}
             body = json.dumps(sarif, ensure_ascii=False, indent=2).encode("utf-8")
             self.send_response(200)
@@ -439,6 +440,7 @@ class _DashboardHandler(JSONRequestHandler):
                     ).start()
                     self._send_json({"status": "started", "target": target})
                 except Exception as exc:
+                    logger.debug("%s yutuldu: %r", "cli.web_ui.do_POST", exc)
                     self._send_json({"error": str(exc)}, 500)
             else:
                 self._send_json({"error": "Scan runner tanımlanmamış"}, 503)

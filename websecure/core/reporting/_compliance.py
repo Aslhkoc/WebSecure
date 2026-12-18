@@ -2,6 +2,7 @@
 
 websecure.core.reporting paketinin parçası (O3 bölme; davranış değişmedi)."""
 from __future__ import annotations
+import logging
 
 from datetime import datetime
 from typing import Any
@@ -321,6 +322,7 @@ def _render_compliance_document(owasp_mapping: Dict[str, Any],
         lines.append(OWASPTop10Mapper().render_markdown(owasp_mapping))
         lines.append("")
     except Exception as _exc:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._compliance._render_compliance_document", _exc)
         log_warn(f"[reporting] OWASP render atlandı: {_exc!r}")
 
     # Framework kontrol durumları (mevcut render'ı yeniden kullan)
@@ -328,6 +330,7 @@ def _render_compliance_document(owasp_mapping: Dict[str, Any],
         lines.append(ComplianceReportBuilder().render_markdown(compliance_report))
         lines.append("")
     except Exception as _exc:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._compliance._render_compliance_document", _exc)
         log_warn(f"[reporting] Compliance render atlandı: {_exc!r}")
 
     # Test kapsamı — profilin _owasp_coverage haritası (ComplianceProfile.apply'da
@@ -636,7 +639,8 @@ class PDFReportBuilder:
             from weasyprint import HTML as _WHTML
             _WHTML(string=html).write_pdf(path)
             return True
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._compliance._try_weasyprint", _swallowed)
             return False
 
     @staticmethod
@@ -666,7 +670,8 @@ class PDFReportBuilder:
             story.append(t)
             doc.build(story)
             return True
-        except Exception:
+        except Exception as _swallowed:
+            logging.getLogger(__name__).debug("%s yutuldu: %r", "core.reporting._compliance._try_reportlab", _swallowed)
             return False
 
 

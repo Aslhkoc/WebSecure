@@ -395,6 +395,7 @@ class WAFBypassSession(requests.Session):
             try:
                 from websecure.core.http import _floor_request_timeout as _frt
                 kwargs["timeout"] = _frt(None)
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "core.waf_bypass._adapter.request", _swallowed)
                 kwargs["timeout"] = (15.0, 60.0)
         return super().request(method, url, *args, **kwargs)

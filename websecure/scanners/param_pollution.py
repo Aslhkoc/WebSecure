@@ -94,7 +94,8 @@ def _detect_waf(resp) -> bool:
 def _safe_text(resp) -> str:
     try:
         return resp.text
-    except Exception:
+    except Exception as _swallowed:
+        logger.debug("%s yutuldu: %r", "scanners.param_pollution._safe_text", _swallowed)
         return ""
 
 

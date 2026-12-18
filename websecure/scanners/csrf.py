@@ -29,6 +29,7 @@ Hassas formlar (şifre/e-posta değiştirme, silme, transfer) bilerek GÖNDERİL
 gerçek durum değiştirirler.
 """
 from __future__ import annotations
+import logging
 
 import random
 import re
@@ -147,8 +148,8 @@ def parse_forms(html: str) -> Tuple[List[Dict[str, Any]], bool]:
     try:
         parser.feed(html or "")
         parser.close()
-    except Exception:            # bozuk HTML: o ana kadar okunanlar geçerli
-        pass
+    except Exception as _swallowed:  # bozuk HTML: o ana kadar okunanlar geçerli
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "scanners.csrf.parse_forms", _swallowed)
     return parser.forms, parser.meta_token
 
 

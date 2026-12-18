@@ -795,7 +795,8 @@ class SMTPHeaderInjectionProber(BaseScanner):
                 except Exception:
                     try:
                         resp = self.session.get(injected, timeout=8)
-                    except Exception:
+                    except Exception as _swallowed:
+                        logger.debug("%s yutuldu: %r", "scanners.crlf_injection.probe", _swallowed)
                         continue
 
                 # Girdinin kendisinin yansıması kanıt DEĞİL (ayrı satıra ayrıştırılmış
@@ -835,7 +836,8 @@ class SMTPHeaderInjectionProber(BaseScanner):
                 injected2 = self.inject_param(url, param, subject_payload)
                 try:
                     resp2 = self.session.get(injected2, timeout=8)
-                except Exception:
+                except Exception as _swallowed:
+                    logger.debug("%s yutuldu: %r", "scanners.crlf_injection.probe", _swallowed)
                     continue
                 if resp2.status_code in (200, 201, 302, 303) and                         "injected" in _unechoed_body(resp2.text or "", subject_payload).lower():
                     results.append({

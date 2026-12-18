@@ -79,8 +79,8 @@ def _supported_impersonate(target: str) -> str:
             _probe = _CffiSession(impersonate=cand)
             try:
                 _probe.close()
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.waf_bypass._cffi._supported_impersonate", _swallowed)
             if cand != target:
                 _logger.warning(
                     "[TLSDriver] impersonate=%s bu derlemede desteklenmiyor → %s kullanılacak",
@@ -89,6 +89,7 @@ def _supported_impersonate(target: str) -> str:
             _IMPERSONATE_CACHE[target] = cand
             return cand
         except Exception as exc:
+            _logger.debug("%s yutuldu: %r", "core.waf_bypass._cffi._supported_impersonate", exc)
             if _is_unsupported_impersonate_error(exc):
                 continue
             # Desteklenmeme dışı bir hata (ör. ağ yok) — hedefi olduğu gibi kullan.
@@ -261,12 +262,13 @@ class CurlCffiDriver:
                 )
                 if self.extra_headers:
                     new_sess.headers.update(self.extra_headers)
-            except Exception:
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.waf_bypass._cffi._rebuild_with_fallback", _swallowed)
                 continue
             try:
                 self.close()
-            except Exception:
-                pass
+            except Exception as _swallowed:
+                _logger.debug("%s yutuldu: %r", "core.waf_bypass._cffi._rebuild_with_fallback", _swallowed)
             self._session = new_sess
             self._impersonate = cand
             # Bu hedefe gelen tüm gelecekteki istekler de doğrudan bu fallback'i alsın.

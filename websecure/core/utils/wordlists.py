@@ -1,3 +1,4 @@
+import logging
 import os
 import pathlib
 from typing import Any, Dict, List, Optional
@@ -82,7 +83,8 @@ def _load_wordlists_cfg() -> Dict[str, Any]:
         if isinstance(data.get("wordlists"), dict):
             merged.update(data["wordlists"])
         return merged
-    except Exception:
+    except Exception as _swallowed:
+        logging.getLogger(__name__).debug("%s yutuldu: %r", "core.utils.wordlists._load_wordlists_cfg", _swallowed)
         return {}
 
 

@@ -358,7 +358,8 @@ class JWTExpiryBypassProber(BaseScanner):
             pad = s + "=" * (-len(s) % 4)
             try:
                 return json.loads(base64.urlsafe_b64decode(pad))
-            except Exception:
+            except Exception as _swallowed:
+                logger.debug("%s yutuldu: %r", "scanners.session_scanner._b64_decode", _swallowed)
                 return {}
 
         header = _b64_decode(parts[0])

@@ -74,7 +74,8 @@ def severity_from_cvss(score: Optional[float]) -> str:
     try:
         from websecure.core.cvss import cvss_to_severity
         return cvss_to_severity(float(score))
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.cve_matcher.severity_from_cvss", _swallowed)
         # Defensive fallback — cvss.py always available, but never crash correlation.
         if score >= 9.0:
             return "Critical"
@@ -269,7 +270,8 @@ class CVECache:
             if self.ttl and (time.time() - float(blob.get("ts", 0))) > self.ttl:
                 return None
             return blob.get("cves")
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.cve_matcher.get", _swallowed)
             return None
 
     def set(self, key: str, cves: List[Dict[str, Any]]) -> None:
@@ -521,7 +523,8 @@ class KEVCatalog:
             if self.ttl and (time.time() - float(blob.get("ts", 0))) > self.ttl:
                 return None
             return blob
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.cve_matcher._load_cached", _swallowed)
             return None
 
     def _fetch_and_cache(self) -> Optional[Dict[str, Any]]:
@@ -593,7 +596,8 @@ class EPSSProvider:
                     if not (self.ttl and (time.time() - float(blob.get("ts", 0))) > self.ttl):
                         self._cache = {str(k).upper(): float(v)
                                        for k, v in (blob.get("scores") or {}).items()}
-                except Exception:
+                except Exception as _swallowed:
+                    _logger.debug("%s yutuldu: %r", "core.cve_matcher._load", _swallowed)
                     self._cache = {}
             return self._cache
 
@@ -791,7 +795,8 @@ def offline_db_available(config: Optional[Dict[str, Any]] = None) -> bool:
     try:
         from .cve_offline import OfflineCVEDB, default_db_path
         return OfflineCVEDB.open(default_db_path(config or {})) is not None
-    except Exception:
+    except Exception as _swallowed:
+        _logger.debug("%s yutuldu: %r", "core.cve_matcher.offline_db_available", _swallowed)
         return False
 
 

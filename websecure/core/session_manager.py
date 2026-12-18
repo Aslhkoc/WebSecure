@@ -417,6 +417,7 @@ class SessionLifecycleProber:
                 ),
             }
         except Exception as e:
+            _logger.debug("%s yutuldu: %r", "core.session_manager.test_post_logout_validity", e)
             return {"error": str(e), "tested": False}
 
     def test_concurrent_sessions(
@@ -454,7 +455,8 @@ class SessionLifecycleProber:
         try:
             r = first_replay.get(protected_url, timeout=self.timeout, allow_redirects=True)
             first_still_valid = r.status_code == 200 and "login" not in r.url.lower()
-        except Exception:
+        except Exception as _swallowed:
+            _logger.debug("%s yutuldu: %r", "core.session_manager.test_concurrent_sessions", _swallowed)
             first_still_valid = False
 
         return {

@@ -414,6 +414,7 @@ class ResidentialProxyPool:
                     ip = r.text.strip()[:20]
                 return entry.url, {"ok": True, "ip": ip, "latency_ms": latency, "error": None}
             except Exception as exc:
+                _logger.debug("%s yutuldu: %r", "core.waf_bypass._proxy._check", exc)
                 latency = int((time.monotonic() - t0) * 1000)
                 return entry.url, {"ok": False, "ip": "", "latency_ms": latency, "error": str(exc)[:80]}
 
