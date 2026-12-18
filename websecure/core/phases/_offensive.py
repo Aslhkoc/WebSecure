@@ -773,7 +773,17 @@ def _runner_scanners_tls(ctx) -> None:
         # dener → tüm sertifika/protokol/cipher/BEAST/ROBOT turu boşuna çalışır.
         add_result("meta", {"stage": "tls", "status": "skipped:no-tls-listener"})
         return
-    mod.scan_tls(tls_url, results=getattr(ctx, "results", {}))
+    results = getattr(ctx, "results", None)
+    out = mod.scan_tls(tls_url, results=results if results is not None else {})
+    # Sertifika özeti (CN, veren CA, geçerlilik tarihleri, kalan gün, SAN) raporun
+    # "SSL/TLS Sertifikası" kartını besler. Eskiden dönüş değeri atılıyordu → kart
+    # yalnız nmap ssl-cert çıktısı varsa görünüyordu (çoğu taramada hiç). Bulgu
+    # kovası DEĞİL (sayılmaz); yalnız okunabilen sertifika saklanır — okunamayan
+    # (boş CN/tarih) özet "0 gün" gibi yanıltıcı değer basmasın.
+    cert = (out or {}).get("certificate") if isinstance(out, dict) else None
+    if isinstance(results, dict) and isinstance(cert, dict) and (
+            cert.get("subject_CN") or cert.get("not_after")):
+        results["tls_certificate"] = cert
 
 
 def _tls_endpoint(base_url: str, timeout: float = 5.0) -> str:

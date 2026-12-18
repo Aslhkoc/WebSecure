@@ -348,7 +348,9 @@ def _build_ssl_html(results, nmap_data):
         tls_data = next((x for x in tls_raw if isinstance(x, dict) and "certificate" in x), {})
     else:
         tls_data = tls_raw
-    cert = tls_data.get("certificate") or {}
+    # TLS fazının sakladığı sertifika özeti önceliklidir (scan_tls → tls_certificate).
+    _tc = results.get("tls_certificate")
+    cert = (_tc if isinstance(_tc, dict) else None) or tls_data.get("certificate") or {}
 
     # -------------------------------------------------------------------
     # Fallback: build cert dict from nmap ssl-cert script output when the

@@ -110,7 +110,9 @@ def _render_ssl_table(results: Dict) -> str:
     tls = results.get("tls") or {}
     if isinstance(tls, list):
         tls = next((x for x in tls if isinstance(x, dict) and "certificate" in x), {})
-    cert = tls.get("certificate") or {}
+    # TLS fazının sakladığı sertifika özeti önceliklidir (scan_tls → tls_certificate).
+    _tc = results.get("tls_certificate")
+    cert = (_tc if isinstance(_tc, dict) else None) or tls.get("certificate") or {}
     if not cert:
         return ""
 
