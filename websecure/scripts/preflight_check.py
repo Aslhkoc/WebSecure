@@ -15,6 +15,9 @@ Modlar:
     yutmayı azaltınca tabanı düşür.
   * ``--gate`` regresyon kilidi: statik kapılar + pytest + benchmark (FP=0/FN=0).
     tests/ yalnız yereldir (herkese açık depoda yok) → yoksa o kapılar ATLANIR.
+    pytest + benchmark yutulan-kod-hatası gözcüsü (core/swallow_watch) altında
+    koşar: geniş except bir AttributeError/TypeError/NameError … yutarsa
+    ``code-swallow`` kapısı kırmızı olur.
   * ``--install-hook`` ``.git/hooks/pre-push``'a ``--gate`` kilidini kurar:
     kırmızı kapı push'u durdurur.
 Geliştirici araçları requirements.txt'te DEĞİL (son kullanıcıya gerekmez):
@@ -26,6 +29,7 @@ import sys
 import socket
 import logging
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -115,6 +119,7 @@ class Gate:
     silent_ok=True  → geçmek için 0 çıkış + HİÇ çıktı (lint araçları).
     silent_ok=False → geçmek için yalnız 0 çıkış (pytest, benchmark).
     needs           → bu yol yoksa kapı ATLANIR (tests/ herkese açık klonda yok).
+    watch=True      → kapı yutulan-kod-hatası gözcüsü altında koşar (code-swallow).
     """
     label: str
     argv: Tuple[str, ...]
@@ -122,6 +127,7 @@ class Gate:
     silent_ok: bool = True
     needs: str = ""
     timeout: int = 900
+    watch: bool = False
 
 
 STATIC_GATES: Tuple[Gate, ...] = (
@@ -142,10 +148,15 @@ STATIC_GATES: Tuple[Gate, ...] = (
 # bilinçli olarak dışarıda: tarayıcı/runner değişikliğinde elle koşulur.
 REGRESSION_GATES: Tuple[Gate, ...] = (
     Gate("pytest", ("-m", "pytest", "-q", "-p", "no:cacheprovider", "-W", "ignore"),
-         "pytest", silent_ok=False, needs="tests"),
+         "pytest", silent_ok=False, needs="tests", watch=True),
     Gate("benchmark", ("tests/benchmark/run_benchmark.py",),
-         silent_ok=False, needs="tests/benchmark/run_benchmark.py"),
+         silent_ok=False, needs="tests/benchmark/run_benchmark.py", watch=True),
 )
+
+
+def _swallow_report(label: str) -> Path:
+    """Gözcülü kapının yutma raporu (depo dışında, geçici dizinde)."""
+    return Path(tempfile.gettempdir()) / "websecure_swallow" / f"{label}.json"
 
 
 def _run_gate(gate: Gate) -> Optional[bool]:
@@ -154,9 +165,15 @@ def _run_gate(gate: Gate) -> Optional[bool]:
     if gate.needs and not (_REPO_ROOT / gate.needs).exists():
         log.warning(f"[SKIP] {label:10s} -> {gate.needs} yok (yerel test paketi bu klonda değil)")
         return None
+    argv: Tuple[str, ...] = gate.argv
+    if gate.watch:
+        report = _swallow_report(label)
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.unlink(missing_ok=True)  # eski koşunun raporu yanlış "temiz" demesin
+        argv = ("-m", "websecure.core.swallow_watch", "--out", str(report), "--", *argv)
     try:
         proc = subprocess.run(
-            [sys.executable, *gate.argv], cwd=_REPO_ROOT, capture_output=True,
+            [sys.executable, *argv], cwd=_REPO_ROOT, capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=gate.timeout,
         )
     except subprocess.TimeoutExpired:
@@ -213,7 +230,7 @@ def count_silent_swallows() -> Optional[int]:
 # Yeni liste Madde 5 — geniş ``except Exception`` (BLE001) cırcırı: sayı yalnız
 # azalabilir. Yeni kodda beklenen istisnayı adıyla yakalayın (requests.RequestException,
 # ValueError …); geniş yakalama zorunluysa mevcut bir yeri daraltarak yer açın.
-BROAD_EXCEPT_BASELINE = 1371
+BROAD_EXCEPT_BASELINE = 1369
 
 
 def run_broad_except_ratchet() -> Optional[bool]:
@@ -356,6 +373,46 @@ def run_import_smoke() -> Optional[bool]:
     return True
 
 
+# Yutulan kod hatası kapısı. pytest + benchmark ``websecure.core.swallow_watch``
+# altında koşar: geniş ``except Exception`` bir PROGRAMLAMA hatasını (AttributeError,
+# TypeError, NameError …) yutarsa kayıt düşer ve push durur. Bilinçli kabul edilen
+# yer buraya "dosya:satır|Tür" → gerekçe olarak eklenir (boş tutmak hedeftir).
+SWALLOW_ALLOWLIST: Dict[str, str] = {}
+
+
+def run_code_swallow_check(gates: Sequence[Gate],
+                           ran: Dict[str, Optional[bool]]) -> Optional[bool]:
+    """Gözcülü kapıların raporlarını oku; izin listesinde olmayan yutma → kırmızı."""
+    import json
+    watched = [g for g in gates if g.watch and ran.get(g.label) is not None]
+    if not watched:
+        return None
+    found: Dict[str, dict] = {}
+    for gate in watched:
+        report = _swallow_report(gate.label)
+        try:
+            data = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            log.error(f"[FAIL] code-swallow -> {gate.label} gözcü raporu yok/bozuk ({report})")
+            return False
+        if not data.get("available"):
+            log.warning(f"[SKIP] code-swallow -> {gate.label}: sys.monitoring yok (Python 3.12+ gerekir)")
+            continue
+        for rec in data.get("records") or []:
+            key = f"{rec['handler']}|{rec['exc_type']}"
+            if key not in SWALLOW_ALLOWLIST:
+                found.setdefault(key, {**rec, "gate": gate.label})
+    if not found:
+        log.info(f"[OK] {'code-swallow':10s} -> geniş except'te yutulan kod hatası yok")
+        return True
+    log.error(f"[FAIL] code-swallow -> {len(found)} yerde geniş except kod hatası yuttu. "
+              f"Hatayı düzeltin ya da except'i daraltın (bilinçliyse SWALLOW_ALLOWLIST).")
+    for rec in list(found.values())[:15]:
+        print(f"         {rec['handler']} {rec['exc_type']} x{rec['count']} [{rec['gate']}] "
+              f"kaynak {rec['origin']}: {rec['message'][:140]}")
+    return False
+
+
 _EXTRA_CHECKS = (("silent-swallow", run_silent_swallow_ratchet),
                  ("quiet-broad", run_quiet_broad_ratchet),
                  ("broad-except", run_broad_except_ratchet),
@@ -368,6 +425,8 @@ def _run_gates(title: str, gates: Sequence[Gate]) -> bool:
     results: Dict[str, Optional[bool]] = {gate.label: _run_gate(gate) for gate in gates}
     for label, check in _EXTRA_CHECKS:
         results[label] = check()
+    if any(g.watch for g in gates):
+        results["code-swallow"] = run_code_swallow_check(gates, results)
     return _print_summary(results)
 
 

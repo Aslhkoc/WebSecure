@@ -1026,6 +1026,9 @@ def _render_skipped_summary(results: Dict[str, Any]) -> str:
         if isinstance(e, dict) and e.get("type") == "phase_timeout":
             rows.append((str(e.get("phase") or "?"), "süre doldu",
                          f"{e.get('timeout_secs')} sn sonra watchdog tarafından kesildi"))
+        elif isinstance(e, dict) and e.get("type") == "internal_error":
+            rows.append((str(e.get("phase") or "?"), f"iç kod hatası ({e.get('exc_type') or '?'})",
+                         str(e.get("error") or "")[:160]))
     for e in results.get("phase_error") or []:
         if isinstance(e, dict):
             _m_raw = e.get("meta")

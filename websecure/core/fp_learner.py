@@ -135,6 +135,20 @@ class FPRule:
         return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
+def _to_db_rule(rule: FPRule) -> Any:
+    """Öğrenici kuralını DB katmanının FPRule'una çevir.
+
+    İki ayrı FPRule sınıfı var; DB'ninki ek olarak ``created_by`` taşır. Eskiden
+    öğrenici kuralı doğrudan ``repo.create``'e veriliyordu → ``rule.created_by``
+    AttributeError'u ``_db_save``'in geniş except'inde yutuluyor, YENİ hiçbir FP
+    kuralı veritabanına yazılmıyordu (yalnız JSON dosyasına).
+    """
+    import dataclasses
+    from websecure.db.repository import FPRule as _DbFPRule
+    names = {f.name for f in dataclasses.fields(_DbFPRule)}
+    return _DbFPRule(**{k: v for k, v in rule.to_dict().items() if k in names})
+
+
 # ---------------------------------------------------------------------------
 # FPLearner — ana motor
 # ---------------------------------------------------------------------------
@@ -399,11 +413,12 @@ class FPLearner:
             from websecure.db.repository import FPRuleRepository
             from websecure.db.database import get_db
             repo = FPRuleRepository(get_db())
+            db_rule = _to_db_rule(rule)
             existing = repo.get(rule.id)
             if existing:
-                repo.update(rule)
+                repo.update(db_rule)
             else:
-                repo.create(rule)
+                repo.create(db_rule)
         except Exception as exc:
             logger.debug(f"[FPLearner] DB kayıt atlandı: {exc}")
 

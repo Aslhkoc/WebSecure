@@ -393,16 +393,10 @@ class _DashboardHandler(JSONRequestHandler):
             findings = self.state.get_findings()
             try:
                 from websecure.integrations.sarif import findings_to_sarif
-                from websecure.integrations.base import ToolFinding, ToolSeverity
-                tool_findings = []
-                for f in findings:
-                    tool_findings.append(ToolFinding(
-                        title=f.get("title","?"),
-                        severity=ToolSeverity.from_str(f.get("severity","Info")),
-                        url=f.get("url",""),
-                        tool=f.get("tool","websecure"),
-                    ))
-                sarif = findings_to_sarif(tool_findings)
+                # findings_to_sarif yerel bulgu SÖZLÜKLERİ bekler. Eskiden ToolFinding
+                # nesnelerine çevrilip veriliyordu → .get AttributeError yutuluyor,
+                # /api/sarif HER ZAMAN boş SARIF döndürüyordu.
+                sarif = findings_to_sarif([f for f in findings if isinstance(f, dict)])
             except Exception as _swallowed:
                 logger.debug("%s yutuldu: %r", "cli.web_ui.do_GET", _swallowed)
                 sarif = {"$schema": "sarif-2.1.0.json", "runs": []}

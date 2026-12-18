@@ -99,7 +99,8 @@ def _parse_nmap_ssl_cert(text: str) -> dict:
                 if not cert.get("sig_algo") and getattr(_c, "signature_algorithm_oid", None):
                     cert["sig_algo"] = _c.signature_algorithm_oid._name
                 try:
-                    _ks = _c.public_key().key_size
+                    # Ed25519/Ed448 anahtarlarında key_size yok (AttributeError yutulmasın).
+                    _ks = getattr(_c.public_key(), "key_size", None)
                     if _ks:
                         cert["key_bits"] = int(_ks)
                 except Exception as _swallowed:

@@ -141,6 +141,10 @@ def _build_phase_errors_html(results):
                     f"phase exceeded {secs}s — skipped to prevent hang" if secs
                     else "phase timed out — skipped to prevent hang",
                 )
+            elif etype == "internal_error":
+                # core/swallow_watch: geniş except'te yutulan programlama hatası
+                _push(e.get("phase"), e.get("exc_type") or "InternalError",
+                      f"İç kod hatası — {e.get('error') or ''}")
             elif etype == "phase_error":
                 m = e.get("meta") if isinstance(e.get("meta"), dict) else {}
                 raw = str(e.get("error") or e.get("message") or "")
@@ -181,7 +185,7 @@ def _build_phase_errors_html(results):
         phase_errors_html = f"""
         <div class="card" style="background:rgba(210,153,34,0.07); border:1px solid var(--sev-high); border-radius:6px; padding:1.5rem; margin-bottom:2rem;">
             <h3 style="margin-top:0; color:var(--sev-high);">[!] Tarama Faz Hataları ({len(phase_errors)})</h3>
-            <p style="color:var(--text-muted); font-size:0.9rem; margin-bottom:1rem;">Bazı tarama fazları hata aldı veya zaman aşımına uğradı. Bu fazlardan gelen sonuçlar eksik olabilir.</p>
+            <p style="color:var(--text-muted); font-size:0.9rem; margin-bottom:1rem;">Bazı tarama fazları hata aldı, zaman aşımına uğradı ya da içlerinde bir kod hatası yutuldu. Bu fazlardan gelen sonuçlar eksik olabilir.</p>
             <div class="table-container">
                 <table>
                     <thead><tr><th>Faz</th><th>Hata Tipi</th><th>Mesaj</th></tr></thead>

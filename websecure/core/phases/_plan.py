@@ -1027,6 +1027,9 @@ def run(target, cfg, *, session=None, debug=False, event_cb=None):
     _hpm_init(cfg)
     ctx = _build_ctx(target, cfg, session=session, debug=debug)
     _ensure_session(ctx)
+    # Yutulan kod hatası sayacı (Python 3.12+; 3.11 exe'de sessizce kapalı).
+    from websecure.core.swallow_watch import WATCH as _swallow
+    _swallow_on = _swallow.begin()
     try:
         # Authenticated scan: config["auth"] varsa oturum aç
         try:
@@ -1041,9 +1044,26 @@ def run(target, cfg, *, session=None, debug=False, event_cb=None):
             run_reporting_and_integration(ctx)
         except Exception as _rep_e:
             _logger.debug(f"[run] reporting error: {_rep_e!r}")
+        if _swallow_on:
+            _warn_swallowed(_swallow.records())
         return getattr(ctx, "results", None)
     finally:
         signal_scan_over()
+        if _swallow_on:
+            _swallow.end()
+
+
+def _warn_swallowed(records) -> None:
+    """Yutulan kod hatası varsa terminalde TEK satır; ayrıntı raporda (+ --debug log)."""
+    if not records:
+        return
+    total = sum(r.count for r in records)
+    log_warn(f"[!] Tarama sırasında {len(records)} yerde iç kod hatası yutuldu "
+             f"(toplam {total} kez). O kısımların sonucu eksik olabilir — ayrıntı "
+             f"raporun 'Tarama Faz Hataları' bölümünde (--debug ile log dosyasında da).")
+    for r in records:
+        _logger.debug("[swallow] %s %s x%d faz=%s kaynak=%s: %s",
+                      r.handler, r.exc_type, r.count, r.phase, r.origin, r.message)
 
 
 # -- Compatibility wrapper: accept (plan, ctx) or (plan, ctx, cfg) --

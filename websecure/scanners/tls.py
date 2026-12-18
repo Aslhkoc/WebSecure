@@ -345,31 +345,56 @@ class TLSDeepScanner(BaseScanner):
 
 
 # ===========================================================================
-# SSlyze entegrasyon fonksiyonu — Heartbleed, ROBOT, OCSP, cipher enum
+# SSlyze entegrasyonu — Heartbleed, ROBOT, CCS injection, renegotiation
 # ===========================================================================
+
+def _sslyze_result(attempt: Any) -> Any:
+    """sslyze >=5: ``scan_result.<komut>`` bir ScanCommandAttempt sarmalayıcısıdır
+    (``status`` + ``result``); asıl sonuç ``.result``'tadır (komut başarısızsa None).
+
+    Eski kod alanları (``is_vulnerable_to_heartbleed`` …) doğrudan sarmalayıcıda
+    arıyordu → AttributeError her kontrolün geniş ``except``'inde yutuluyor,
+    Heartbleed/ROBOT/CCS/renegotiation denetimi HİÇBİR taramada çalışmıyordu.
+    """
+    if attempt is None:
+        return None
+    if hasattr(attempt, "status") and hasattr(attempt, "result"):
+        return attempt.result
+    return attempt  # sslyze <5: doğrudan sonuç nesnesi
+
+
+def _robot_is_vulnerable(robot_result: Any) -> bool:
+    """RobotScanResultEnum adı VULNERABLE_ ile BAŞLIYORSA açık var.
+
+    ``"VULNERABLE" in str(...)`` yanlıştır: ``NOT_VULNERABLE_NO_ORACLE`` da
+    "VULNERABLE" içerir → her sağlam sunucu ROBOT açığı diye raporlanırdı.
+    """
+    name = getattr(robot_result, "name", None) or str(robot_result).rsplit(".", 1)[-1]
+    return str(name).upper().startswith("VULNERABLE_")
+
 
 def _run_sslyze(target: str) -> List[Dict]:
     """
-    sslyze ile tam TLS analizi:
-    - Heartbleed, ROBOT, OpenSSL CCS Injection
-    - Session renegotiation
-    - OCSP stapling
-    - Certificate bilgileri (issuer, expiry, SAN)
-    - Zayıf cipher suite enumeration
+    sslyze ile yalnız BAŞKA PROBER'IN YAPMADIĞI derin TLS denetimleri:
+    - Heartbleed, OpenSSL CCS Injection (aktif el sıkışma denetimi)
+    - ROBOT (gerçek oracle doğrulaması; TLSROBOTProber yalnız zamanlama ipucu verir)
+    - Session renegotiation (güvenli renegotiation / istemci-renegotiation DoS)
+    Sertifika süresi/ad uyuşmazlığı ve TLS 1.0/1.1 bilerek burada YOK:
+    CertificateValidationProber ve TLSProtocolDowngradeProber onları zaten raporlar
+    (ikinci kez raporlamak çift bulgu üretirdi).
     """
     try:
         from sslyze import (
             Scanner, ServerNetworkLocation, ServerScanRequest,
             ScanCommand,
         )
-        from sslyze.errors import ServerRejectedTlsHandshake, ConnectionToServerFailed
     except ImportError:
         # sslyze is an optional 'tls' extra (not bundled in the frozen exe / CI).
-        # Without it, the deep TLS scan (Heartbleed/ROBOT/CCS/cipher-enum) is
-        # disabled — surface that instead of silently returning nothing.
+        # Without it, the deep TLS scan (Heartbleed/ROBOT/CCS) is disabled —
+        # surface that instead of silently returning nothing.
         _tls_logger.info(
-            "[tls] sslyze not installed — deep TLS analysis (cipher enum, "
-            "Heartbleed/ROBOT/CCS) skipped. Install the 'tls' extra to enable it."
+            "[tls] sslyze not installed — deep TLS analysis "
+            "(Heartbleed/ROBOT/CCS/renegotiation) skipped. Install the 'tls' extra to enable it."
         )
         return []
 
@@ -380,6 +405,7 @@ def _run_sslyze(target: str) -> List[Dict]:
         return []  # HTTP — TLS analizi gerekmez
 
     findings: List[Dict] = []
+    url = f"https://{host}:{port}"
 
     try:
         location = ServerNetworkLocation(hostname=host, port=port)
@@ -390,9 +416,6 @@ def _run_sslyze(target: str) -> List[Dict]:
                 ScanCommand.ROBOT,
                 ScanCommand.OPENSSL_CCS_INJECTION,
                 ScanCommand.SESSION_RENEGOTIATION,
-                ScanCommand.CERTIFICATE_INFO,
-                ScanCommand.TLS_1_0_CIPHER_SUITES,
-                ScanCommand.TLS_1_1_CIPHER_SUITES,
             },
         )
         scanner = Scanner()
@@ -403,13 +426,13 @@ def _run_sslyze(target: str) -> List[Dict]:
                 continue
             r = result.scan_result
 
-            # Heartbleed
+            # Heartbleed — tür adı nmap ssl-heartbleed bulgusuyla AYNI (tekilleşir, CVSS eşlenir)
             try:
-                hb = r.heartbleed
-                if hb and hb.is_vulnerable_to_heartbleed:
+                hb = _sslyze_result(r.heartbleed)
+                if hb is not None and hb.is_vulnerable_to_heartbleed:
                     findings.append({
-                        "vuln_type": "Heartbleed (CVE-2014-0160)",
-                        "url": f"https://{host}:{port}",
+                        "vuln_type": "SSL Heartbleed (CVE-2014-0160)",
+                        "url": url,
                         "severity": "Critical",
                         "description": (
                             "Server is vulnerable to Heartbleed! An attacker can read "
@@ -424,18 +447,19 @@ def _run_sslyze(target: str) -> List[Dict]:
 
             # ROBOT
             try:
-                robot = r.robot
-                if robot and "VULNERABLE" in str(robot.robot_result).upper():
+                robot = _sslyze_result(r.robot)
+                if robot is not None and _robot_is_vulnerable(robot.robot_result):
+                    _rr = getattr(robot.robot_result, "name", str(robot.robot_result))
                     findings.append({
                         "vuln_type": "ROBOT Attack — RSA Padding Oracle",
-                        "url": f"https://{host}:{port}",
+                        "url": url,
                         "severity": "High",
                         "description": (
                             "Server is vulnerable to ROBOT (Return Of Bleichenbacher's "
                             "Oracle Threat). Attacker can decrypt RSA ciphertext or "
                             "forge RSA signatures."
                         ),
-                        "evidence": {"robot_result": str(robot.robot_result), "detection": "sslyze"},
+                        "evidence": {"robot_result": _rr, "detection": "sslyze"},
                         "cvss": 7.5,
                     })
             except Exception as _fix_e:
@@ -443,11 +467,11 @@ def _run_sslyze(target: str) -> List[Dict]:
 
             # OpenSSL CCS Injection
             try:
-                ccs = r.openssl_ccs_injection
-                if ccs and ccs.is_vulnerable_to_ccs_injection:
+                ccs = _sslyze_result(r.openssl_ccs_injection)
+                if ccs is not None and ccs.is_vulnerable_to_ccs_injection:
                     findings.append({
                         "vuln_type": "OpenSSL CCS Injection (CVE-2014-0224)",
-                        "url": f"https://{host}:{port}",
+                        "url": url,
                         "severity": "High",
                         "description": (
                             "Server is vulnerable to OpenSSL CCS Injection. "
@@ -461,12 +485,12 @@ def _run_sslyze(target: str) -> List[Dict]:
 
             # Session Renegotiation
             try:
-                renego = r.session_renegotiation
-                if renego:
+                renego = _sslyze_result(r.session_renegotiation)
+                if renego is not None:
                     if not renego.supports_secure_renegotiation:
                         findings.append({
                             "vuln_type": "Insecure TLS Renegotiation",
-                            "url": f"https://{host}:{port}",
+                            "url": url,
                             "severity": "Medium",
                             "description": (
                                 "Server does not support secure TLS renegotiation (RFC 5746). "
@@ -477,7 +501,7 @@ def _run_sslyze(target: str) -> List[Dict]:
                     if renego.is_vulnerable_to_client_renegotiation_dos:
                         findings.append({
                             "vuln_type": "Client-Initiated Renegotiation DoS",
-                            "url": f"https://{host}:{port}",
+                            "url": url,
                             "severity": "Medium",
                             "description": (
                                 "Server allows unlimited client-initiated renegotiation. "
@@ -488,61 +512,7 @@ def _run_sslyze(target: str) -> List[Dict]:
             except Exception as _fix_e:
                 _logger.debug(f"[scanners.tls] {type(_fix_e).__name__}: {_fix_e!r}")
 
-            # Certificate Info
-            try:
-                cert_info = r.certificate_info
-                if cert_info and cert_info.certificate_deployments:
-                    dep = cert_info.certificate_deployments[0]
-                    leaf = dep.received_certificate_chain[0]
-                    import datetime as _dt2
-                    expiry = leaf.not_valid_after_utc if hasattr(leaf, "not_valid_after_utc") else leaf.not_valid_after
-                    now = _dt2.datetime.now(_dt2.timezone.utc)
-                    days_left = (expiry.replace(tzinfo=_dt2.timezone.utc) - now).days if expiry.tzinfo is None else (expiry - now).days
-                    if days_left < 0:
-                        findings.append({
-                            "vuln_type": "Expired SSL Certificate",
-                            "url": f"https://{host}:{port}",
-                            "severity": "Critical",
-                            "description": f"SSL certificate expired {abs(days_left)} day(s) ago.",
-                            "evidence": {"days_left": days_left, "detection": "sslyze"},
-                        })
-                    elif days_left < 30:
-                        findings.append({
-                            "vuln_type": "SSL Certificate Expiring Soon",
-                            "url": f"https://{host}:{port}",
-                            "severity": "High",
-                            "description": f"SSL certificate expires in {days_left} day(s).",
-                            "evidence": {"days_left": days_left, "detection": "sslyze"},
-                        })
-                    if not dep.leaf_certificate_subject_matches_hostname:
-                        findings.append({
-                            "vuln_type": "SSL Certificate Hostname Mismatch",
-                            "url": f"https://{host}:{port}",
-                            "severity": "High",
-                            "description": f"Certificate subject does not match hostname '{host}'.",
-                            "evidence": {"host": host, "detection": "sslyze"},
-                        })
-            except Exception as _fix_e:
-                _logger.debug(f"[scanners.tls] {type(_fix_e).__name__}: {_fix_e!r}")
-
-            # Weak cipher suites (TLS 1.0 / 1.1 accepted ciphers)
-            for suite_result in [getattr(r, "tls_1_0_cipher_suites", None),
-                                  getattr(r, "tls_1_1_cipher_suites", None)]:
-                try:
-                    if suite_result and suite_result.accepted_cipher_suites:
-                        proto = "TLS 1.0" if "tls_1_0" in str(suite_result) else "TLS 1.1"
-                        names = [c.cipher_suite.name for c in suite_result.accepted_cipher_suites[:5]]
-                        findings.append({
-                            "vuln_type": f"Deprecated Protocol Accepted — {proto}",
-                            "url": f"https://{host}:{port}",
-                            "severity": "Medium",
-                            "description": f"Server accepts {proto} connections. Accepted ciphers: {names}",
-                            "evidence": {"protocol": proto, "ciphers": names, "detection": "sslyze"},
-                        })
-                except Exception as _fix_e:
-                    _logger.debug(f"[scanners.tls] {type(_fix_e).__name__}: {_fix_e!r}")
-
-    except (ConnectionToServerFailed, ServerRejectedTlsHandshake, Exception) as exc:
+    except Exception as exc:
         _deep_logger.debug("[sslyze] scan failed for %s: %s", host, exc)
 
     return findings

@@ -15,6 +15,25 @@ from websecure.core.phases._common import (
 )
 
 
+def _publish_swallowed_errors(results: Dict) -> None:
+    """Taramada geniş except'te yutulan kod hatalarını rapora işle.
+
+    Kayıtlar ``results["errors"]``'a ``type="internal_error"`` olarak eklenir →
+    raporun "Tarama Faz Hataları" bölümünde görünür. Rapor bu fonksiyonla aynı
+    ``results`` sözlüğünden üretildiği için doğrudan oraya yazılır; aynı kayıt
+    ikinci raporlama çağrısında tekrar eklenmez (WATCH.publish yayımlananı hatırlar).
+    """
+    if not isinstance(results, dict):
+        return
+    try:
+        from websecure.core.swallow_watch import WATCH
+        errors = results.setdefault("errors", [])
+        if isinstance(errors, list):
+            WATCH.publish(lambda _bucket, item: errors.append(item))
+    except Exception as exc:  # noqa: BLE001 — sayaç raporlamayı asla engellemez
+        _logger.debug("[finalize] yutulan-hata sayacı rapora işlenemedi: %r", exc)
+
+
 def run_reporting_and_integration(ctx) -> None:
     from websecure.core.reporting import perform_reporting
     from websecure.core.reporting._pipeline import apply_report_secret_policy
@@ -23,6 +42,7 @@ def run_reporting_and_integration(ctx) -> None:
     cfg = getattr(ctx, "config", {}) or {}
     session = getattr(ctx, "session", None)
 
+    _publish_swallowed_errors(results)
     _logger.info("Generating Final Reports...")
     perform_reporting(session, cfg, results)
 
