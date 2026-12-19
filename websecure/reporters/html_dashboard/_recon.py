@@ -11,12 +11,21 @@ from websecure.reporters.html_dashboard._common import (
 def _build_js_files_html(results):
     """JS analiz tablosu."""
     # --- JS Analysis Data Prep ---
+    # JS analizcisi (run_js_analysis) bulgularını "js" kovasına yazar; bu tablo
+    # eskiden hiç yazılmayan "js_analysis" anahtarını okuduğu için JS dosya/uç/sır
+    # tablosu HER taramada boş çıkıyordu. Önce gerçek kova ("js"), sonra eski adlar.
     js_files_html = ""
-    js_items = results.get("js_analysis") or []
+    js_items = (results.get("js") or results.get("js_analysis")
+                or results.get("js_analysis_findings") or [])
     if isinstance(js_items, list) and js_items:
         js_files = [f for f in js_items if isinstance(f, dict) and f.get("type") == "JS File Discovered"]
         js_endpoints = [f for f in js_items if isinstance(f, dict) and f.get("type") == "JS Endpoint Discovered"]
         js_secrets = [f for f in js_items if isinstance(f, dict) and "Secret" in (f.get("type") or "")]
+
+        # "js" kovasında yalnız durum işareti ({"status":"skipped"}) olabilir —
+        # gerçek JS bulgusu yoksa boş tablo basma (eski davranış: tablo hiç çıkmaz).
+        if not (js_files or js_endpoints or js_secrets):
+            return ""
 
         rows_files = "".join(
             f"<tr><td class='url'><a href='{_escape(f.get('url',''))}' target='_blank' style='color:var(--accent)'>{_escape(f.get('url',''))}</a></td>"

@@ -304,7 +304,13 @@ def build_summary(results: Dict[str, Any], proofs_index: Dict[str, Any]) -> Dict
     counters = get_counters()
     rl = results.get("rate_limit_obs") or []
     abe = results.get("anti_block_event") or []
-    cov = results.get("input_coverage") or []
+    # Kapsam özeti main._record_coverage → "coverage_summary" (results'ta sözlük,
+    # kovada [sözlük]). Eskiden hiç yazılmayan "input_coverage" okunuyordu →
+    # summary.json "coverage" HER taramada boştu.
+    _cov_raw = results.get("coverage_summary")
+    if isinstance(_cov_raw, list):
+        _cov_raw = next((c for c in reversed(_cov_raw) if isinstance(c, dict)), {})
+    cov = _cov_raw if isinstance(_cov_raw, dict) else {}
 
     # Güven seviyesi ve ciddiyet özeti
     confidence_counts: Dict[str, int] = {"high": 0, "medium": 0, "low": 0, "unknown": 0}

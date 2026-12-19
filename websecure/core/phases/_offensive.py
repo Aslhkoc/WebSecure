@@ -1476,6 +1476,49 @@ def _runner_waf_fingerprint(ctx) -> None:
         _report_phase_error("waf_fingerprint", "phases._runner_waf_fingerprint", e)
 
 
+def _chain_result_has_proof(result: Dict[str, Any]) -> bool:
+    """Zincir exploit sonucu GERÇEK kanıt taşıyor mu (yalnız PoC/adım değil)?
+
+    ChainExploitRunner executor'larının bir kısmı (XSS→CSRF→ATO, FileUpload→RCE)
+    hedefe dokunmadan yalnız örnek payload/adım üretir — tip adı "(PoC)" /
+    "unverified" içerir. Bunları "confirmed" bulgu olarak sürmek sahte doğrulanmış
+    exploit demektir. Gerçek kanıt: çekilmiş kimlik bilgisi, bulut anahtarı/token,
+    RCE komut çıktısı, doğrulanmış ATO/oturum.
+    """
+    _t = str(result.get("type") or "").lower()
+    if "poc" in _t or "unverified" in _t or "unconfirmed" in _t:
+        return False
+    # Sayısal/boolean kanıt alanları
+    if result.get("credentials_extracted") or result.get("ato_confirmed"):
+        return True
+    # Dolu liste/değer kanıtları
+    for _k in ("credentials", "session_tokens", "admin_panels_accessed",
+               "access_key", "access_token", "secret_key", "rce_output"):
+        _v = result.get(_k)
+        if _v:
+            return True
+    return False
+
+
+def publish_exploit_successes(exploit_results: Any) -> int:
+    """exploit_from_results çıktısındaki BAŞARILI exploit'leri rapora gerçek bulgu
+    olarak yazar; yazılan sayıyı döner.
+
+    Eskiden yalnız tipsiz sarmalayıcı ({"results": …}) 'exploitation' kovasına
+    yazılıyordu (CVE yolunda dönüş tamamen atılıyordu) → is_reportable_finding
+    tip/severity görmediği için kanıtlanmış exploit (shell / cred dump / ATO)
+    rapora HİÇ girmiyordu. report_to_findings çıktısı vuln_type+severity taşır;
+    yalnız exploit_success=True olanlar eklenir — başarısız deneme sahte bulgu olmaz.
+    """
+    enriched = exploit_results.get("enriched_findings") if isinstance(exploit_results, dict) else None
+    n = 0
+    for ef in enriched if isinstance(enriched, list) else []:
+        if isinstance(ef, dict) and ef.get("exploit_success") and (ef.get("vuln_type") or ef.get("type")):
+            add_result("exploitation", {**ef, "confidence": "confirmed"})
+            n += 1
+    return n
+
+
 def _runner_exploit_orchestrator(ctx) -> None:
     """Exploit Orchestrator — zafiyet bulgularını zincirleyerek gerçek saldırı dener."""
     try:
@@ -1515,7 +1558,9 @@ def _runner_exploit_orchestrator(ctx) -> None:
             n = _summary.get("total_exploited", 0) if _summary else (
                 len(exploit_results) if isinstance(exploit_results, list) else 1)
             add_result("exploitation", {"results": exploit_results, "total": n, "target": url})
-            _logger.info(f"[phases] Exploit orchestrator: {n} exploit tamamlandı")
+            _n_surfaced = publish_exploit_successes(exploit_results)
+            _logger.info(f"[phases] Exploit orchestrator: {n} exploit tamamlandı "
+                         f"({_n_surfaced} başarılı exploit rapora eklendi)")
     except ImportError:
         add_result("meta", {"stage": "exploit_orchestrator", "status": "skipped:module-not-found"})
     except Exception as e:
@@ -1550,11 +1595,31 @@ def _runner_chain_reactor(ctx) -> None:
         # Critical bulgu olarak sürmek kanıtsız-severity FP seli üretir (e2e'de 7 FP) ve
         # korelasyon fazı da yalnız bilgi ("correlation" raporu) üretir.
         # Yalnız bilgi amaçlı meta'ya say; bulgu kovasına GİRMEZ.
-        # chain_exploitation ise kanıt-kapılıdır (ChainExploitRunner yalnız gerçek cred
-        # dump/ATO çıkarınca sonuç döner, aksi halde None) → exploitation kovasına sür.
+        # chain_exploitation sonuçları İKİ sınıftır: (a) gerçekten kanıt çıkaranlar
+        # (SQLi→cred dump, cloud→IAM anahtarı, LFI→RCE çıktısı) ve (b) yalnız PoC/
+        # adım üreten spekülatif olanlar (XSS→CSRF→ATO, FileUpload→RCE "(PoC)" —
+        # executor hedefe dokunmadan örnek payload döndürür). (b)'yi "confirmed"
+        # sürmek SAHTE doğrulanmış exploit üretir (projenin en çok kaçındığı FP türü).
+        # Ham liste bilgi olarak saklanır; bulgu kovasına YALNIZ kanıt taşıyanlar girer.
         if _cx:
             add_result("exploitation", {"chain_exploitation": _cx, "total": len(_cx),
                                         "target": base_url})
+            _n_proven = 0
+            for _cxr in _cx if isinstance(_cx, list) else []:
+                if not isinstance(_cxr, dict) or not _cxr.get("type"):
+                    continue
+                if not _chain_result_has_proof(_cxr):
+                    continue  # PoC/doğrulanmamış → bulgu değil (meta hipotezinde kalır)
+                add_result("exploitation", {
+                    **_cxr,
+                    "severity": _cxr.get("severity", "Critical"),
+                    "url": _cxr.get("url") or _cxr.get("sqli_url") or _cxr.get("lfi_url") or base_url,
+                    "confidence": "confirmed",
+                    "scanner": "ChainReactor",
+                })
+                _n_proven += 1
+            if _n_proven:
+                _logger.info(f"[phases] Chain Reactor: {_n_proven} kanıtlı zincir rapora eklendi")
         add_result("meta", {"stage": "chain_reactor",
                             "chains_detected": len(_cd), "chains_exploited": len(_cx),
                             # Hipotezler kaybolmasın: başlık + bileşen türleri bilgi olarak

@@ -1615,10 +1615,14 @@ def _verify_and_exploit_cve(url, results, session, cfg):
         if exploitable:
             try:
                 from websecure.core.exploit_orchestrator import exploit_from_results
-                exploit_from_results(
+                from websecure.core.phases._offensive import publish_exploit_successes
+                # Dönüş eskiden atılıyordu → doğrulanmış CVE'nin başarılı exploit'i
+                # (shell/cred/ATO) rapora hiç girmiyordu.
+                _ex = exploit_from_results(
                     scan_results={"findings": exploitable, "target": url}, cfg=cfg)
-                _logger.info("[CVE-verify] %d confirmed CVE exploit denemesine gönderildi",
-                             len(exploitable))
+                _n_ok = publish_exploit_successes(_ex)
+                _logger.info("[CVE-verify] %d confirmed CVE exploit denemesine gönderildi "
+                             "(%d başarılı, rapora eklendi)", len(exploitable), _n_ok)
             except Exception as exc:
                 _logger.debug("[CVE-verify] exploit yönlendirme hata: %r", exc)
 

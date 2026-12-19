@@ -520,7 +520,6 @@ def _e_table_input_coverage(results: Dict[str, Any]) -> str:
     """Keşfedilen saldırı yüzeyi. ``crawl_summary`` yalnız klasik crawler yolunda
     yazılıyor; yoksa (SPA/tarayıcı keşfi) gerçek kovalardan sayılır — eskiden
     46 endpoint/12 form keşfedilmişken tablo hep 0 gösteriyordu."""
-    pub = results.get("public_surface") or []
     _crawl_raw = results.get("crawl_summary")
     crawl: Dict[str, Any] = _crawl_raw if isinstance(_crawl_raw, dict) else {}
     _cov_raw = results.get("coverage_summary")
@@ -541,7 +540,11 @@ def _e_table_input_coverage(results: Dict[str, Any]) -> str:
     lines.append(f"| Input alanı | {n_inputs} |")
     if isinstance(params, list) and params:
         lines.append(f"| Keşfedilen parametre | {len(params)} |")
-    lines.append(f"| Public Surface kayıtları | {len(pub)} |")
+    # JS analizinden çıkan saldırı yüzeyi ("js" kovası: dosya/uç/sır). Eskiden
+    # burada hiç yazılmayan "public_surface" sayılıyordu → satır HEP 0 idi.
+    _js = [j for j in (results.get("js") or []) if isinstance(j, dict) and j.get("type")]
+    if _js:
+        lines.append(f"| JS'den çıkan uç/dosya/sır | {len(_js)} |")
     return "\n".join(lines)
 
 
